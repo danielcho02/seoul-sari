@@ -1,4 +1,5 @@
 import math
+import random
 
 import psycopg
 import pytest
@@ -13,6 +14,7 @@ from sari.scores import (
     apply_rep_point,
     compute_dong_scores,
     find_rep_point_issues,
+    measure_points,
     percentile,
     propose_rep_points,
     score_points,
@@ -263,6 +265,60 @@ def test_nearest_station_uses_metric_distance_not_degrees(seeded):
     result = score_points(seeded, [("p", x, y)], [north, east])
 
     assert result["p"].transit.nearest_station_m == pytest.approx(500, abs=5)
+
+
+# 역 측정의 정의(바꾸기 전 구현과 같은 식): 평면(EPSG:5186) 최근접 역의 회전타원체 거리,
+# 평면 800m 안 역(station_key)·노선 수. 역 전체를 점마다 훑는 무식한 방법으로 낸다.
+_STATION_ORACLE = """
+WITH t AS (SELECT k, ST_SetSRID(ST_MakePoint(x, y), 4326) AS p
+           FROM unnest(%(keys)s::text[], %(xs)s::float8[], %(ys)s::float8[]) AS u(k, x, y)),
+     s AS (SELECT k, l, ST_SetSRID(ST_MakePoint(x, y), 4326) AS p
+           FROM unnest(%(st_keys)s::text[], %(st_lines)s::text[], %(st_xs)s::float8[],
+                       %(st_ys)s::float8[]) AS u(k, l, x, y))
+SELECT t.k,
+  (SELECT ST_Distance(s.p::geography, t.p::geography) FROM s
+    ORDER BY ST_Transform(s.p, 5186) <-> ST_Transform(t.p, 5186) LIMIT 1),
+  (SELECT count(DISTINCT s.k) FROM s
+    WHERE ST_DWithin(ST_Transform(s.p, 5186), ST_Transform(t.p, 5186), 800)),
+  (SELECT count(DISTINCT s.l) FROM s
+    WHERE ST_DWithin(ST_Transform(s.p, 5186), ST_Transform(t.p, 5186), 800))
+FROM t ORDER BY t.k
+"""
+
+
+def test_station_measures_match_brute_force_on_random_layout(migrated_db):
+    rng = random.Random(7)  # noqa: S311 — 시드를 고정한 테스트 배치
+    stations = []
+    for k in range(60):
+        lon, lat = rng.uniform(126.95, 127.07), rng.uniform(37.53, 37.62)
+        for line in range(1 + (k % 4 == 0)):  # 네 역 중 하나는 환승역(노선 2개)
+            stations.append(StationPoint(f"s{k}", str(line + 1), lon, lat))
+    # 역 영역보다 넓게 흩뿌려 역이 2km 넘게 먼 점도 섞는다.
+    points = [
+        (f"p{i:03d}", rng.uniform(126.90, 127.12), rng.uniform(37.49, 37.66)) for i in range(200)
+    ]
+    with psycopg.connect(migrated_db) as conn:
+        measured = measure_points(conn, points, stations)
+        expected = conn.execute(
+            _STATION_ORACLE,
+            {
+                "keys": [p[0] for p in points],
+                "xs": [p[1] for p in points],
+                "ys": [p[2] for p in points],
+                "st_keys": [s.station_key for s in stations],
+                "st_lines": [s.line for s in stations],
+                "st_xs": [s.lon for s in stations],
+                "st_ys": [s.lat for s in stations],
+            },
+        ).fetchall()
+
+    assert any(row[1] > 2000 for row in expected)  # 먼 점이 실제로 있다
+    assert any(row[2] >= 2 for row in expected)  # 800m 안 역 여러 개도 있다
+    got = [
+        (key, m.transit.nearest_station_m, m.transit.stations_800, m.transit.lines_800)
+        for key, m in sorted(measured.items())
+    ]
+    assert got == expected
 
 
 def test_point_scoring_needs_dong_reference(seeded):
