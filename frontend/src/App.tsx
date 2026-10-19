@@ -7,6 +7,7 @@ import HealthStatus from './components/HealthStatus'
 import InputScreen from './components/InputScreen'
 import { PhotoCredits } from './components/Media'
 import Sheet from './components/Sheet'
+import type { MapDestination } from './components/SeoulMap'
 import Stage, { type ResultView } from './components/Stage'
 import { useRecommendation } from './hooks/useRecommendation'
 import { INITIAL_FORM, toRequest, validateForm, type FormValues } from './lib/form'
@@ -69,6 +70,7 @@ export default function App({ recommend = recommendAreas, count = countCandidate
   const [cityView, setCityView] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const lastSent = useRef('')
+  const [sentDest, setSentDest] = useState<MapDestination | null>(null)
 
   // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
   const areas = useMemo(() => {
@@ -113,8 +115,10 @@ export default function App({ recommend = recommendAreas, count = countCandidate
   }, [state])
 
   const run = useCallback(
-    (request: AreaRequest) => {
+    (request: AreaRequest, label: string) => {
       lastSent.current = filterKey(request)
+      // 지도의 목적지 핀은 결과를 낸 요청의 목적지다(고치는 중인 입력값이 아니라).
+      setSentDest({ name: placeName(label), ...request.destination })
       setSelectedId(null)
       setCityView(false)
       if (stepOf(window.history.state) === 'detail') window.history.replaceState({ [HISTORY_KEY]: 'results' }, '')
@@ -128,12 +132,12 @@ export default function App({ recommend = recommendAreas, count = countCandidate
     if (screen !== 'results' || Object.keys(validateForm(values)).length) return
     const request = toRequest(values)
     if (filterKey(request) === lastSent.current) return
-    const timer = setTimeout(() => run(request), RERUN_MS)
+    const timer = setTimeout(() => run(request, values.destination?.label ?? ''), RERUN_MS)
     return () => clearTimeout(timer)
   }, [values, screen, run])
 
   function start(request: AreaRequest) {
-    run(request)
+    run(request, values.destination?.label ?? '')
     setReloadNote(false)
     setSheet(null)
     if (screen === 'input') {
@@ -164,7 +168,7 @@ export default function App({ recommend = recommendAreas, count = countCandidate
 
   function apply(suggestion: Suggestion) {
     setValues(suggestion.values)
-    run(toRequest(suggestion.values))
+    run(toRequest(suggestion.values), suggestion.values.destination?.label ?? '')
   }
 
   return (
@@ -206,7 +210,7 @@ export default function App({ recommend = recommendAreas, count = countCandidate
           focus={focus}
           level={preview ?? level}
           summary={summary(values)}
-          destination={values.destination && { name: placeName(values.destination.label), lat: values.destination.lat, lng: values.destination.lng }}
+          destination={sentDest}
           suggestions={suggestions}
           view={view}
           headingRef={heading}

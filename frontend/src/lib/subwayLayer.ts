@@ -58,7 +58,8 @@ export function projectSubway(geo: SubwayCollection, map: ProjectedMap): SubwayL
       const p = f.properties
       const [lng, lat] = f.geometry.coordinates
       const at = map.project(lng, lat)
-      stations.push({ key: `${p.name}|${p.lines.join(',')}`, name: p.name, transfer: p.transfer, at })
+      // 이름·노선이 같은 역 점이 두 개인 곳이 있어(삼양 우이신설선) 순서를 붙인다.
+      stations.push({ key: `${p.name}|${p.lines.join(',')}|${stations.length}`, name: p.name, transfer: p.transfer, at })
       for (const line of p.lines) byLine.set(`${line}|${p.name}`, at)
     }
   }

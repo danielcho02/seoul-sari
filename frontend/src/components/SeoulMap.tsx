@@ -32,6 +32,7 @@ export interface MapProps {
 
 const PIN_COUNT = 9
 const DEST_ID = 'destination'
+const quantize = (n: number) => Math.exp(Math.round(Math.log(n) / 0.02) * 0.02)
 
 // 카카오 키 없이 쓰는 기본 지도. 427개 동을 SVG로 그리고 추천 동만 점수 색(무채색 단계)을 입힌다.
 // 그 위에 지하철 노선(배경)과 선택한 동의 경로(강조)를 얹는다.
@@ -61,7 +62,9 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   const route = useMemo(() => {
     if (!subway || !layer || !selected || !origin) return null
     const end = lat !== undefined && lng !== undefined ? map.project(lng, lat) : null
-    return drawRoute(subway, layer, map, selected.commute.legs, origin, end)
+    const drawn = drawRoute(subway, layer, map, selected.commute.legs, origin, end)
+    // 그릴 선이 하나도 없으면(목적지를 모르는 걷기 경로 등) 경로 표시를 하지 않는다.
+    return drawn.walks.length || drawn.rides.length ? drawn : null
   }, [subway, layer, map, selected, origin, lat, lng])
 
   // 크기를 알면 지도 위에 뜬 것들이 덮는 가장자리를 빼고 맞춘다(테스트 환경처럼 크기를 모르면 그대로).
@@ -70,7 +73,8 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   const box = route && target.level === 'dong' && target.code === selectedId ? routeFocusBox(map, target.code, route.box) : focusBox(map, target)
   const vb = useViewBoxTween(insets ? fitToSafeArea(box, size, insets) : box)
   // 지도 좌표 1px의 크기(선 굵기·글자 크기를 화면 px로 맞출 때). 크기를 모르면 1.
-  const unit = size.w && size.h ? 1 / Math.min(size.w / vb[2], size.h / vb[3]) : 1
+  // 확대 중 매 프레임 바뀌지 않게 2% 단위로 끊는다(역 392개 memo가 맞도록).
+  const unit = size.w && size.h ? quantize(1 / Math.min(size.w / vb[2], size.h / vb[3])) : 1
   const city = vb[2] >= map.width * CITY_ZOOM
   const scores = useMemo(() => new Map(areas.map((a) => [a.adm_cd10, a.score])), [areas])
   const bright = focusCodes(map, target)
@@ -140,7 +144,12 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         </g>
         <GuLayer gus={map.gus} />
         {layer && <SubwayLines layer={layer} clip={map.gus.length ? clipId : null} muted={!!route} />}
-        {layer && <Stations layer={layer} all={!city} unit={unit} />}
+        {/* 경계 바로 밖 역(광명·과천 등)도 노선처럼 잘라낸다. */}
+        {layer && (
+          <g clipPath={map.gus.length ? `url(#${clipId})` : undefined}>
+            <Stations layer={layer} all={!city} unit={unit} />
+          </g>
+        )}
         {route && <RouteLayer key={selectedId} route={route} unit={unit} drawing={!reduced} />}
         {city && <GuLabels gus={map.gus} scale={1 / unit} />}
         {route && <StationLabels route={route} unit={unit} />}
