@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 RETRY_MESSAGE = "잠시 후 다시 시도해 주세요."
 RETRY_AFTER_S = 30  # 503(DB·데이터 준비 중) 응답의 Retry-After
 MAX_ERROR_FIELDS = 20  # 모르는 필드 이름을 끝없이 되돌려주지 않는다
+# 정상 요청은 1KB 안쪽이다. 크게 받으면 모르는 키마다 검증 오류를 만들다 메모리(Lambda 512MB)와
+# 시간을 태운다. 넘으면 파싱 전에 413으로 끊는다.
+MAX_BODY_BYTES = 4096
 
 
 class AppError(Exception):
@@ -95,8 +98,36 @@ async def _db_error(request: Request, exc: psycopg.Error) -> JSONResponse:
     return error_response(503, "DB_UNAVAILABLE", RETRY_MESSAGE)
 
 
+async def _buffer_body(scope: Scope, receive: Receive) -> Receive | None:
+    """본문을 MAX_BODY_BYTES까지만 읽어 두고 앱에 그대로 다시 주는 receive를 돌려준다.
+
+    선언된 Content-Length나 실제로 읽은 크기가 한도를 넘으면 None(413)이다.
+    """
+    declared = dict(scope["headers"]).get(b"content-length", b"")
+    if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        return None
+    messages: list[Message] = []
+    size = 0
+    while True:
+        message = await receive()
+        messages.append(message)
+        if message["type"] != "http.request":
+            break
+        size += len(message.get("body", b""))
+        if size > MAX_BODY_BYTES:
+            return None
+        if not message.get("more_body", False):
+            break
+    pending = iter(messages)
+
+    async def replay() -> Message:
+        return next(pending, None) or await receive()
+
+    return replay
+
+
 class CatchAllMiddleware:
-    """처리기가 없는 예외를 500 봉투로 바꾼다.
+    """요청 앞뒤를 지킨다: 큰 본문은 파싱 전에 413, 처리기가 없는 예외는 500 봉투.
 
     Starlette ServerErrorMiddleware는 500을 보낸 뒤 예외를 다시 던지고, 그러면 Mangum·uvicorn이
     메시지와 트레이스백(요청 값이 섞일 수 있다)을 로그에 남긴다. 그 안쪽에서 먼저 잡는다.
@@ -109,6 +140,12 @@ class CatchAllMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        buffered = await _buffer_body(scope, receive)
+        if buffered is None:
+            response = error_response(413, "HTTP_ERROR", "요청 본문이 너무 큽니다.")
+            await response(scope, receive, send)
+            return
+        receive = buffered
         started = False
 
         async def tracking_send(message: Message) -> None:

@@ -250,7 +250,7 @@ def _commute_meta(areas: list[Area], dest_far_from_station: bool) -> CommuteMeta
     )
 
 
-_ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (422, 500, 503)}
+_ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (413, 422, 500, 503)}
 
 
 @router.post("/v1/recommendations/areas", response_model=AreaEnvelope, responses=_ERRORS)
