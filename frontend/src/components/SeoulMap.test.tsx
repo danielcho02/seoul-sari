@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
+import guRaw from '../../public/data/gu_20260701.geojson?raw'
 import { recommendNow } from '../api/mockClient'
 import type { Area } from '../api/types'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
@@ -12,7 +13,7 @@ if (!res.success) throw new Error('fixture')
 const AREAS: Area[] = res.data.areas // P3 결과 10곳
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(geoRaw)))
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(url.includes('/gu_') ? guRaw : geoRaw)))
 })
 
 afterEach(() => {
@@ -32,6 +33,19 @@ describe('SeoulMap', () => {
     expect(container.querySelectorAll('path.dong')).toHaveLength(427)
     expect(container.querySelectorAll('path.dong[data-score]')).toHaveLength(AREAS.length)
     expect(fetch).toHaveBeenCalledWith('/data/adm_dong_20260701.geojson')
+  })
+
+  it('outlines the 25 gu and names them only at whole-city zoom', async () => {
+    const { container, rerender } = setup({ areas: [] })
+    await screen.findByRole('img', { name: '서울 행정동 지도' })
+    expect(container.querySelectorAll('path.gu')).toHaveLength(25)
+    const names = Array.from(container.querySelectorAll('text.gu-label')).map((t) => t.textContent)
+    expect(names).toContain('관악구')
+    expect(names.length).toBeGreaterThan(15)
+
+    rerender(<SeoulMap areas={AREAS} selectedId={AREAS[0].adm_cd10} hoveredId={null} onSelect={vi.fn()} onHover={vi.fn()} onClear={vi.fn()} />)
+    expect(container.querySelectorAll('text.gu-label')).toHaveLength(0)
+    expect(container.querySelectorAll('path.gu')).toHaveLength(25)
   })
 
   it('pins the top 9 in rank order as buttons showing rank and median rent', async () => {

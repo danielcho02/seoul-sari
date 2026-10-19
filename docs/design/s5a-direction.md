@@ -14,6 +14,7 @@
 **모양**: 입력 12px, 패널 16px, 칩·핀은 완전한 알약. 그림자는 떠 있는 것(핀·결과 띠·상세 패널·시트)에만 둔다. 나머지는 평평하다.
 **글꼴**: Pretendard Variable(npm `pretendard`, 동적 서브셋, swap)만 쓴다. 크기는 12/13/14/16/20/28. 가격·숫자는 tabular-nums.
 **지도**: 카카오 키 없이 `public/data/adm_dong_20260701.geojson`을 등장방형×cos 37.55°로 한 번 투영한다(427개 경로, 결과가 바뀔 때만 다시 그림). 한강은 경계 사이 빈 곳으로만 보인다. 키가 있으면 같은 자리에 카카오 지도를 쓴다.
+**구 경계**: `public/data/gu_20260701.geojson`(25개 구, 53KB)을 동 위에 1px 선으로 그린다. 구 이름은 서울 전체를 볼 때만 달고, 겹치는 이름은 뺀다. 한강은 데이터에 없어서(동 폴리곤이 덮고 합집합에 구멍이 없다) 꾸며 그리지 않는다. 재현: `psql -At -c "SELECT json_build_object('type','FeatureCollection','base_date','2026-07-01','features',json_agg(json_build_object('type','Feature','properties',json_build_object('sgg_cd5',sgg_cd5,'name',gu_name),'geometry',ST_AsGeoJSON(geom,5)::json) ORDER BY sgg_cd5)) FROM (SELECT sgg_cd5, gu_name, ST_SimplifyPreserveTopology(ST_Union(geom),0.0001) AS geom FROM adm_dong GROUP BY 1,2) g" > gu_20260701.geojson`. 그 뒤 `attribution`을 덧붙인다.
 **사진·영상**: 구별 사진(16:10)과 첫 화면 영상 자리를 만들었다. 파일을 받기 전에는 회색 판 위에 그 동의 실제 경계 실루엣을 그린다. 후보는 `frontend/src/media/credits.json`(Wikimedia Commons, 공개 라이선스)에 있고, 받는 일은 사람이 승인한 뒤에 한다. 모바일에서는 영상을 끈다(데이터 절약).
 **움직임**: ecc:motion-foundations 규칙(250ms 이하 ease-out, transform·opacity·viewBox만, 동작 줄이기면 즉시)을 따른다. 의존성은 늘리지 않았다(motion/react 대신 rAF 트윈 하나). 쓰는 곳은 viewBox 확대, 목록 FLIP 재정렬, 숫자 세어 올리기, 핀 1.06배, 패널·시트 등장이다. 로딩은 회색 판이 깜빡이는 것뿐이고 스피너는 없다.
 **뺀 것**: 그라데이션, 유리 효과·흐림, 이모지·장식 아이콘(검색·필터·닫기·화살표 네 개만), 마케팅 문구, 카드 안 카드, 가운데 큰 제목, 모든 요소에 같은 그림자.

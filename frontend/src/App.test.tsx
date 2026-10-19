@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
+import guRaw from '../public/data/gu_20260701.geojson?raw'
 import App from './App'
 import { createMockRecommend, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
 import type { RecommendAreas } from './api/types'
@@ -15,7 +16,9 @@ beforeEach(() => {
   // 경계 파일은 실제 파일로, /health는 정상으로 답한다.
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => (url.endsWith('.geojson') ? new Response(geoRaw) : Response.json({ status: 'ok' }))),
+    vi.fn(async (url: string) =>
+      url.endsWith('.geojson') ? new Response(url.includes('/gu_') ? guRaw : geoRaw) : Response.json({ status: 'ok' }),
+    ),
   )
 })
 

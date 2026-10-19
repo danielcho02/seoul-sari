@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
-import { projectDongs, type DongCollection } from './geo'
+import guRaw from '../../public/data/gu_20260701.geojson?raw'
+import { placeLabels, projectDongs, projectGu, type DongCollection, type GuCollection } from './geo'
 
 const geo = JSON.parse(geoRaw) as DongCollection
 
@@ -53,5 +54,37 @@ describe('projectDongs', () => {
       ],
     }
     expect(projectDongs(multi).shapes[0].d.match(/M/g)).toHaveLength(2)
+  })
+})
+
+describe('projectGu', () => {
+  const dongs = projectDongs(geo)
+  const gus = projectGu(JSON.parse(guRaw) as GuCollection, dongs)
+
+  it('draws 25 gu outlines in the same projection as the dongs', () => {
+    expect(gus).toHaveLength(25)
+    const gwanak = gus.find((g) => g.code === '11620')!
+    expect(gwanak.name).toBe('관악구')
+    expect(gwanak.d).toMatch(/^M/)
+    // 구 이름 자리는 그 구에 속한 동들의 범위 안에 있다.
+    const xs = dongs.shapes.filter((s) => s.code.startsWith('11620')).flatMap((s) => [s.box[0], s.box[0] + s.box[2]])
+    expect(gwanak.label[0]).toBeGreaterThan(Math.min(...xs))
+    expect(gwanak.label[0]).toBeLessThan(Math.max(...xs))
+  })
+
+  it('ignores features without a gu code', () => {
+    const bad = { features: [{ properties: { name: 'x' }, geometry: geo.features[0].geometry }] } as unknown as GuCollection
+    expect(projectGu(bad, dongs)).toEqual([])
+  })
+})
+
+describe('placeLabels', () => {
+  it('keeps earlier boxes and drops later ones that overlap a kept box', () => {
+    const kept = placeLabels([
+      { id: 'a', x: 0, y: 0, w: 10, h: 4 },
+      { id: 'b', x: 5, y: 1, w: 10, h: 4 },
+      { id: 'c', x: 30, y: 0, w: 10, h: 4 },
+    ])
+    expect([...kept]).toEqual(['a', 'c'])
   })
 })

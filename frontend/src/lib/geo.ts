@@ -26,6 +26,8 @@ export interface ProjectedMap {
   byCode: Map<string, DongShape>
   // 위경도 → 지도 좌표(역 같은 점을 놓을 때).
   project: (lng: number, lat: number) => [number, number]
+  // 구 경계. 파일을 못 받으면 빈 배열(동 지도는 그대로 쓴다).
+  gus: GuShape[]
 }
 
 const WIDTH = 1000
@@ -102,10 +104,60 @@ export function projectDongs(geo: DongCollection): ProjectedMap {
     shapes,
     byCode: new Map(shapes.map((s) => [s.code, s])),
     project: (lng, lat) => project([lng, lat]),
+    gus: [],
   }
 }
 
+// 구 경계(행정동 합집합, public/data/gu_20260701.geojson). 동과 같은 투영으로 그린다.
+export interface GuCollection {
+  features: { properties: { sgg_cd5?: string; name: string }; geometry: DongFeature['geometry'] }[]
+}
+export interface GuShape {
+  code: string
+  name: string
+  d: string
+  label: [number, number]
+}
+
+export function projectGu(geo: GuCollection, map: ProjectedMap): GuShape[] {
+  return geo.features.flatMap((f): GuShape[] => {
+    if (!f.properties.sgg_cd5) return []
+    const parts = f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates
+    const rings = parts.flat().map((ring) => ring.map(([lng, lat]) => map.project(lng, lat)))
+    const outer = parts.map((p) => p[0].map(([lng, lat]) => map.project(lng, lat)))
+    const largest = outer.reduce((a, b) => (Math.abs(ringArea(b)) > Math.abs(ringArea(a)) ? b : a))
+    const [lx, ly] = centroid(largest)
+    return [
+      {
+        code: f.properties.sgg_cd5,
+        name: f.properties.name,
+        d: rings.map((r) => `M${r.map(([x, y]) => `${x} ${y}`).join('L')}Z`).join(''),
+        label: [round(lx), round(ly)],
+      },
+    ]
+  })
+}
+
+export interface LabelBox {
+  id: string
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+// 앞에서부터 자리를 차지하고, 이미 놓인 상자와 겹치는 뒤 상자는 뺀다(구 이름·지도 핀 공통).
+export function placeLabels(boxes: LabelBox[]): Set<string> {
+  const kept: LabelBox[] = []
+  for (const b of boxes) {
+    const hit = kept.some((k) => b.x < k.x + k.w && k.x < b.x + b.w && b.y < k.y + k.h && k.y < b.y + b.h)
+    if (!hit) kept.push(b)
+  }
+  return new Set(kept.map((k) => k.id))
+}
+
 const GEOJSON_URL = `${import.meta.env.BASE_URL}data/adm_dong_20260701.geojson`
+const GU_URL = `${import.meta.env.BASE_URL}data/gu_20260701.geojson`
 let cached: Promise<ProjectedMap> | null = null
 
 // 경계는 한 번만 받아 투영하고 지도·카드가 같이 쓴다. 실패하면 다음 호출에서 다시 받는다.
@@ -115,9 +167,13 @@ export function loadDongMap(): Promise<ProjectedMap> {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return res.json() as Promise<DongCollection>
     })
-    .then((geo) => {
+    .then(async (geo) => {
       if (!Array.isArray(geo.features)) throw new Error('경계 파일 형식이 다릅니다.')
-      return projectDongs(geo)
+      const map = projectDongs(geo)
+      const gu = await fetch(GU_URL)
+        .then((res) => (res.ok ? (res.json() as Promise<GuCollection>) : null))
+        .catch(() => null)
+      return { ...map, gus: Array.isArray(gu?.features) ? projectGu(gu, map) : [] }
     })
     .catch((error: unknown) => {
       cached = null

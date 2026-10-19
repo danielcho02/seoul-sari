@@ -3,7 +3,7 @@ import type { Area } from '../api/types'
 import { useDongMap } from '../hooks/useDongMap'
 import { useViewBoxTween } from '../hooks/useMotion'
 import { scoreBucket } from '../lib/format'
-import type { DongShape, ProjectedMap } from '../lib/geo'
+import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
 import { focusBox, focusCodes, type Box, type MapFocus } from '../lib/mapFocus'
 
 export interface MapProps {
@@ -73,6 +73,8 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, onSelect, onHover
         <g className="dongs" onClick={handleClick} onPointerOver={handleOver} onPointerLeave={() => onHover(null)}>
           <DongLayer shapes={map.shapes} scores={scores} />
         </g>
+        <GuLayer gus={map.gus} />
+        {vb[2] >= map.width * CITY_ZOOM && <GuLabels gus={map.gus} scale={size.w ? Math.min(size.w / vb[2], size.h / vb[3]) : 1} />}
         <g className="dong-focus-layer" aria-hidden="true">
           {highlight.map((code) => {
             const s = map.byCode.get(code)!
@@ -133,6 +135,41 @@ const DongLayer = memo(function DongLayer({ shapes, scores }: { shapes: DongShap
     )
   })
 })
+
+// 구 경계선은 동 경계보다 진한 1px 선. 확대해도 늘 그린다.
+const GuLayer = memo(function GuLayer({ gus }: { gus: GuShape[] }) {
+  return (
+    <g className="gu-layer" aria-hidden="true">
+      {gus.map((g) => (
+        <path key={g.code} className="gu" d={g.d} />
+      ))}
+    </g>
+  )
+})
+
+// 서울 전체가 보일 때만 구 이름을 단다. 화면 글자 크기(12px)를 지도 단위로 바꿔 겹치는 이름은 뺀다.
+const CITY_ZOOM = 0.9
+const LABEL_PX = 12
+function GuLabels({ gus, scale }: { gus: GuShape[]; scale: number }) {
+  const size = LABEL_PX / scale
+  const kept = placeLabels(
+    gus.map((g) => {
+      const w = g.name.length * size
+      return { id: g.code, x: g.label[0] - w / 2, y: g.label[1] - size / 2, w, h: size }
+    }),
+  )
+  return (
+    <g className="gu-labels" aria-hidden="true" style={{ fontSize: size }}>
+      {gus
+        .filter((g) => kept.has(g.code))
+        .map((g) => (
+          <text key={g.code} className="gu-label" x={g.label[0]} y={g.label[1]} textAnchor="middle" dominantBaseline="central">
+            {g.name}
+          </text>
+        ))}
+    </g>
+  )
+}
 
 // 데스크톱에서는 상세 패널이 지도 오른쪽 약 1/3을 덮으므로 초점을 왼쪽으로 민다(모바일은 아래 시트라 그대로).
 const PANEL_SHARE = 0.34
