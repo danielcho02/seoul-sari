@@ -10,7 +10,7 @@
 ## 확정 기술 스택 (다시 논의하지 않는다)
 
 - 백엔드 API: Python 3.12 + FastAPI → AWS Lambda(Mangum) + API Gateway HTTP API
-- 데이터 파이프라인: Python 3.12(httpx, lxml, pandas, geopandas, pyproj). EventBridge Scheduler → 수집 Lambda → S3 원본 스냅샷(`raw/<출처>/<수집일>/`) → 정제 → DB
+- 데이터 파이프라인: Python 3.12(httpx, lxml, pandas, geopandas, pyproj). EventBridge Scheduler → 수집 Lambda → S3 원본 스냅샷(`raw/<출처>/<수집일>/`) → 정제 → DB. 단, data.go.kr 자료는 해외·클라우드 IP 차단 보고가 있어 국내 PC에서 같은 수집 코드로 받아 같은 `raw/` 경로로 올린다(S0 점검 ③ 결과로 확정, `docs/plan.md` 3장)
 - 통근시간: 지하철 그래프 + 표준 라이브러리 `heapq` 다익스트라(MVP). 버스는 2단계(KTDB GTFS + r5py)
 - DB: Amazon RDS for PostgreSQL + PostGIS
 - AI: scikit-learn(예상 월세 추정), Amazon Bedrock의 Claude 경량 모델(추천 이유 문장 — 계산된 수치만 입력하고, 실패하면 템플릿 문장)
