@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, LiteralString
 
 import psycopg
+from psycopg.pq import TransactionStatus
 
 from sari.commute.build import DEFAULT_OUT, file_sha256
 from sari.commute.calc import dong_station_walk, haversine_km
@@ -110,6 +111,13 @@ class _Group:
     housing_type: str
     names: list[str | None] = field(default_factory=list)
     contracts: list[str] = field(default_factory=list)  # natural_key
+
+
+def _require_idle(conn: psycopg.Connection) -> None:
+    """열린 트랜잭션 안이면 conn.transaction()이 저장점이 되어 커밋·묶음 경계·ON COMMIT DROP이
+    조용히 사라진다. 그러니 열린 트랜잭션이 없는 연결만 받는다."""
+    if conn.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError("열린 트랜잭션이 없는 연결이 필요하다. 먼저 commit 또는 rollback 한다")
 
 
 # ── 지번구분: 원본 스냅샷 다시 읽기 ───────────────────────────
@@ -258,6 +266,7 @@ FROM (
          percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY c.deposit_man) AS d
   FROM s6a_contract s JOIN rent_contract c USING (natural_key)
   GROUP BY s.building_key, c.area_band
+  HAVING count(*) >= %(min_n)s  -- 1건의 "중앙값"은 보이지 않는다
 ) agg
 """
 _CHECKSUMS = """
@@ -315,9 +324,9 @@ def _replace_types(
     beop_names: dict[str, str],
     candidates: dict[str, int],
     period: tuple[date, date],
+    min_contracts: int,
 ) -> UnitPlan:
     """유형마다 최고 후보 수와 비교해 교체한다. 트랜잭션 안에서 부른다."""
-    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
     plan = plan_unit_replacements(dict(conn.execute(_HIGH_WATER, (SOURCE,)).fetchall()), candidates)
     if plan.held:
         logger.error("후보 수가 최고 기록의 절반 밑이라 교체하지 않은 유형: %s", plan.held)
@@ -327,7 +336,7 @@ def _replace_types(
     conn.execute("DELETE FROM building WHERE housing_type = ANY(%s)", (plan.replace,))
     conn.execute(_INSERT_BUILDINGS, {"multi_m": MULTI_COMPLEX_MAX_M})
     conn.execute(_INSERT_DONGS, {"types": plan.replace})
-    conn.execute(_INSERT_STATS, {"start": period[0], "end": period[1]})
+    conn.execute(_INSERT_STATS, {"start": period[0], "end": period[1], "min_n": min_contracts})
     snapshot = f"rent_stats {period[0]}~{period[1]}"
     for htype, count, checksum in conn.execute(_CHECKSUMS, (plan.replace,)).fetchall():
         conn.execute(_UPSERT_UNIT, (SOURCE, htype, count, count, checksum, snapshot))
@@ -350,7 +359,12 @@ def load_buildings(
         raise ValueError(f"min_contracts는 1 이상이어야 한다: {min_contracts}")
     if not 0 <= max_drop_share <= 1:
         raise ValueError(f"max_drop_share는 0~1이어야 한다: {max_drop_share}")
+    _require_idle(conn)
     with conn.transaction():
+        # 월세 적재(S1b)가 rent_contract를 바꾸는 동안 읽지 않는다(같은 키로 기다린다). 그다음
+        # 건물 잠금: 다른 건물 적재·점수 계산과 겹치지 않는다. 순서는 늘 월세 → 건물이다.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (RENT_SOURCE,))
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
         start, end = fetch_one(conn, "SELECT min(period_start), max(period_end) FROM rent_stats")
         if start is None:
             raise BuildingLoadError(
@@ -369,7 +383,7 @@ def load_buildings(
         empty = [t for t, n in candidates.items() if n == 0]
         if empty:  # 서울 전체에 후보가 없는 유형은 없다. 빈 단위를 성공처럼 쓰지 않는다
             raise BuildingLoadError("empty_type", f"후보가 0개인 유형: {', '.join(empty)}")
-        plan = _replace_types(conn, picked, beop_names, candidates, (start, end))
+        plan = _replace_types(conn, picked, beop_names, candidates, (start, end), min_contracts)
     result = BuildingLoadResult(
         period_start=start,
         period_end=end,
@@ -425,6 +439,10 @@ def _store_points(
 ) -> None:
     walks = dong_station_walk({k: (lat, lon) for k, lon, lat in chunk}, graph.stations.values())
     scores = score_points(conn, chunk, station_points(graph))
+    keys = [k for k, _, _ in chunk]
+    # 묶음 단위로 바꾼다. 실패한 묶음 뒤의 건물은 예전 값(graph_sha256·inputs_version)을 유지한다.
+    conn.execute("DELETE FROM building_station_walk WHERE building_key = ANY(%s)", (keys,))
+    conn.execute("DELETE FROM building_score WHERE building_key = ANY(%s)", (keys,))
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO building_station_walk (building_key, rank, station_id, walk_min,"
@@ -465,13 +483,32 @@ def compute_building_points(
 ) -> PointsResult:
     """좌표가 있는 건물의 역 도보·점수를 모두 다시 계산한다. 묶음마다 한 트랜잭션이다.
 
-    입력(그래프 역, dong_score)이 없으면 기존 값을 지우기 전에 ValueError다. 중간 묶음이 실패하면
-    남은 건물은 값이 없고 report의 points_missing에 잡힌다(예전 값을 남기지 않는다).
+    건물 잠금(세션)을 쥐고 돌아 건물 적재·다른 점수 계산과 겹치지 않는다. 쥐지 못하면 RuntimeError.
+    입력(그래프 역, dong_score)이 없으면 아무것도 바꾸기 전에 ValueError다. 묶음마다 그 건물의
+    값만 지우고 넣으므로 실행 중에도 S6b가 빈 점수를 보지 않고, 중간에 실패하면 남은 건물은
+    예전 값(inputs_version으로 구분)을 유지한다.
     """
     if not 1 <= chunk_size <= MAX_POINT_CHUNK:
         raise ValueError(f"chunk_size는 1~{MAX_POINT_CHUNK}이어야 한다: {chunk_size}")
     if not graph.stations:
         raise ValueError("그래프에 역이 없다")
+    _require_idle(conn)
+    with conn.transaction():
+        (locked,) = fetch_one(conn, "SELECT pg_try_advisory_lock(hashtext(%s))", (SOURCE,))
+    if not locked:
+        raise RuntimeError("다른 건물 적재나 점수 계산이 돌고 있다. 끝난 뒤 다시 실행한다")
+    try:
+        result = _compute_points(conn, graph, graph_sha256, chunk_size)
+    finally:
+        with conn.transaction():
+            conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (SOURCE,))
+    logger.info("building points: %s", result)
+    return result
+
+
+def _compute_points(
+    conn: psycopg.Connection, graph: Graph, graph_sha256: str, chunk_size: int
+) -> PointsResult:
     with conn.transaction():
         stored = conn.execute("SELECT amenity_counts, inputs_version FROM dong_score").fetchall()
         if not stored:
@@ -480,8 +517,6 @@ def compute_building_points(
             "SELECT building_key, ST_X(geom), ST_Y(geom) FROM building WHERE geom IS NOT NULL"
             " ORDER BY building_key"
         ).fetchall()
-        conn.execute("DELETE FROM building_station_walk")
-        conn.execute("DELETE FROM building_score")
     # dong_score처럼 서울 전체에 자료가 없는 카테고리는 개수를 null로 둔다(0은 "주변에 없음").
     active = {c for c in CATEGORIES if any(row[0].get(c) is not None for row in stored)}
     dong_version = ",".join(sorted({row[1] for row in stored}))
@@ -491,9 +526,13 @@ def compute_building_points(
         with conn.transaction():
             _store_points(conn, chunk, graph, graph_sha256, active, version)
         chunks += 1
-    result = PointsResult(len(points), chunks)
-    logger.info("building points: %s", result)
-    return result
+    with conn.transaction():  # 좌표를 잃은 건물의 값(건물을 지우면 CASCADE로 이미 지워진다)
+        for table in ("building_station_walk", "building_score"):
+            conn.execute(
+                f"DELETE FROM {table} t USING building b"  # noqa: S608 - 고정 테이블 이름
+                " WHERE b.building_key = t.building_key AND b.geom IS NULL"
+            )
+    return PointsResult(len(points), chunks)
 
 
 # ── 보고 ────────────────────────────────────────────────────
