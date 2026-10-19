@@ -30,6 +30,16 @@ describe('motion', () => {
     expect(frames).toEqual([[10]])
   })
 
+  it('does nothing extra when the value does not change', () => {
+    stubMatchMedia(false)
+    const raf = vi.fn()
+    vi.stubGlobal('requestAnimationFrame', raf)
+    const frames: number[][] = []
+    tween([5, 5], [5, 5], 240, (v) => frames.push(v))
+    expect(frames).toEqual([[5, 5]])
+    expect(raf).not.toHaveBeenCalled()
+  })
+
   it('interpolates over animation frames and can be cancelled', () => {
     stubMatchMedia(false)
     vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })

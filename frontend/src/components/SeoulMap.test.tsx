@@ -39,7 +39,7 @@ describe('SeoulMap', () => {
     const pins = within(await screen.findByRole('list', { name: '지도 핀' })).getAllByRole('button')
     expect(pins).toHaveLength(9)
     expect(pins[0]).toHaveTextContent(`1 · ${AREAS[0].rent.median_rent}만`)
-    expect(pins[0]).toHaveAccessibleName(`1위 ${AREAS[0].name}`)
+    expect(pins[0]).toHaveAccessibleName(`1위 ${AREAS[0].name}, ${AREAS[0].rent.median_rent}만원`)
     expect(pins.map((p) => p.textContent?.split(' · ')[0])).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9'])
   })
 
@@ -65,7 +65,7 @@ describe('SeoulMap', () => {
     expect(onHover).toHaveBeenLastCalledWith(null)
 
     rerender(<SeoulMap areas={AREAS} selectedId={null} hoveredId={AREAS[0].adm_cd10} onSelect={vi.fn()} onHover={vi.fn()} onClear={vi.fn()} />)
-    expect(screen.getByRole('button', { name: `1위 ${AREAS[0].name}` })).toHaveAttribute('data-state', 'hover')
+    expect(screen.getByRole('button', { name: new RegExp(`^1위 ${AREAS[0].name},`) })).toHaveAttribute('data-state', 'hover')
   })
 
   it('zooms to the selected dong and offers 전체 보기', async () => {
@@ -76,7 +76,7 @@ describe('SeoulMap', () => {
 
     rerender(<SeoulMap areas={AREAS} selectedId={AREAS[0].adm_cd10} hoveredId={null} onSelect={vi.fn()} onHover={vi.fn()} onClear={onClear} />)
     expect(svg.getAttribute('viewBox')).not.toMatch(/^0 0 1000 /)
-    expect(screen.getByRole('button', { name: `1위 ${AREAS[0].name}` })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: new RegExp(`^1위 ${AREAS[0].name},`) })).toHaveAttribute('aria-pressed', 'true')
     expect(container.querySelector('path.dong-focus')).not.toBeNull()
     await userEvent.setup().click(screen.getByRole('button', { name: '전체 보기' }))
     expect(onClear).toHaveBeenCalled()
@@ -85,7 +85,7 @@ describe('SeoulMap', () => {
   it('shows a score legend and dims while loading', async () => {
     const { container } = setup({ dimmed: true })
     await screen.findByRole('img', { name: '서울 행정동 지도' })
-    expect(screen.getByRole('list', { name: '점수' })).toHaveTextContent('80')
+    expect(screen.getByRole('list', { name: '점수 구간' })).toHaveTextContent('80')
     expect(container.querySelector('.map')).toHaveClass('is-dimmed')
   })
 
