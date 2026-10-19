@@ -89,8 +89,9 @@ class CommuteStore:
         if self._data is None:
             graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
             walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
-            points = rep_points(conn)  # DB 오류는 psycopg.Error 처리기가 503으로 바꾼다
             try:
+                # 빈 adm_dong은 ValueError다. DB 오류(psycopg.Error)는 처리기가 503으로 바꾼다.
+                points = rep_points(conn)
                 self._data = load_commute_data(graph_path, walk_path, points)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
                 # 파일·코드 이야기라 요청 값이 섞이지 않는다. 다시 만드는 방법까지 남긴다.
