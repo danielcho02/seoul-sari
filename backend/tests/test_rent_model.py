@@ -28,6 +28,7 @@ from sari.model.rent_model import (
     DEPOSIT_STEPS,
     MODEL,
     ModelConfig,
+    building_slices_that_regress,
     decide,
     evaluate,
     export,
@@ -269,6 +270,27 @@ def test_baseline_falls_back_to_gu_then_seoul_then_overall():
     assert fit_baseline(train, min_n=3).predict(test) == pytest.approx([60.0, 65.0, 70.0])
 
 
+def test_decision_fails_closed_without_a_positive_baseline_mae():
+    with pytest.raises(ValueError, match="기준선"):
+        decide(0.0, 0.0)
+
+
+def test_evaluation_fails_closed_with_too_few_test_rows(frame):
+    p = split_periods(AS_OF)
+    in_test = frame["contract_date"].between(pd.Timestamp(p.test_start), pd.Timestamp(p.test_end))
+    thin = frame.loc[~in_test | (frame.index % 10 == 0)]  # 시험 약 40건만 남긴다
+
+    with pytest.raises(ValueError, match="시험"):
+        evaluate(thin, AS_OF)
+
+
+def test_evaluation_fails_closed_when_data_stops_long_before_as_of(frame):
+    stale = frame.loc[frame["contract_date"] <= pd.Timestamp(split_periods(AS_OF).test_end)]
+
+    with pytest.raises(ValueError, match="as-of"):
+        evaluate(stale, AS_OF)
+
+
 def test_mae_and_mape_match_hand_computation():
     result = metrics(np.array([50.0, 100.0]), np.array([40.0, 110.0]))
 
@@ -294,7 +316,20 @@ def test_model_is_used_only_when_test_mae_is_at_least_10_percent_lower(
 def test_structured_world_adopts_the_model(evaluation):
     assert evaluation.decision == MODEL
     assert evaluation.model["mae"] <= 0.9 * evaluation.baseline["mae"]
-    assert evaluation.n_test == sum(s["n"] for s in evaluation.by_type.values())
+    # 결정은 내보내는 모집단(건물 키가 있는 행)으로 잰다. 단독다가구는 건물 예측이 없다(D2).
+    assert "단독다가구" not in evaluation.by_type
+    assert evaluation.n_gate == sum(s["n"] for s in evaluation.by_type.values()) < evaluation.n_test
+    assert evaluation.regressed == []
+
+
+def test_a_housing_type_where_the_model_loses_is_reported():
+    by_type = {
+        "아파트": {"n": 50, "model_mae": 11.0, "baseline_mae": 10.0},
+        "오피스텔": {"n": 10, "model_mae": 20.0, "baseline_mae": 10.0},  # 표본이 작아 보지 않는다
+        "연립다세대": {"n": 80, "model_mae": 5.0, "baseline_mae": 10.0},
+    }
+
+    assert building_slices_that_regress(by_type) == ["아파트"]
 
 
 def test_group_median_world_keeps_the_baseline():
@@ -354,6 +389,60 @@ def test_export_writes_snapshot_manifest_with_building_band_deposit_grid(
         assert g["rent_pred_man"].is_monotonic_decreasing
 
 
+def test_export_ignores_incomplete_recent_months_and_refits_on_all_complete_months(
+    syn, frame, evaluation, tmp_path
+):
+    """최근 미완성 달은 내보내기에 영향이 없고, 다시 학습은 시험 기간까지 쓴다(H1)."""
+    p = split_periods(AS_OF)
+    config = ModelConfig(max_iter=50)
+    late = pd.to_datetime(syn.contracts["contract_date"]) > pd.Timestamp(p.test_end)
+    poisoned = syn.contracts.assign(rent_man=syn.contracts["rent_man"].mask(late, 999))
+    clean = read_snapshot(export(frame, AS_OF, tmp_path / "a", config))
+    dirty = read_snapshot(export(build_frame(poisoned, syn.rates, syn.buildings), AS_OF,
+                                 tmp_path / "b", config))  # fmt: skip
+
+    assert clean[0]["files"] == dirty[0]["files"]
+    report = json.loads(clean[1]["evaluation.json"])
+    assert report["input"]["rows"] == evaluation.n_train + evaluation.n_test
+    assert report["input"]["last_contract"] == "2026-08-31"
+    window = frame["contract_date"].between(pd.Timestamp("2025-09-01"), pd.Timestamp(p.test_end))
+    expected = set(frame.loc[window & frame["building_key"].notna(), "building_key"])
+    preds = pd.read_csv(io.BytesIO(clean[1]["predictions.csv"]), dtype=str)
+    assert set(preds["building_key"]) == expected  # 최근 12개월에 계약이 있는 건물만
+
+
+def test_baseline_decision_exports_baseline_predictions(tmp_path):
+    s = make_synthetic(7, as_of=AS_OF, structured=False)
+
+    _, files = read_snapshot(
+        export(build_frame(s.contracts, s.rates, s.buildings), AS_OF, tmp_path)
+    )
+
+    preds = pd.read_csv(io.BytesIO(files["predictions.csv"]), dtype={"rent_pred_man": float})
+    assert set(preds["source"]) == {BASELINE}  # D5 기본 경로
+    for _, g in preds.groupby(["building_key", "area_band"]):
+        assert g.sort_values("deposit_man")["rent_pred_man"].is_monotonic_decreasing
+
+
+def test_export_refuses_to_overwrite_a_different_snapshot(frame, tmp_path):
+    """적재기가 이미 읽었을 수 있는 스냅샷을 조용히 바꾸지 않는다(H3). 같은 내용이면 그대로 둔다."""
+    export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50))
+    export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50))
+
+    with pytest.raises(FileExistsError, match="force"):
+        export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50, seed=1))
+    folder = export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50, seed=1), force=True)
+    assert json.loads((folder / "evaluation.json").read_text("utf-8"))["config"]["seed"] == 1
+
+
+def test_export_records_an_input_fingerprint(frame, tmp_path):
+    _, files = read_snapshot(export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50)))
+
+    report = json.loads(files["evaluation.json"])
+    assert set(report["input"]) >= {"rows", "first_contract", "last_contract", "sha256"}
+    assert set(report["versions"]) >= {"sklearn", "numpy", "pandas"}
+
+
 def test_export_is_reproducible(frame, tmp_path):
     config = ModelConfig(max_iter=50)
 
@@ -388,14 +477,16 @@ _INSERT = (
     "INSERT INTO rent_contract (natural_key, contract_month, beop_cd10, housing_type, jibun_main,"
     " jibun_sub, floor, building_name, build_year, area_m2, deposit_man, rent_man, contract_date,"
     " new_renewal) VALUES (%s, '2026-05', '1162010200', '연립다세대', '0123', '0004', 3,"
-    " '샘플빌라', 2015, 23.14, 1000, %s, '2026-05-12', '신규')"
+    " '샘플빌라', 2015, 23.14, 1000, %s, '2026-05-12', %s)"
 )
 
 
 def test_db_reader_returns_wolse_contracts_and_rates(migrated_db):
     with psycopg.connect(migrated_db) as conn:
-        conn.execute(_INSERT, ("a" * 64, 55))
-        conn.execute(_INSERT, ("b" * 64, 0))  # 전세는 빼고 읽는다
+        conn.execute(_INSERT, ("a" * 64, 55, "신규"))
+        conn.execute(_INSERT, ("b" * 64, 0, "신규"))  # 전세는 빼고 읽는다
+        conn.execute(_INSERT, ("c" * 64, 60, "갱신"))  # 갱신·빈 값도 뺀다(데이터 규칙 4)
+        conn.execute(_INSERT, ("d" * 64, 65, None))
         conn.execute(
             "INSERT INTO conversion_rate (month, size_band, rate_pct, snapshot)"
             " VALUES ('2026-05-01', 'le30', 4.59, 'raw/r-one/2026-10-19')"
@@ -410,7 +501,7 @@ def test_db_reader_returns_wolse_contracts_and_rates(migrated_db):
 
 def test_cli_fails_loudly_when_conversion_rate_is_not_loaded(migrated_db, monkeypatch):
     with psycopg.connect(migrated_db) as conn:
-        conn.execute(_INSERT, ("a" * 64, 55))
+        conn.execute(_INSERT, ("a" * 64, 55, "신규"))
     monkeypatch.setenv("DATABASE_URL", migrated_db)
 
     with pytest.raises(ValueError, match="전환율"):
