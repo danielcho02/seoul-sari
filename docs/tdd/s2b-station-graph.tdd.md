@@ -33,6 +33,31 @@
 
 후속 보장: `test_alias_and_100m_proximity_merge_differently_named_stations`(총신대입구(이수)↔이수는 별칭으로 묶음, 다른 노선 56m는 근접으로 묶음, 167m·같은 노선·같은 이름 800m는 따로), `test_every_alias_names_two_different_normalized_stations`, `test_report_lists_merges_uncovered_lines_and_near_unmerged_pairs`(묶은 규칙, 간선 없는 노선별 역, 300m 안 미병합 후보).
 
+## 후속 3: 경로 legs와 프런트 노선 id
+
+프런트가 추천 동마다 실제 지하철 경로를 그리도록 백엔드가 경로를 돌려준다. 여정: 사용자는 추천 동 카드에서 "어느 역에서 몇 호선을 타고 어디서 갈아타는지"를 지도로 본다.
+
+| 단계 | 커밋 | 결과 |
+|---|---|---|
+| RED | `test: add route legs and frontend line id reproducers (RED)` | calc·build 테스트는 `ImportError: cannot import name 'route_legs'`, sources 테스트 22개는 `normalize_line`이 아직 "1호선"을 돌려 실패 |
+| GREEN | `feat: return subway route legs with frontend line ids` | 전체 163 통과(DB 포함), `pytest --cov=sari --cov-fail-under=80` 93.5%(calc 99%·build 98%), `pyright sari` 0 errors |
+
+계약(contract-first): 모양은 `sari/commute/calc.py`의 `WalkLeg`·`RideLeg`·`TransferLeg` TypedDict 하나에만 둔다. S4가 이 타입을 응답 모델(`commute.legs`)에 써서 `docs/api/openapi.json`에 싣는다(부록 A 초안에는 아직 `legs`가 없다 — 계약 소유자가 추가). 분 배분 규칙: walk = 도보, ride = 그 노선 평균 대기 + 차내 시간, transfer = 환승 통로 도보 + 체감 페널티. 그래서 legs 분의 합이 통근 분과 같다.
+
+| 보장 | 테스트 | 결과 |
+|---|---|---|
+| 환승 1회 경로를 정확한 모양으로 복원(표시 이름, 노선 id, stops = 역 사이 이동 수, 분 손계산 일치), JSON 직렬화 가능 | `test_route_legs_reconstruct_the_chosen_path_with_display_names` | 통과 |
+| 도보만(걷는 편이 빠름·목적지 1km 안에 역 없음) → `[{"mode": "walk", "minutes": N}]` | `test_walk_only_result_is_a_single_walk_leg[walking-wins, no-station-near-dest]` | 통과 |
+| 요청한 동만 복원, 계산하지 않은 동 코드는 ValueError | `test_route_legs_only_for_requested_dongs_and_unknown_codes_are_rejected` | 통과 |
+| 합성 서울 크기 그래프의 목적지 5곳 × 427동: legs 분 합 = 통근 분, 환승 leg 수 = transfers, 처음·끝은 walk, ride stops ≥ 1 | `test_route_legs_match_commute_minutes_for_every_dong_on_seoul_sized_graph` | 통과 |
+| 노선 표기 → 프런트 id(1~9, 신분당, 경의중앙, 공항철도, 수인분당, 경춘, 우이신설, 신림), 모르는 노선은 그대로 | `test_normalize_line_returns_frontend_line_ids[...]`, `test_frontend_line_ids_are_the_agreed_set_and_normalizing_is_idempotent` | 통과 |
+| 경의선·중앙선처럼 나뉜 표기의 같은 역은 한 노선·한 환승역, 프런트에 없는 노선은 `unmapped_lines`로 보고 | `test_split_route_names_become_one_frontend_line_and_unknown_lines_are_reported` | 통과 |
+| CLI로 만든 그래프의 노선 id가 "1"·"9"이고 legs가 9호선 서대문→시청, 환승, 1호선 시청→종각 | `test_cli_builds_graph_json_from_snapshots` | 통과 |
+
+성능: `uv run python -m sari.commute.bench --repeats 200`(427동 계산 + 상위 10개 legs 복원) 중앙값 3.9ms, 최댓값 7.7ms. 수락 기준 300ms.
+
+미확인: 1호선 밖 ROUTE 표기(별칭 표는 흔한 운행·법정 이름으로 채웠다). 실데이터 보고의 `unmapped_lines`로 확인한다.
+
 ## 열 이름 확인 상태
 
 서울 열린데이터 샘플키(`http://openapi.seoul.go.kr:8088/sample/json/<서비스>/1/5/...`, 2026-10-19, 호출마다 5행 이하)로 확인했다. 데이터 파일은 내려받지 않았다.

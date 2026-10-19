@@ -3,10 +3,12 @@
 uv run python -m sari.commute.bench [--repeats 50]
 
 수락 기준(docs/plan.md S2)은 로컬 0.3초다. 그래프 적재와 dong_station_walk는 콜드 스타트·
-사전 계산이라 재지 않고, 요청마다 하는 commute_minutes만 잰다.
+사전 계산이라 재지 않고, 요청마다 하는 일(427개 동 commute_minutes + 상위 TOP_N개
+route_legs)만 잰다.
 """
 
 import argparse
+import heapq
 import json
 import logging
 import random
@@ -14,7 +16,7 @@ import statistics
 import time
 from typing import Any
 
-from sari.commute.calc import commute_minutes, dong_station_walk, haversine_km
+from sari.commute.calc import commute_minutes, dong_station_walk, haversine_km, route_legs
 from sari.commute.graph import GRAPH_VERSION, Graph, parse_graph
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,7 @@ LAT0, LAT1, LNG0, LNG1 = 37.43, 37.70, 126.80, 127.18  # 서울을 덮는 경계
 ROWS, COLS = 24, 22  # 역 후보 격자(칸 약 1.3km)
 LINES, STOPS_PER_LINE = 25, 28
 DONGS = 427
+TOP_N = 10  # API가 경로(legs)까지 돌려주는 동 수(부록 A limit 기본값)
 SUBWAY_KMH = 33.0  # 정차 시간을 포함한 표정속도 근사
 
 
@@ -97,7 +100,9 @@ def run(repeats: int = 50, seed: int = 42) -> dict[str, Any]:
         dest = rng.choice(stations)
         lat, lng = dest.lat + rng.uniform(-0.004, 0.004), dest.lng + rng.uniform(-0.004, 0.004)
         start = time.perf_counter()
-        commute_minutes(graph, lat, lng, walks)
+        batch = commute_minutes(graph, lat, lng, walks)
+        top = heapq.nsmallest(TOP_N, batch.dongs, key=lambda code: batch.dongs[code].minutes)
+        route_legs(graph, batch, top)
         times.append(time.perf_counter() - start)
     return {
         "platform_nodes": len(graph.platform),
