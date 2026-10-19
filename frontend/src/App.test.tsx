@@ -77,12 +77,18 @@ const status = () => within(stage()).getByRole('status')
 const railItems = async () => within(await screen.findByRole('list', { name: '추천 동 순위' })).getAllByRole('button')
 const viewBox = () => screen.getByRole('img', { name: '서울 행정동 지도' }).getAttribute('viewBox')
 const boxString = (b: number[]) => b.join(' ')
+const railItem = (dong: string) =>
+  within(screen.getByRole('list', { name: '추천 동 순위' })).getByRole('button', { name: new RegExp(`위 관악구 ${dong} `) })
 const pin = (name: RegExp) => within(screen.getByRole('list', { name: '지도 핀' })).getByRole('button', { name })
 
 describe('shell and input screen', () => {
   it('starts on the condition input with no map and the steps visible', () => {
     setup()
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('seoul-sari')
+    // 로고 A(그림)는 보조기기에 숨기고, 이름은 화면 낭독기용 글자로 한 번만 읽힌다.
+    const h1 = screen.getByRole('heading', { level: 1 })
+    expect(h1).toHaveAccessibleName('서울살이 seoul-sari')
+    expect(h1.querySelector('svg.logo')).toHaveAttribute('aria-hidden', 'true')
+    expect(Array.from(h1.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())).toHaveLength(0)
     expect(screen.getByRole('heading', { name: '어디서 살까' })).toBeInTheDocument()
     expect(screen.getByRole('list', { name: '진행 단계' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '동네 찾기' })).toBeInTheDocument()
@@ -158,14 +164,16 @@ describe('results (personas on the mock API)', () => {
     expect(screen.getByRole('combobox', { name: '목적지' })).toHaveDisplayValue('강남역 (2호선·신분당선)')
     await search(user, P3)
     expect(await railItems()).toHaveLength(10)
-    expect((await railItems())[0]).toHaveAccessibleName(/^1위 마포구 공덕동/)
+    // 광화문역 바로 옆 사직동이 걸어서 8분으로 1위다.
+    expect((await railItems())[0]).toHaveAccessibleName(/^1위 종로구 사직동/)
     expect(status()).toHaveTextContent('후보 12곳 중 10곳')
   })
 
   it('opens the detail: gu photo with credit, four numbers, factors, data quality, collapsed 근거 and building slot', async () => {
     const { user } = setup()
     await search(user, P1)
-    await user.click((await railItems())[1])
+    await railItems()
+    await user.click(railItem('청룡동'))
 
     const detail = screen.getByRole('region', { name: '관악구 청룡동 상세' })
     expect(within(detail).getByRole('heading', { name: /청룡동/ })).toHaveFocus()
@@ -227,9 +235,9 @@ describe('results interaction', () => {
     const { user } = setup()
     await search(user, P1)
     await railItems()
-    await user.click(pin(/^2위 관악구 청룡동,/))
+    await user.click(pin(/^\d위 관악구 청룡동,/))
     expect(screen.getByRole('region', { name: '관악구 청룡동 상세' })).toBeInTheDocument()
-    expect((await railItems())[1]).toHaveAttribute('aria-pressed', 'true')
+    expect(railItem('청룡동')).toHaveAttribute('aria-pressed', 'true')
     // 청룡동은 서울대입구역까지 걸어서 간다: 동과 목적지(도보 경로)가 함께 들어오게 맞춘다.
     const [ox, oy] = MAP.byCode.get('1162059500')!.label
     const [dx, dy] = MAP.project(126.9527, 37.4812)
@@ -326,7 +334,8 @@ describe('results interaction', () => {
   it('keeps focus on the newly chosen area when switching panels, and returns there on close', async () => {
     const { user } = setup()
     await search(user, P1)
-    const [a, b] = await railItems()
+    const [a] = await railItems()
+    const b = railItem('청룡동')
     await user.click(a)
     await user.click(b)
     expect(screen.getByRole('region', { name: '관악구 청룡동 상세' })).toBeInTheDocument()

@@ -16,8 +16,8 @@ export const SubwayLines = memo(function SubwayLines({ layer, clip, muted }: { l
   )
 })
 
-// 서울 전체에서는 환승역만, 확대하면 모든 역을 작은 흰 점(진한 테두리)으로.
-export function Stations({ layer, all, unit }: { layer: SubwayLayer; all: boolean; unit: number }) {
+// 서울 전체에서는 환승역만, 확대하면 모든 역을 작은 흰 점(진한 테두리)으로. 392개라 확대 단계가 바뀔 때만 다시 그린다.
+export const Stations = memo(function Stations({ layer, all, unit }: { layer: SubwayLayer; all: boolean; unit: number }) {
   return (
     <g className="stations" aria-hidden="true">
       {layer.stations
@@ -33,7 +33,7 @@ export function Stations({ layer, all, unit }: { layer: SubwayLayer; all: boolea
         ))}
     </g>
   )
-}
+})
 
 const BADGE_H = 16
 const BADGE_CHAR = 7
