@@ -22,6 +22,7 @@ import psycopg
 from sari.data.adm_dong import BASE_DATE, REPO_ROOT, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot, write_snapshot
+from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,7 @@ def load_beop_map(
                 " VALUES (%s, %s, %s, %s)",
                 [(r.adm_cd10, r.beop_cd10, r.beop_name, BASE_DATE) for r in rows],
             )
-        checksum = conn.execute(_CHECKSUM).fetchone()[0]
+        (checksum,) = fetch_one(conn, _CHECKSUM)
         conn.execute(
             "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
             " VALUES (%s, %s, %s, %s, %s)"
