@@ -857,8 +857,161 @@ fieldset {
   pointer-events: none;
 }
 
+/* 선택한 동 테두리는 강조색(선택 상태에만 쓰는 색). */
 .dong-focus.is-selected {
+  stroke: var(--accent);
   stroke-width: 2.5;
+}
+
+/* 지하철 배경 노선: 16개 노선을 얇게 흐리게 깔고 정체(노선 이름)는 표시하지 않는다.
+   선택한 동의 경로가 뜨면 더 물러난다. */
+.subway {
+  opacity: 0.38;
+  pointer-events: none;
+  transition: opacity var(--motion-normal) var(--ease-out);
+}
+
+.subway.is-muted {
+  opacity: 0.22;
+}
+
+.line {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+/* 역: 작은 흰 점. 환승역은 진한 테두리, 나머지(확대했을 때만)는 옅은 테두리. */
+.stations,
+.route,
+.station-labels {
+  pointer-events: none;
+}
+
+.station {
+  fill: #ffffff;
+  stroke: var(--control);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.station.is-transfer {
+  stroke: #111827;
+  stroke-width: 1.5;
+}
+
+/* 경로 강조: 노선색 4px + 1px 테두리, 도보는 바탕색 테두리 위 2px 점선. 굵기는 SubwayLayers가 화면 px로 준다. */
+.route-casing,
+.route-ride,
+.route-walk,
+.route-walk-halo {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.route-casing {
+  stroke: var(--route-casing);
+}
+
+.route-walk-halo {
+  stroke: var(--surface);
+  stroke-opacity: 0.9;
+}
+
+.route-walk {
+  stroke: var(--walk);
+}
+
+.route-transfer {
+  fill: #ffffff;
+  stroke: #111827;
+}
+
+.route-origin {
+  fill: var(--text);
+  stroke: var(--surface);
+}
+
+.route-badge rect {
+  stroke: var(--surface);
+}
+
+.route-badge text {
+  font-weight: 700;
+}
+
+/* 처음 한 번 경로를 그린다(동작 줄이기면 SeoulMap이 is-drawing을 붙이지 않는다). */
+.route.is-drawing :is(.route-casing, .route-ride) {
+  stroke-dasharray: 1;
+  animation: route-draw var(--motion-draw) var(--ease-out) both;
+}
+
+.route.is-drawing :is(.route-walk, .route-walk-halo, .route-transfer, .route-badge, .route-origin) {
+  animation: route-fade var(--motion-draw) var(--ease-out) both;
+}
+
+@keyframes route-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes route-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.station-label {
+  fill: var(--text);
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+/* 목적지: 검은 핀(정확한 자리) 위에 이름 알약. 결과 핀과 구분되게 테두리를 둔다. */
+.dest {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.dest::before {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: var(--shadow-float);
+  transform: translate(-50%, -50%);
+}
+
+.dest-pill {
+  display: block;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 25px;
+  white-space: nowrap;
+  transform: translate(-50%, -130%);
 }
 
 .map-note {
@@ -967,55 +1120,95 @@ fieldset {
   right: 412px;
 }
 
+/* 범례: 점수 낮음 → 높음 단계 막대, 경로가 있으면 도보·지하철 표시. 노선별 색 범례는 두지 않는다. */
 .legend {
   position: absolute;
   right: 16px;
   /* 두 줄짜리 순위 띠(약 104px) 위로 띄운다. */
   bottom: 136px;
-  display: flex;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
   font-size: 12px;
   color: var(--muted);
+  pointer-events: none;
 }
 
 .stage:has(.detail) .legend {
   right: 412px;
 }
 
-.legend li {
-  display: grid;
+.legend-score {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.ramp {
+  display: flex;
   gap: 2px;
-  width: 28px;
 }
 
-.legend li::before {
-  content: '';
-  height: 6px;
+.ramp span {
+  width: 16px;
+  height: 8px;
   border-radius: 2px;
-  background: var(--fill);
 }
 
-.legend .s0 {
-  --fill: var(--scale-0);
+.ramp .s0 {
+  background: var(--scale-0);
 }
 
-.legend .s1 {
-  --fill: var(--scale-1);
+.ramp .s1 {
+  background: var(--scale-1);
 }
 
-.legend .s2 {
-  --fill: var(--scale-2);
+.ramp .s2 {
+  background: var(--scale-2);
 }
 
-.legend .s3 {
-  --fill: var(--scale-3);
+.ramp .s3 {
+  background: var(--scale-3);
 }
 
-.legend .s4 {
-  --fill: var(--scale-4);
+.ramp .s4 {
+  background: var(--scale-4);
+}
+
+.legend-route {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legend-route li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.legend-route svg {
+  width: 20px;
+  height: 4px;
+  overflow: visible;
+}
+
+.key-walk path {
+  stroke: var(--walk);
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+}
+
+.key-ride path {
+  stroke: var(--text);
+  stroke-width: 4;
+  stroke-linecap: round;
 }
 
 /* 순위 목록: 데스크톱은 지도 아래 가장자리에 붙은 가로 띠. 칸 구분은 머리카락 선. */
@@ -1113,7 +1306,7 @@ fieldset {
 .thumb-ph {
   display: grid;
   place-items: center;
-  background: var(--accent-soft);
+  background: var(--bg);
   border-radius: 999px;
 }
 
@@ -1141,9 +1334,171 @@ fieldset {
 
 .rail-meta {
   grid-column: 3 / -1;
+  grid-row: 2;
   font-size: 13px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+/* hover·키보드 초점에서는 둘째 줄이 경로 도식으로 바뀐다(같은 칸). 터치 화면은 글 줄을 그대로 둔다. */
+.rail-item .route-strip.is-compact {
+  grid-column: 3 / -1;
+  grid-row: 2;
+  visibility: hidden;
+}
+
+@media (hover: hover) {
+  .rail-item:hover .route-strip.is-compact {
+    visibility: visible;
+  }
+
+  .rail-item:hover .rail-meta {
+    visibility: hidden;
+  }
+}
+
+.rail-item:focus-visible .route-strip.is-compact {
+  visibility: visible;
+}
+
+.rail-item:focus-visible .rail-meta {
+  visibility: hidden;
+}
+
+/* 통근 경로 도식(RouteStrip). 색은 탑승 막대와 배지 바탕에만, 글자는 본문 색이다. */
+.route-strip {
+  display: grid;
+  gap: 8px;
+}
+
+.route-legs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  row-gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.route-legs .leg {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 0 10px 10px 0;
+}
+
+/* 구간 막대: 탑승은 노선색 4px(li의 --line-color), 걷기·환승은 회색 점선. */
+.route-legs .leg::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  left: 0;
+  border-top: 2px dotted var(--muted);
+}
+
+.route-legs .leg-ride::after {
+  bottom: 0;
+  height: 4px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--line-color);
+}
+
+.route-legs .leg-transfer {
+  padding-left: 14px;
+}
+
+/* 환승 고리는 앞 탑승 막대가 끝나는 자리, 막대 높이에 얹힌다. */
+.route-legs .leg-transfer .transfer-ring {
+  position: absolute;
+  bottom: -3px;
+  left: 0;
+  z-index: 1;
+}
+
+.leg-stations {
+  font-weight: 600;
+}
+
+.leg-meta {
+  font-size: 12px;
+}
+
+.route-total {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.route-strip .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+.line-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.transfer-ring {
+  box-sizing: border-box;
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+/* 목록 행 둘째 줄: 한 줄, 넘치면 자른다(장식이라 aria-hidden). */
+.route-strip.is-compact {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.route-strip.is-compact .leg {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.route-strip.is-compact .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.route-strip.is-compact .line-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  font-size: 11px;
 }
 
 .rail-tags {
@@ -1957,6 +2312,26 @@ img.media {
   }
 
   .view-map .rail {
+    display: none;
+  }
+
+  /* 지도 보기에서 동을 고르면 지도를 화면 위쪽에 붙이고 상세 시트를 아래에 둔다(경로가 보이게).
+     시트의 사진은 빼고 경로 도식부터 보인다. */
+  .view-map:has(.detail) .map {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 9;
+    height: 46dvh;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .view-map .detail {
+    max-height: 54dvh;
+  }
+
+  .view-map .detail .detail-media {
     display: none;
   }
 

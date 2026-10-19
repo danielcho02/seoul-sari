@@ -3,11 +3,12 @@ import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
 import guRaw from '../public/data/gu_20260701.geojson?raw'
+import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
 import { createMockRecommend, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
 import type { RecommendAreas } from './api/types'
 import { projectDongs, type DongCollection } from './lib/geo'
-import { focusBox } from './lib/mapFocus'
+import { focusBox, routeFocusBox } from './lib/mapFocus'
 
 const GEO = JSON.parse(geoRaw) as DongCollection & { attribution: string }
 const MAP = projectDongs(GEO)
@@ -18,7 +19,9 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) =>
-      url.endsWith('.geojson') ? new Response(url.includes('/gu_') ? guRaw : geoRaw) : Response.json({ status: 'ok' }),
+      url.endsWith('.geojson')
+        ? new Response(url.includes('/subway_') ? subwayRaw : url.includes('/gu_') ? guRaw : geoRaw)
+        : Response.json({ status: 'ok' }),
     ),
   )
 })
@@ -60,8 +63,8 @@ async function fill(user: UserEvent, p: Persona) {
 
 function setup(recommend: RecommendAreas = createMockRecommend(0)) {
   const user = userEvent.setup()
-  render(<App recommend={recommend} />)
-  return { user }
+  const { container } = render(<App recommend={recommend} />)
+  return { user, container }
 }
 
 async function search(user: UserEvent, p: Persona) {
@@ -100,6 +103,9 @@ describe('shell and input screen', () => {
     await user.click(opener)
     const guide = screen.getByRole('dialog', { name: '데이터 안내' })
     expect(guide).toHaveTextContent(GEO.attribution)
+    // 지하철 노선·역은 OSM(ODbL) 개략도: 파일의 attribution 그대로와 저작권 안내 링크.
+    expect(guide).toHaveTextContent((JSON.parse(subwayRaw) as { attribution: string }).attribution)
+    expect(within(guide).getByRole('link', { name: 'OSM 저작권' })).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright')
     expect(guide).toHaveTextContent('공공누리 제1유형')
     expect(guide).toHaveTextContent('치안')
     expect(guide).toHaveTextContent('16:10으로 자르고 WebP로 바꿨습니다')
@@ -168,6 +174,8 @@ describe('results (personas on the mock API)', () => {
     expect(detail).toHaveTextContent('보증금1,000만')
     expect(detail).toHaveTextContent('통근12분')
     expect(detail).toHaveTextContent('역 도보5분')
+    // 목적지 역이 곧 가까운 역이라 걸어서만 간다.
+    expect(within(detail).getByRole('list', { name: '경로' })).toHaveTextContent('걸어서 12분')
     expect(within(within(detail).getByRole('list', { name: '항목별 점수' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
       '주거비72',
       '통근86',
@@ -177,6 +185,19 @@ describe('results (personas on the mock API)', () => {
     expect(detail).toHaveTextContent('표본 812건 · 동 단위 값 · 2025-08~2026-07')
     expect(within(detail).getByText('근거').closest('details')).not.toHaveAttribute('open')
     expect(within(detail).getByRole('region', { name: '건물 후보' })).toHaveTextContent('준비 중')
+  })
+
+  it('shows the subway route of the chosen dong as a strip and on the map, ending at the destination pin', async () => {
+    const { user, container } = setup()
+    await search(user, P1)
+    await user.click((await railItems())[0]) // 낙성대동
+    const detail = screen.getByRole('region', { name: '관악구 낙성대동 상세' })
+    const strip = within(detail).getByRole('list', { name: '경로' })
+    expect(strip).toHaveTextContent('2호선')
+    expect(strip).toHaveTextContent('낙성대 → 서울대입구')
+    expect(detail).toHaveTextContent(/11분 · 환승 0/)
+    await waitFor(() => expect(container.querySelector('g.route path.route-ride')).not.toBeNull())
+    expect(container.querySelector('.dest')).toHaveTextContent('서울대입구역')
   })
 
   it('marks the gu fallback and the far-from-station note (partial data)', async () => {
@@ -209,7 +230,11 @@ describe('results interaction', () => {
     await user.click(pin(/^2위 관악구 청룡동,/))
     expect(screen.getByRole('region', { name: '관악구 청룡동 상세' })).toBeInTheDocument()
     expect((await railItems())[1]).toHaveAttribute('aria-pressed', 'true')
-    expect(viewBox()).toBe(boxString(focusBox(MAP, { level: 'dong', code: '1162059500' })))
+    // 청룡동은 서울대입구역까지 걸어서 간다: 동과 목적지(도보 경로)가 함께 들어오게 맞춘다.
+    const [ox, oy] = MAP.byCode.get('1162059500')!.label
+    const [dx, dy] = MAP.project(126.9527, 37.4812)
+    const route: [number, number, number, number] = [Math.min(ox, dx), Math.min(oy, dy), Math.max(ox, dx) - Math.min(ox, dx), Math.max(oy, dy) - Math.min(oy, dy)]
+    await waitFor(() => expect(viewBox()).toBe(boxString(routeFocusBox(MAP, '1162059500', route))))
   })
 
   it('fits the results on the map, and 전체 보기 shows the whole city', async () => {

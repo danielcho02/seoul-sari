@@ -5,6 +5,10 @@ import { PhotoCredits } from './Media'
 export const GEO_ATTRIBUTION =
   '행정동 경계: vuski/admdongkor ver20260701 (CC BY 4.0), 원자료 통계청 SGIS 행정구역 경계(공공누리 제1유형)'
 
+// public/data/subway_osm.geojson의 attribution과 같아야 한다(App.test가 확인).
+export const SUBWAY_ATTRIBUTION =
+  '지하철 노선·역 위치: © OpenStreetMap contributors (ODbL 1.0). 노선색: 서울교통공사 공식 색. 역 사이는 직선으로 이은 개략도'
+
 // 데이터 안내 모달의 내용. 결과 머리줄과 바닥글에서 연다.
 export default function DataGuide({ meta }: { meta: AreaMeta | null }) {
   return (
@@ -34,6 +38,11 @@ export default function DataGuide({ meta }: { meta: AreaMeta | null }) {
           서울 열린데이터광장 전월세가 정보·국토교통부 전월세 실거래가, 서울교통공사·서울 열린데이터광장 역·시간표(공공누리 제1유형).
           <br />
           {GEO_ATTRIBUTION}
+          <br />
+          {SUBWAY_ATTRIBUTION}{' '}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">
+            OSM 저작권
+          </a>
         </dd>
       </div>
       <div>

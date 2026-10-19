@@ -38,6 +38,11 @@ describe('ResultRail', () => {
     expect(within(first).getByText('통근 11분 · 역 도보 7분')).toHaveClass('rail-meta')
     expect(first).toHaveAccessibleName('1위 관악구 낙성대동 월세 48만원, 통근 11분, 역 도보 7분')
 
+    // hover·초점 때 둘째 줄을 대신하는 경로 도식(장식이라 읽지 않는다).
+    const compact = first.querySelector('.route-strip.is-compact')!
+    expect(compact).toHaveAttribute('aria-hidden', 'true')
+    expect(compact.querySelector('.line-badge')).toHaveTextContent('2')
+
     const far = items.find((b) => b.textContent?.includes('난곡동'))!
     expect(far).toHaveTextContent('통근 36분 · 역 도보 17분')
     expect(far).toHaveTextContent('역 1km+')

@@ -3,6 +3,7 @@ import type { Area } from '../api/types'
 import { dongName, isFarFromStation } from '../lib/format'
 import { MOTION, prefersReducedMotion } from '../lib/motion'
 import { Num } from './Icon'
+import RouteStrip from './RouteStrip'
 import Silhouette from './Silhouette'
 
 interface Props {
@@ -61,6 +62,8 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
             <span className="rail-meta num">
               통근 {a.commute.minutes}분 · 역 도보 {a.nearest_station.walk_min}분
             </span>
+            {/* hover·초점에서 둘째 줄 자리에 경로 도식(장식, 읽을 내용은 버튼 이름에 있다) */}
+            <RouteStrip commute={a.commute} variant="compact" />
             {(a.rent.fallback !== 'dong' || isFarFromStation(a)) && (
               <span className="rail-tags">
                 {a.rent.fallback !== 'dong' && <span className="tag">구 단위</span>}

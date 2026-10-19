@@ -36,9 +36,12 @@ interface Props {
   count?: (request: AreaRequest) => number
 }
 
+// "서울대입구역 (2호선)" → "서울대입구역"
+const placeName = (label: string) => label.replace(/\s*\(.*\)$/, '')
+
 // "서울대입구역 · 1000/60 · 40분 · 가격 우선"
 function summary(v: FormValues): string {
-  const place = v.destination ? v.destination.label.replace(/\s*\(.*\)$/, '') : '목적지'
+  const place = v.destination ? placeName(v.destination.label) : '목적지'
   return `${place} · ${v.maxDeposit}/${v.maxRent} · ${v.maxCommute}분 · ${priorityLabel(v.weights)}`
 }
 
@@ -196,6 +199,7 @@ export default function App({ recommend = recommendAreas, count = countCandidate
           focus={focus}
           level={preview ?? level}
           summary={summary(values)}
+          destination={values.destination && { name: placeName(values.destination.label), lat: values.destination.lat, lng: values.destination.lng }}
           suggestions={suggestions}
           view={view}
           headingRef={heading}
