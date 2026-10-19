@@ -49,7 +49,10 @@ def create_app() -> FastAPI:
         docs_url="/docs" if docs else None,
         redoc_url=None,
         openapi_url="/openapi.json" if docs else None,
+        redirect_slashes=False,  # 307은 봉투 밖 응답이다. 끝 슬래시는 404 봉투로 답한다
     )
+    # Lambda 루트 로거는 WARNING이라 그대로 두면 요청 로그(지연시간·결과 수)가 빠진다.
+    logging.getLogger("sari").setLevel(logging.INFO)
     register_error_handlers(app)
     app.include_router(health_router)
     app.include_router(areas.router)

@@ -1,12 +1,11 @@
 """POST /v1/recommendations/areas (S4). 계산은 sari.recommend가 하고 여기서는 입출력만 바꾼다."""
 
-import hashlib
 import json
 import logging
 import os
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
@@ -22,6 +21,7 @@ from sari.api.schemas import (
     AreaRequest,
     Breakdown,
     Commute,
+    CommuteMeta,
     ConversionRateSource,
     ErrorEnvelope,
     NearestStation,
@@ -29,7 +29,13 @@ from sari.api.schemas import (
     Rent,
     Sources,
 )
-from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, load_dong_walk
+from sari.commute.build import (
+    DEFAULT_OUT,
+    DONG_WALK_FILE,
+    file_sha256,
+    load_dong_walk,
+    rep_points,
+)
 from sari.commute.calc import DongWalk, commute_minutes
 from sari.commute.graph import Graph, parse_graph
 from sari.recommend import (
@@ -49,7 +55,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-# ── 의존성 ────────────────────────────────────────────────
+# ── 통근 데이터: 콜드 스타트 때 한 번 읽는다 ───────────────────
 
 
 @dataclass(frozen=True)
@@ -58,42 +64,58 @@ class CommuteData:
     dongs: dict[str, DongWalk]
 
 
-def load_commute_data(graph_path: Path, walk_path: Path) -> CommuteData:
-    raw = graph_path.read_bytes()
-    walk_sha = json.loads(walk_path.read_text(encoding="utf-8")).get("graph_sha256")
-    if walk_sha != hashlib.sha256(raw).hexdigest():
-        raise ValueError("dong_station_walk가 다른 그래프 빌드로 만들어졌다")
-    return CommuteData(parse_graph(json.loads(raw)), load_dong_walk(walk_path))
+def load_commute_data(
+    graph_path: Path, walk_path: Path, points: Mapping[str, tuple[float, float]]
+) -> CommuteData:
+    """S2b 산출물. 대표점 도보 파일이 지금 그래프 파일·지금 adm_dong 대표점과 짝이 맞아야 한다
+    (어긋나면 load_dong_walk가 StaleDongWalkError를 낸다)."""
+    walks = load_dong_walk(walk_path, graph_sha256=file_sha256(graph_path), rep_points=points)
+    return CommuteData(parse_graph(json.loads(graph_path.read_bytes())), walks)
 
 
-@lru_cache(maxsize=1)
-def get_commute_data() -> CommuteData:
-    """S2b 산출물(SARI_COMMUTE_GRAPH, SARI_DONG_WALK)을 콜드 스타트 때 한 번 읽는다.
+class CommuteStore:
+    """통근 데이터를 처음 쓸 때 읽어 두고 재사용한다. 실패는 기억하지 않는다(다음 요청이 다시 읽음).
 
-    실패는 캐시하지 않는다(다음 요청이 다시 읽는다).
-    shortcut: 로컬 파일 경로만 읽는다. 배포 때 S3 derived/에서 받는 방법은 인프라(S5b)에서 정한다.
+    FastAPI 의존성은 본문 검증 전에 풀리므로 의존성에서는 읽지 않는다. 검증을 통과한 요청의
+    읽기 전용 연결로 대표점을 읽을 때 처음 읽는다.
+    shortcut: 로컬 파일 경로만 읽는다(SARI_COMMUTE_GRAPH, SARI_DONG_WALK). S3 derived/에서 받는
+    방법은 인프라(S5b)에서 정한다.
     """
-    graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
-    walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
-    try:
-        return load_commute_data(graph_path, walk_path)
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        logger.error("commute data load failed: %s", type(e).__name__)
-        raise AppError(503, "COMMUTE_DATA_UNAVAILABLE") from None
+
+    def __init__(self, data: CommuteData | None = None) -> None:
+        self._data = data
+
+    def get(self, conn: psycopg.Connection) -> CommuteData:
+        if self._data is None:
+            graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
+            walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
+            points = rep_points(conn)  # DB 오류는 psycopg.Error 처리기가 503으로 바꾼다
+            try:
+                self._data = load_commute_data(graph_path, walk_path, points)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                # 파일·코드 이야기라 요청 값이 섞이지 않는다. 다시 만드는 방법까지 남긴다.
+                logger.error("commute data load failed: %s: %s", type(e).__name__, e)
+                raise AppError(503, "COMMUTE_DATA_UNAVAILABLE") from None
+        return self._data
 
 
-# DB 연결은 의존성으로 두지 않는다. FastAPI는 본문 검증 오류를 내기 전에 의존성을 먼저 풀어서,
-# 잘못된 요청마다 DB에 접속하고 DB가 내려가 있으면 422 대신 503을 낸다. 검증을 통과한 뒤
-# _recommend 안에서 연다(접속·쿼리 오류는 psycopg.Error 처리기가 503으로 바꾼다).
-CommuteDep = Annotated[CommuteData, Depends(get_commute_data)]
+_store = CommuteStore()
+
+
+def get_commute_store() -> CommuteStore:
+    return _store
+
+
+CommuteDep = Annotated[CommuteStore, Depends(get_commute_store)]
 
 
 # ── 응답 조립 ──────────────────────────────────────────────
 
 
 def _area(position: int, r: Ranked, graph: Graph) -> Area:
-    f, rent, cm = r.candidate.facts, r.candidate.facts.rent, r.candidate.commute
+    f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = graph.stations[cm.nearest_station]
+    converted = rent.median_converted_rent
     return Area(
         rank=position,
         adm_cd10=f.adm_cd10,
@@ -103,15 +125,13 @@ def _area(position: int, r: Ranked, graph: Graph) -> Area:
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
             median_deposit=round(rent.median_deposit, 1),
-            median_converted_rent=None
-            if rent.median_converted_rent is None
-            else round(rent.median_converted_rent, 1),
+            median_converted_rent=None if converted is None else round(converted, 1),
             budget_fit_share=round(rent.budget_fit_share, 4),
             n=rent.n,
             fallback=rent.fallback,
             source="median",
         ),
-        commute=Commute(minutes=round(cm.minutes), transfers=cm.transfers),
+        commute=Commute(minutes=round(cm.minutes), transfers=cm.transfers, mode=cm.mode),
         nearest_station=NearestStation(
             id=station.id,
             name=station.name,
@@ -124,31 +144,24 @@ def _area(position: int, r: Ranked, graph: Graph) -> Area:
     )
 
 
-def _meta(src: SourceMeta, candidates: int, empty: str | None) -> AreaMeta:
-    period = None
-    if src.period_start and src.period_end:
-        period = f"{src.period_start:%Y-%m}~{src.period_end:%Y-%m}"
-    return AreaMeta(
-        rent_period=period,
-        sources=Sources(
-            rent=src.rent_computed and src.rent_computed.isoformat(),
-            conversion_rate=ConversionRateSource(
-                as_of=src.rate_month and f"{src.rate_month:%Y-%m}",
-                stale=src.rate_stale,
-                rate_pct=src.rate_pct,
-            ),
-            scores=src.scores_computed and src.scores_computed.isoformat(),
+def _sources(src: SourceMeta, rent_computed: str) -> Sources:
+    return Sources(
+        rent=rent_computed,
+        conversion_rate=ConversionRateSource(
+            as_of=None if src.rate_month is None else f"{src.rate_month:%Y-%m}",
+            stale=src.rate_stale,
+            rate_pct=src.rate_pct,
         ),
-        candidates=candidates,
-        empty_reason=empty,
+        scores=None if src.scores_computed is None else src.scores_computed.isoformat(),
     )
 
 
-def _recommend(req: AreaRequest, commute: CommuteData) -> AreaEnvelope:
+def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
     # 목적지는 메모리 그래프 계산에만 쓰고 DB·로그로 보내지 않는다(데이터 규칙 1).
     dest = req.destination
-    commutes = commute_minutes(commute.graph, dest.lat, dest.lng, commute.dongs)
     with connect_read_only() as conn:
+        commute = store.get(conn)
+        batch = commute_minutes(commute.graph, dest.lat, dest.lng, commute.dongs)
         facts, src = fetch_area_facts(
             conn,
             req.area_band,
@@ -156,13 +169,32 @@ def _recommend(req: AreaRequest, commute: CommuteData) -> AreaEnvelope:
             req.budget.max_deposit,
             req.budget.max_rent,
         )
-    candidates, empty = hard_filter(facts, commutes, req.max_commute_min, MIN_BUDGET_SHARE)
+    start, end, computed = src.period_start, src.period_end, src.rent_computed
+    if start is None or end is None or computed is None:
+        # 적재 전 DB다. "예산 안 동이 없다"로 답하면 사용자를 속인다.
+        raise AppError(503, "RENT_DATA_UNAVAILABLE")
+    missing = facts.keys() - batch.dongs.keys()
+    if missing:  # 통근을 못 재는 동은 조용히 빠지지 않게 남긴다(그래프·대표점 재빌드 필요)
+        logger.warning("통근 데이터에 없는 행정동 %d개", len(missing))
+    candidates, empty = hard_filter(facts, batch.dongs, req.max_commute_min, MIN_BUDGET_SHARE)
     ranked = rank(candidates, req.weights.model_dump())[: req.limit]
-    return AreaEnvelope(
-        success=True,
-        data=AreaData(areas=[_area(i, r, commute.graph) for i, r in enumerate(ranked, 1)]),
-        error=None,
-        meta=_meta(src, len(candidates), empty),
+    areas = [_area(i, r, commute.graph) for i, r in enumerate(ranked, 1)]
+    meta = AreaMeta(
+        rent_period=f"{start:%Y-%m}~{end:%Y-%m}",
+        sources=_sources(src, computed.isoformat()),
+        commute=_commute_meta(areas, batch.dest_far_from_station),
+        candidates=len(candidates),
+        empty_reason=empty,
+    )
+    return AreaEnvelope(success=True, data=AreaData(areas=areas), error=None, meta=meta)
+
+
+def _commute_meta(areas: list[Area], dest_far_from_station: bool) -> CommuteMeta:
+    """도보만으로 계산된 결과가 지하철 값처럼 보이지 않게 meta에 드러낸다."""
+    return CommuteMeta(
+        mode="subway",
+        dest_far_from_station=dest_far_from_station,
+        walk_only=sum(a.commute.mode == "walk_only" for a in areas),
     )
 
 
@@ -170,17 +202,13 @@ _ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (422, 500
 
 
 @router.post("/v1/recommendations/areas", response_model=AreaEnvelope, responses=_ERRORS)
-def recommend_areas(req: AreaRequest, commute: CommuteDep) -> AreaEnvelope:
-    """예산·통근 하드 필터를 통과한 행정동을 중요도 가중합 순으로 돌려준다."""
+def recommend_areas(req: AreaRequest, store: CommuteDep) -> AreaEnvelope:
+    """예산·통근 하드 필터를 통과한 행정동을 중요도 가중합 순으로 돌려준다. 인증 없는 공개 API다.
+
+    요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).
+    """
     started = time.perf_counter()
-    try:
-        result = _recommend(req, commute)
-    except psycopg.Error:
-        raise
-    except Exception as e:
-        # 메시지·트레이스백에는 요청 값이 섞일 수 있어 예외 종류만 남긴다.
-        logger.error("areas failed: %s", type(e).__name__)
-        raise AppError(500, "INTERNAL_ERROR") from None
+    result = _recommend(req, store)
     latency_ms = (time.perf_counter() - started) * 1000
     logger.info("areas ok latency_ms=%.0f results=%d", latency_ms, len(result.data.areas))
     return result
