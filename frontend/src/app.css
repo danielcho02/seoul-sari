@@ -64,10 +64,15 @@ h3 {
 }
 
 .wordmark {
+  display: flex;
   margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+/* 로고 높이 28px(비율 121.43:40) */
+.logo {
+  width: 85px;
+  height: 28px;
 }
 
 .segmented {

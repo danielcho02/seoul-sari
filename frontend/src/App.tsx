@@ -174,7 +174,14 @@ export default function App({ recommend = recommendAreas, count = countCandidate
       </a>
       <header className="topbar">
         <h1 className="wordmark">
-          서울살이 <span className="sr-only">seoul-sari</span>
+          {/* 로고 A(docs/design/logo/a-lockup-*.svg). 글자는 currentColor(--text), 노선은 --accent라 밝은·어두운 화면을 토큰이 바꾼다. */}
+          <svg className="logo" viewBox="0 0 121.43 40" aria-hidden="true" focusable="false">
+            <g fill="none" strokeWidth="2.86" strokeLinecap="round" strokeLinejoin="round">
+              <path stroke="currentColor" d="M9.29 7.14L1.43 38.57M7.5 14.29L17.14 38.57M25.71 7.14V38.57M20 22.86H25.71M32.86 18.57H58.57M45.71 18.57V21.43M34.29 27.14H57.14V32.86H34.29V38.57H57.14M72.14 7.14L65.71 21.43M70.21 11.43L78.57 21.43M87.14 7.14V21.43M87.14 14.29H92.86M65.71 27.14H87.14V32.86H65.71V38.57H87.14M120 7.14V38.57" />
+              <path stroke="var(--accent)" d="M48.24 6.76L53.57 1.43H90L102.09 13.52M42.14 9.29a3.57 3.57 0 1 0 7.14 0a3.57 3.57 0 1 0 -7.14 0M100 18.57a7.14 7.14 0 1 0 14.29 0a7.14 7.14 0 1 0 -14.29 0" />
+            </g>
+          </svg>
+          <span className="sr-only">서울살이 seoul-sari</span>
         </h1>
         <div className="segmented" role="group" aria-label="추천 대상">
           <span className="seg is-on" aria-current="page">
