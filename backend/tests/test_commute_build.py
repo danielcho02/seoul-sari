@@ -214,7 +214,9 @@ def _write_sources(root: Path, master: list[MasterRow]) -> list[Path]:
     )
     files = {
         "seoul-station-master": {"master-1.json": json.dumps(master_payload).encode()},
-        "seoul-metro-coords": {"coords.csv": f"{coord_header}\n1,서울역,37.5561,126.9721\n".encode()},
+        "seoul-metro-coords": {
+            "coords.csv": f"{coord_header}\n1,서울역,37.5561,126.9721\n".encode()
+        },
         "seoul-metro-intervals": {
             "intervals.csv": (
                 f"{interval_header}\n1,서울역,0:00,0\n1,시청,1:30,1.1\n1,종각,2:00,0.8\n"
