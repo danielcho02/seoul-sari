@@ -4,6 +4,7 @@ import psycopg
 import pytest
 from s3_fixtures import center, insert_dongs
 
+from sari.data.amenity import CATEGORIES
 from sari.scores import (
     RepPointProposal,
     StationPoint,
@@ -51,8 +52,10 @@ def test_amenity_score_averages_active_categories():
     assert amenity_score({"cafe": 3, "pharmacy": 1}, reference) == pytest.approx(250 / 3)
 
 
-def test_amenity_score_without_any_facility_is_zero():
-    assert amenity_score({"cafe": 0}, {"cafe": [0, 0]}) == 0.0
+def test_amenity_score_is_none_when_no_category_has_data():
+    # 0점(주변에 없음)이 아니라 모름: 기준 분포 어디에도 시설이 없다.
+    assert amenity_score({"cafe": 0}, {"cafe": [0, 0]}) is None
+    assert amenity_score({}, {}) is None
 
 
 def test_walk_minutes_uses_detour_and_speed():
@@ -61,14 +64,14 @@ def test_walk_minutes_uses_detour_and_speed():
 
 def test_transit_score_bounds_and_midpoint():
     best = TransitInputs(nearest_station_m=0, stations_800=3, lines_800=4, bus_300=6)
-    none = TransitInputs(nearest_station_m=None, stations_800=0, lines_800=0, bus_300=0)
+    missing = TransitInputs(nearest_station_m=None, stations_800=0, lines_800=0, bus_300=0)
     far = TransitInputs(nearest_station_m=5000, stations_800=0, lines_800=0, bus_300=0)
     capped = TransitInputs(nearest_station_m=10, stations_800=9, lines_800=9, bus_300=99)
     # 도보 12.5분 → 0.5, 역 1/3, 노선 2/4, 정류장 3/6
     mid = TransitInputs(nearest_station_m=12.5 * 75 / 1.3, stations_800=1, lines_800=2, bus_300=3)
     assert transit_score(best) == 100.0
     assert transit_score(capped) == 100.0
-    assert transit_score(none) == 0.0
+    assert transit_score(missing) is None  # 역 자료가 없으면 0점이 아니라 모름
     assert transit_score(far) == 0.0
     assert transit_score(mid) == pytest.approx(47.5)
 
@@ -125,8 +128,12 @@ def seeded(migrated_db):
         yield conn
 
 
+def _compute(conn, stations=STATIONS, version="v"):
+    return compute_dong_scores(conn, stations, station_version=version, expected_dongs=3)
+
+
 def test_every_dong_gets_both_scores(seeded):
-    report = compute_dong_scores(seeded, STATIONS, station_version="test-v1")
+    report = _compute(seeded, version="test-v1")
     rows = seeded.execute(
         "SELECT adm_cd10, amenity_score, transit_score, amenity_counts, transit_inputs,"
         " inputs_version FROM dong_score ORDER BY adm_cd10"
@@ -147,24 +154,76 @@ def test_every_dong_gets_both_scores(seeded):
     assert rows[0][5].startswith("stations=test-v1")
 
 
-def test_report_lists_zero_count_dongs_and_inactive_categories(seeded):
-    report = compute_dong_scores(seeded, STATIONS, station_version="v")
+def test_inactive_categories_are_reported_stored_as_null_and_versioned(seeded):
+    report = _compute(seeded)
+    counts, version = seeded.execute(
+        "SELECT amenity_counts, inputs_version FROM dong_score WHERE adm_cd10 = %s", (A,)
+    ).fetchone()
 
-    assert report.zero_by_category["cafe"] == [B, C]
-    assert report.zero_by_category["convenience_store"] == [C]
-    assert set(report.inactive_categories) == {"supermarket", "restaurant", "clinic", "pharmacy"}
+    # 0개 동 목록은 자료가 있는 카테고리만 낸다(자료 없는 카테고리의 0은 "모름"이다).
+    assert report.zero_by_category == {"convenience_store": [C], "cafe": [B, C]}
+    assert report.inactive_categories == ["supermarket", "restaurant", "clinic", "pharmacy"]
+    assert counts == {
+        "convenience_store": 2,
+        "supermarket": None,
+        "cafe": 1,
+        "restaurant": None,
+        "clinic": None,
+        "pharmacy": None,
+    }
+    assert version.endswith(";inactive=supermarket,restaurant,clinic,pharmacy")
+
+
+def test_amenity_score_is_null_when_no_dong_has_any_facility_nearby(seeded):
+    # 남은 시설은 C 구석 식당뿐이라 어느 대표점 600m 안에도 없다 → 생활편의 점수를 낼 수 없다.
+    seeded.execute("DELETE FROM amenity WHERE category <> 'restaurant'")
+    report = _compute(seeded)
+    rows = seeded.execute("SELECT amenity_score, transit_score FROM dong_score").fetchall()
+
+    assert [r[0] for r in rows] == [None, None, None]
+    assert all(r[1] is not None for r in rows)
+    assert report.inactive_categories == list(CATEGORIES)
 
 
 def test_recompute_replaces_previous_scores(seeded):
-    compute_dong_scores(seeded, STATIONS, station_version="v1")
-    compute_dong_scores(seeded, [], station_version="v2")
+    _compute(seeded, version="v1")
+    _compute(seeded, STATIONS[2:], version="v2")
     rows = seeded.execute("SELECT count(*), min(inputs_version) FROM dong_score").fetchone()
     assert rows[0] == 3
     assert rows[1].startswith("stations=v2")
 
 
+def test_compute_refuses_wrong_dong_count_without_touching_scores(seeded):
+    _compute(seeded)
+    with pytest.raises(ValueError, match="행정동 수 3"):
+        compute_dong_scores(seeded, STATIONS, station_version="v2")  # 기본 기대값 427
+    assert seeded.execute("SELECT count(*) FROM dong_score").fetchone()[0] == 3
+
+
+def test_compute_refuses_empty_adm_dong(migrated_db):
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(ValueError, match="행정동 수 0"):
+            compute_dong_scores(conn, STATIONS, station_version="v", expected_dongs=3)
+
+
+@pytest.mark.parametrize(
+    ("emptied", "stations", "message"),
+    [(None, [], "stations"), ("amenity", STATIONS, "amenity"), ("bus_stop", STATIONS, "bus_stop")],
+)
+def test_compute_refuses_missing_inputs_without_touching_scores(seeded, emptied, stations, message):
+    _compute(seeded)
+    if emptied:
+        seeded.execute(f"DELETE FROM {emptied}")  # noqa: S608 — 고정 테이블 이름
+    with pytest.raises(ValueError, match=message):
+        _compute(seeded, stations, version="v2")
+    kept = seeded.execute(
+        "SELECT count(*) FROM dong_score WHERE inputs_version LIKE 'stations=v;%'"
+    ).fetchone()[0]
+    assert kept == 3
+
+
 def test_arbitrary_point_scores_match_dong_at_same_location(seeded):
-    compute_dong_scores(seeded, STATIONS, station_version="v")
+    _compute(seeded)
     dong = seeded.execute(
         "SELECT amenity_score, transit_score FROM dong_score WHERE adm_cd10 = %s", (A,)
     ).fetchone()
@@ -176,8 +235,15 @@ def test_arbitrary_point_scores_match_dong_at_same_location(seeded):
     assert result["empty"].amenity_score == 0.0
 
 
+def test_point_without_station_input_has_unknown_transit(seeded):
+    _compute(seeded)
+    result = score_points(seeded, [("p", *center(A))], [])
+    assert result["p"].transit_score is None
+    assert result["p"].amenity_score == 100.0
+
+
 def test_point_scoring_works_in_read_only_transaction(seeded):
-    compute_dong_scores(seeded, STATIONS, station_version="v")
+    _compute(seeded)
     seeded.commit()
     seeded.read_only = True  # S6b API 경로(sari_api, 읽기 전용)와 같은 조건
 
@@ -188,7 +254,7 @@ def test_point_scoring_works_in_read_only_transaction(seeded):
 
 
 def test_nearest_station_uses_metric_distance_not_degrees(seeded):
-    compute_dong_scores(seeded, STATIONS, station_version="v")
+    _compute(seeded)
     x, y = center(C)
     # 동쪽 500m 역과 북쪽 600m 역. 도(degree) 거리로는 북쪽이 더 가깝게 보인다.
     east = StationPoint("e", "1", x + 500 / 88_200, y)
@@ -205,11 +271,11 @@ def test_point_scoring_needs_dong_reference(seeded):
 
 
 def test_rejects_non_finite_coordinates(seeded):
-    compute_dong_scores(seeded, STATIONS, station_version="v")
+    _compute(seeded)
     with pytest.raises(ValueError, match="좌표"):
         score_points(seeded, [("p", math.nan, 37.58)], STATIONS)
     with pytest.raises(ValueError, match="좌표"):
-        compute_dong_scores(seeded, [StationPoint("x", "1", math.inf, 37.5)], station_version="v")
+        _compute(seeded, [StationPoint("x", "1", math.inf, 37.5)])
     with pytest.raises(ValueError, match="키"):
         score_points(seeded, [("p", *center(A)), ("p", *center(B))], STATIONS)
 
@@ -227,6 +293,12 @@ def test_rep_point_issues_flag_no_store_and_far_station(seeded):
     assert set(issues) == {A, B, C}
     assert issues[A].reasons == ("station_over_2km",)
     assert issues[C].reasons == ("no_store_600m", "station_over_2km")
+
+
+def test_rep_point_check_needs_station_input(seeded):
+    # 역이 없으면 "2km 넘게 먼 역" 기준을 조용히 건너뛰게 되므로 멈춘다.
+    with pytest.raises(ValueError, match="stations"):
+        find_rep_point_issues(seeded, [])
 
 
 def test_proposal_moves_to_store_median_and_apply_marks_source(seeded):
@@ -256,7 +328,7 @@ def test_proposal_in_empty_gap_falls_back_to_densest_store(seeded):
     west = [(127.0105, 37.578 + 0.001 * i) for i in range(5)]
     east = [(127.0295, 37.578 + 0.001 * i) for i in range(5)]
     _insert_amenity(seeded, [("restaurant", x, y) for x, y in west + east], prefix="W")
-    compute_dong_scores(seeded, STATIONS, station_version="v")
+    _compute(seeded)
 
     (proposal,) = propose_rep_points(seeded, [C])
 

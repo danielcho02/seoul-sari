@@ -6,6 +6,8 @@ measure_points를 거치므로 같은 위치면 같은 점수가 나온다.
 
 역 좌표는 S2가 station 테이블로 가진다. 여기서는 StationPoint 목록을 인자로 받아
 쿼리 안 unnest CTE로만 쓴다(임시 테이블이 없어 읽기 전용 트랜잭션에서도 돈다).
+
+0과 None을 가른다. 0은 "주변에 없음", None(DB NULL)은 "자료가 없어 모름"이다.
 """
 
 import json
@@ -16,6 +18,7 @@ from dataclasses import dataclass
 
 import psycopg
 
+from sari.data.adm_dong import EXPECTED_DONGS
 from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, SBIZ_SOURCE
 
 logger = logging.getLogger(__name__)
@@ -66,8 +69,8 @@ class Measurement:
 
 @dataclass(frozen=True)
 class PointScore:
-    amenity_score: float
-    transit_score: float
+    amenity_score: float | None  # None: 기준 분포에 자료가 있는 카테고리가 없음
+    transit_score: float | None  # None: 역 입력이 없음
     counts: dict[str, int]
     transit: TransitInputs
 
@@ -75,8 +78,10 @@ class PointScore:
 @dataclass(frozen=True)
 class DongScoreReport:
     dongs: int
-    zero_by_category: dict[str, list[str]]  # 카테고리 → 600m 안 시설이 0인 행정동
-    inactive_categories: list[str]  # 서울 전체가 0이라 평균에서 뺀 카테고리
+    zero_by_category: dict[str, list[str]]  # 자료가 있는 카테고리 → 600m 안 시설이 0인 행정동
+    inactive_categories: list[
+        str
+    ]  # 서울 전체가 0이라 평균에서 뺀 카테고리(inputs_version에도 남김)
     inputs_version: str
 
 
@@ -110,11 +115,21 @@ def percentile(value: int, reference: Sequence[int]) -> float:
     return 100.0 * sum(r <= value for r in reference) / len(reference)
 
 
-def amenity_score(counts: Mapping[str, int], reference: Mapping[str, Sequence[int]]) -> float:
-    """카테고리별 백분위의 평균. 서울 전체가 0인 카테고리는 정보가 없으므로 평균에서 뺀다."""
-    active = [c for c in CATEGORIES if any(reference.get(c, ()))]
+def _active(reference: Mapping[str, Sequence[int]]) -> list[str]:
+    """기준 분포에 시설이 하나라도 있는 카테고리. 나머지는 자료가 없어 모르는 카테고리다."""
+    return [c for c in CATEGORIES if any(reference.get(c, ()))]
+
+
+def amenity_score(
+    counts: Mapping[str, int], reference: Mapping[str, Sequence[int]]
+) -> float | None:
+    """카테고리별 백분위의 평균. 서울 전체가 0인 카테고리는 정보가 없으므로 평균에서 뺀다.
+
+    남는 카테고리가 없으면 0점이 아니라 None(모름)이다.
+    """
+    active = _active(reference)
     if not active:
-        return 0.0
+        return None
     return sum(percentile(counts.get(c, 0), reference[c]) for c in active) / len(active)
 
 
@@ -126,13 +141,13 @@ def _clamp01(x: float) -> float:
     return min(1.0, max(0.0, x))
 
 
-def transit_score(t: TransitInputs) -> float:
-    walk = 0.0
-    if t.nearest_station_m is not None:
-        span = WALK_ZERO_MIN - WALK_FULL_MIN
-        walk = _clamp01((WALK_ZERO_MIN - walk_minutes(t.nearest_station_m)) / span)
+def transit_score(t: TransitInputs) -> float | None:
+    """역 입력이 없으면(최근접 역 거리 None) 0점이 아니라 None(모름)이다."""
+    if t.nearest_station_m is None:
+        return None
+    span = WALK_ZERO_MIN - WALK_FULL_MIN
     parts = {
-        "walk": walk,
+        "walk": _clamp01((WALK_ZERO_MIN - walk_minutes(t.nearest_station_m)) / span),
         "stations": _clamp01(t.stations_800 / STATIONS_CAP),
         "lines": _clamp01(t.lines_800 / LINES_CAP),
         "bus": _clamp01(t.bus_300 / BUS_CAP),
@@ -224,19 +239,55 @@ def _dong_rep_points(conn: psycopg.Connection) -> list[tuple[str, float, float]]
     ).fetchall()
 
 
+def _check_inputs(
+    conn: psycopg.Connection, stations: Sequence[StationPoint], expected_dongs: int
+) -> None:
+    """입력이 모자라면 dong_score를 지우기 전에 멈춘다(빈 결과를 성공처럼 커밋하지 않는다)."""
+    row = conn.execute(
+        "SELECT (SELECT count(*) FROM adm_dong), EXISTS (SELECT 1 FROM amenity),"
+        " EXISTS (SELECT 1 FROM bus_stop)"
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("입력 확인 쿼리가 행을 돌려주지 않았다")
+    dongs, has_amenity, has_bus = row
+    if dongs != expected_dongs:
+        raise ValueError(f"adm_dong 행정동 수 {dongs}가 기대값 {expected_dongs}와 다르다")
+    if not stations:
+        raise ValueError("역 좌표(stations)가 비어 있다. S2 역 데이터를 넘긴다")
+    if not has_amenity:
+        raise ValueError("amenity가 비어 있다. 편의시설을 먼저 적재한다")
+    if not has_bus:
+        raise ValueError("bus_stop이 비어 있다. 버스정류소를 먼저 적재한다")
+
+
 def compute_dong_scores(
-    conn: psycopg.Connection, stations: Sequence[StationPoint], station_version: str
+    conn: psycopg.Connection,
+    stations: Sequence[StationPoint],
+    station_version: str,
+    *,
+    expected_dongs: int = EXPECTED_DONGS,
 ) -> DongScoreReport:
-    """모든 행정동 대표점의 두 점수를 계산해 dong_score를 통째로 바꾼다."""
+    """모든 행정동 대표점의 두 점수를 계산해 dong_score를 통째로 바꾼다.
+
+    서울 전체에 자료가 없는 카테고리(inactive)는 개수를 null로 두고 inputs_version에 남긴다.
+    자료가 있는 카테고리가 하나도 없으면 amenity_score는 NULL이다.
+    """
+    _check_inputs(conn, stations, expected_dongs)
     points = _dong_rep_points(conn)
     measured = measure_points(conn, points, stations)
     reference = {c: [m.counts.get(c, 0) for m in measured.values()] for c in CATEGORIES}
+    active = _active(reference)
+    inactive = [c for c in CATEGORIES if c not in active]
     snapshots = conn.execute(
         "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
         " WHERE source = ANY(%s) GROUP BY source ORDER BY source",
         ([SBIZ_SOURCE, BUS_FILE_SOURCE],),
     ).fetchall()
-    version = ";".join([f"stations={station_version}"] + [f"{s}={v}" for s, v in snapshots])
+    version = ";".join(
+        [f"stations={station_version}"]
+        + [f"{s}={v}" for s, v in snapshots]
+        + [f"inactive={','.join(inactive)}"]
+    )
 
     with conn.transaction():
         conn.execute("DELETE FROM dong_score")
@@ -249,7 +300,9 @@ def compute_dong_scores(
                         key,
                         amenity_score(m.counts, reference),
                         transit_score(m.transit),
-                        json.dumps({c: m.counts.get(c, 0) for c in CATEGORIES}),
+                        json.dumps(
+                            {c: m.counts.get(c, 0) if c in active else None for c in CATEGORIES}
+                        ),
                         json.dumps(_transit_json(m.transit)),
                         version,
                     )
@@ -259,9 +312,9 @@ def compute_dong_scores(
     report = DongScoreReport(
         dongs=len(measured),
         zero_by_category={
-            c: sorted(k for k, m in measured.items() if not m.counts.get(c)) for c in CATEGORIES
+            c: sorted(k for k, m in measured.items() if not m.counts.get(c)) for c in active
         },
-        inactive_categories=[c for c in CATEGORIES if not any(reference[c])],
+        inactive_categories=inactive,
         inputs_version=version,
     )
     logger.info("dong_score: %d dongs, inactive=%s", report.dongs, report.inactive_categories)
@@ -277,7 +330,8 @@ def score_points(
     stored = conn.execute("SELECT amenity_counts FROM dong_score").fetchall()
     if not stored:
         raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
-    reference = {c: [row[0].get(c, 0) for row in stored] for c in CATEGORIES}
+    # 자료가 없던 카테고리는 null로 저장돼 있다. 0으로 읽으면 기준 분포가 모두 0이라 빠진다.
+    reference = {c: [row[0].get(c) or 0 for row in stored] for c in CATEGORIES}
     return {
         key: PointScore(
             amenity_score(m.counts, reference), transit_score(m.transit), m.counts, m.transit
@@ -293,6 +347,9 @@ def find_rep_point_issues(
     conn: psycopg.Connection, stations: Sequence[StationPoint]
 ) -> list[RepPointIssue]:
     """600m 안 시설(amenity)이 0개이거나 가장 가까운 역이 2km 넘는 대표점."""
+    if not stations:
+        # 역이 없으면 2km 기준을 조용히 건너뛴 짧은 목록이 나온다.
+        raise ValueError("역 좌표(stations)가 비어 있다. S2 역 데이터를 넘긴다")
     issues = []
     for key, m in sorted(measure_points(conn, _dong_rep_points(conn), stations).items()):
         stores = sum(m.counts.values())
