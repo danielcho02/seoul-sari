@@ -1,48 +1,60 @@
 # S5a 프런트 화면(목업) — TDD 근거
 
-브랜치 `feat/s5a-frontend-mock`(기준 `feat/s1a-spatial-base` bfaa207). 근거: [개발 계획](../plan.md) 5장 S5a, 부록 A·B, D4=A. 화면 방향: [design/s5a-direction.md](../design/s5a-direction.md).
+브랜치 `feat/s5a-frontend-mock`(기준 `feat/s1a-spatial-base` bfaa207, PR #31). 근거: [개발 계획](../plan.md) 5장 S5a·부록 A·B, D4=A, [화면 방향](../design/s5a-direction.md). 별도 `*.plan.md`는 없고, 사용 흐름은 코디네이터가 전한 요구(2026-10-19 협의 결론 포함)에서 뽑았다.
+
+## 사용 흐름
+
+1. 대학생으로서, 목적지·예산·통근·우선순위를 단계별로 넣고 싶다. 그래야 처음 써도 막히지 않는다.
+2. 결과에서 후보 2~3곳을 지도와 순위로 비교하고, 조건을 바로 고쳐 다시 보고 싶다.
+3. 한 동을 골라 숫자(월세·보증금·통근·역 도보)와 데이터 품질, 이유를 확인하고 싶다.
+4. 결과가 없으면 무엇이 막는지 알고, 한 번 눌러 조건을 넓히고 싶다.
+5. 목적지가 주소창·저장소·기록에 남지 않기를 바란다.
 
 ## 단계별 커밋
 
-| 단계 | 커밋 | 확인한 것 |
+| 단계 | 커밋 | 확인한 것(실행한 명령과 결과) |
 |---|---|---|
-| RED 1 | `7c2d39a` test: add failing S5a frontend tests | 테스트 파일 11개가 모두 모듈이 없어 실패(구현 전) |
+| RED 1 | `7c2d39a` test: add failing S5a frontend tests | `npx vitest run`: 테스트 파일 11개가 모두 모듈이 없어 실패 |
 | GREEN 1 | `dcfaf2a` feat: S5a frontend screens on mock API | 82개 통과 |
-| RED 2 | `2918bc2` test: cover review findings | 리뷰 지적을 테스트로 옮김. 7개 실패 |
-| GREEN 2 | `8e8083d` fix: address S5a review findings | 89개 통과 |
-| 재설계 | `db804d4` feat: map-first S5a redesign | 사용자 반려("AI 티") 뒤 지도 중심으로 다시 만듦. `geo`·`rank`·`motion`·`mapFocus`·`SeoulMap`·`Media`는 테스트를 먼저 쓰고 구현했다. 화면 구조가 바뀐 App 테스트는 구현과 같은 커밋에서 다시 썼다(별도 RED 커밋 없음). 127개 통과, 커버리지 구문 95.9%·분기 88.2%·함수 96.0%·줄 97.4% |
-| RED 3 | `ebd5146` test: cover redesign review findings | 패널 전환 때 초점, 키보드 초점으로 확대 안 함, 서울 단계 Esc로 닫기, 핀 이름에 월세, 값이 같으면 트윈 생략. 10개 실패 |
-| GREEN 3 | (이 표 다음 커밋) fix: address redesign review findings | 131개 통과, 커버리지 구문 95.1%·분기 87.1%·함수 96.0%·줄 96.7% |
+| RED 2 / GREEN 2 | `2918bc2` / `8e8083d` | 리뷰 지적 7개 실패 → 89개 통과 |
+| 지도 재설계 | `db804d4`, `d0836f9` | 사용자가 "AI 티" 디자인을 반려했다. geo·rank·motion·mapFocus·SeoulMap·Media는 테스트를 먼저 썼다. App 테스트는 구현과 같은 커밋에 넣었다(별도 RED 커밋 없음). 127개 통과 |
+| RED 3 / GREEN 3 | `ebd5146` / `150c8c2` | 리뷰 지적 10개 실패 → 131개 통과 |
+| 구 경계 | `6eb911c` | `projectGu`·`placeLabels`·SeoulMap 구 층 테스트가 실패하는 것을 먼저 확인했다. 135개 통과 |
+| 화면 재구성 | `afcd2fe` | 협의 결론(입력 → 결과 → 상세 → 데이터 안내)에 따라 다시 짰다. presets·relax·Media·ConditionForm은 테스트를 먼저 썼고, App·privacy 테스트는 구현과 같은 커밋에 넣었다(별도 RED 커밋 없음). 145개 통과 |
+| RED 4 | `d12dbb4` test(frontend): cover a11y and motion skill gaps | 스킬을 다시 읽고 찾은 빈틈. `npx vitest run …`: 8개 실패(aria-required, role=alert, 사진 aria-hidden, 동작 줄이기 실시간 반영, 스크롤 잠금, 퇴장 애니메이션) |
+| GREEN 4 | `d3d7e7b` fix(frontend): close a11y and motion skill gaps | 같은 묶음 통과, 전체 153개 통과 |
+| 그 밖 | `5c1133a` jsx-a11y-x, `347f25f` OFL 고지(테스트 먼저 실패 확인), `aa2518a` 화면 렌더 점검 수정 | 153개 통과 |
+
+마지막 확인(2026-10-19): `npm run coverage` → 21개 파일, 153개 통과. 구문 95.47%, 분기 87.61%, 함수 96.99%, 줄 96.89%(기준 80%). 이어서 `npm run build`, `npm run lint`, `npx tsc -b`, `npm run check:bundle`도 모두 통과했다.
 
 ## 보장 표
 
-| 수락 기준·요구 | 보장하는 테스트 | 파일 |
-|---|---|---|
-| 페르소나 P1~P3 결과(순위·월세 중앙값·지도 핀·후보 수) | `renders P1 as a ranked rail …`, `renders P2 … and P3 limited to 10 of 12` | `src/App.test.tsx` |
-| 상세: 중앙값·통근·역 도보·항목별 점수·표본 수·기간(근거는 접힘) | `opens the detail panel with four big numbers …` | `App.test.tsx` |
-| 목업이 하드 필터를 지키고 실제 2026-07-01 행정동 코드를 쓴다 | `returns ranked areas for P1/P2/P3 …` | `src/api/mockClient.test.ts` |
-| 빈 결과 사유 3종 한 줄 + 한 번 누르기 완화 | `explains an empty result (…) and relaxes it in one click` | `App.test.tsx` |
-| 오류 봉투·네트워크 실패, 다시 시도 | `shows the envelope error …`, `shows a network failure …` | `App.test.tsx` |
-| 로딩(회색 판·흐린 지도·중복 제출 막기), 이전 요청 취소 | `shows a skeleton rail …`, `aborts the previous request …` | `App.test.tsx`, `src/hooks/useRecommendation.test.ts` |
-| 일부 데이터: 구 단위 대체, 역 1km 넘음 → 버스 안내 | `marks the gu fallback and the far-from-station note` | `App.test.tsx` |
-| 폼 검증·접근 가능한 오류·중요도 합 100 | `ConditionForm` 묶음, `validateForm`, `normalizeWeights` | `src/components/ConditionForm.test.tsx`, `src/lib/form.test.ts`, `src/lib/weights.test.ts` |
-| 지하철 고정, 버스 "준비 중"(D4=A) | `fixes the mode to subway …` | `ConditionForm.test.tsx` |
-| SVG 지도 427개 경로, 상위 9개 핀, 핀·다각형 선택, hover, 확대·전체 보기 | `SeoulMap` 묶음 | `src/components/SeoulMap.test.tsx` |
-| 위치 줄 단계별 확대(구=sgg 합집합, 동, 역), Esc → 서울 전체 | `zooms the map level by level …`, `focusBox` 묶음 | `App.test.tsx`, `src/lib/mapFocus.test.ts` |
-| 동작 줄이기면 즉시, rAF 트윈·취소 | `motion` 묶음 | `src/lib/motion.test.ts` |
-| 중요도 바꾸면 API 없이 즉시 재정렬, 정렬 3종 | `re-ranks instantly …`, `sorts the rail …`, `rerank`·`sortAreas` | `App.test.tsx`, `src/lib/rank.test.ts` |
-| 모바일 필터 시트: 초점 가두기·Esc·초점 복귀, 요약 칩 | `opens the mobile filter sheet …`, `summarises the conditions …` | `App.test.tsx` |
-| 키보드만으로 폼 → 결과 → 핀 → 상세 → 복귀 | `goes from the form to the results, a map pin, the detail and back` | `App.test.tsx` |
-| 사진·영상 자리(파일 전 회색, 받은 뒤 AVIF/WebP/JPEG·크기 명시·lazy, 영상 muted·playsInline·화면 밖 정지) | `GuMedia`·`SeoulLoop` 묶음 | `src/components/Media.test.tsx` |
-| 카카오 키가 없으면 SDK를 부르지 않음, 키가 있으면 장소 검색·카카오 지도(가짜 SDK) | `DestinationField`·`AreaMap` 묶음, `kakao` 묶음 | 해당 `*.test.tsx`, `src/lib/kakao.test.ts` |
-| **목적지 좌표·주소가 저장소·URL·쿠키·콘솔에 남지 않음(데이터 규칙 1)** | `never writes storage …`, `keeps a searched address out of … (Kakao path)` | `src/privacy.test.tsx` |
-| **소스에 console·storage·history·location·dangerouslySetInnerHTML 없음** | `keeps storage, history, console and raw HTML APIs out of the app source` | `src/privacy.test.tsx` |
-| **번들에 REST 키 없음** | `npm run check:bundle`(CI 포함) | `frontend/scripts/check-bundle.mjs` |
-| 고정 문구·데이터 출처·GeoJSON attribution | `shows the wordmark, … footer notices, sources …` | `App.test.tsx` |
-| 커버리지 80% 이상 | `vite.config.ts`의 `coverage.thresholds` | `npm run coverage` |
+| # | 보장 | 테스트 | 종류 | 결과 |
+|---|---|---|---|---|
+| 1 | 첫 화면은 조건 입력이고 지도는 없다. 모바일은 4단계이며, 다음은 지금 단계만 검사하고 이전으로 돌아갈 수 있다 | `ConditionForm.test.tsx: walks the four steps…`, `App.test.tsx: starts on the condition input…` | component | PASS |
+| 2 | Enter로 어느 단계에서든 제출하고, 처음 막힌 단계로 이동해 초점을 준다 | `ConditionForm.test.tsx: submits from any step with Enter…` | component | PASS |
+| 3 | 성향 칩이 중요도로 바뀐다(P1 가격, P2 통근, P3 균형). 직접 조절하면 칩이 풀리고 합 100으로 맞춘다 | `presets.test.ts`, `ConditionForm.test.tsx: maps priority presets…`, `…hand-tuning…` | unit/component | PASS |
+| 4 | 필수 칸은 aria-required, 오류는 role=alert이고 aria-describedby로 이어진다 | `ConditionForm.test.tsx: marks required fields…` | component | PASS |
+| 5 | 결과: P1~P3 순위·월세·요약 줄·핀 9개. 뒤로 가도 값이 남는다 | `App.test.tsx: renders P1…`, `renders P2 … then P3 after going back` | integration | PASS |
+| 6 | 요약 줄 시트에서 고치면 다시 찾고, 중요도만 바꾸면 API 없이 다시 매긴다 | `App.test.tsx: re-runs the search…`, `re-ranks instantly…` | integration | PASS |
+| 7 | 결과 없음: 막힌 조건 한 줄과 완화 제안(늘어나는 곳 수)을 보여 주고 누르면 적용한다. 1~2곳일 때도 제안한다 | `relax.test.ts`, `App.test.tsx: names the binding constraint…`, `offers 조건 바꾸기…`, `shows the same suggestions under a short list` | unit/integration | PASS |
+| 8 | 상세: 구 사진과 출처, 큰 숫자 4개, 항목 막대, 데이터 품질 줄, 접힌 근거, 건물 후보(준비 중) | `App.test.tsx: opens the detail…` | integration | PASS |
+| 9 | 위치 줄 단계별 확대(구=sgg 합집합, 동, 역), Esc는 서울 전체로, 서울 단계에서 Esc는 닫기 | `mapFocus.test.ts`, `App.test.tsx: zooms level by level…` | unit/integration | PASS |
+| 10 | SVG 지도: 427동, 25구 경계, 서울 전체일 때만 구 이름(겹치면 뺌), 상위 9개 핀, 결과가 있을 때만 범례 | `geo.test.ts`, `SeoulMap.test.tsx` | unit/component | PASS |
+| 11 | 데이터 안내 모달: 기준·대체 규칙·치안 없음·출처·사진 출처·Pretendard OFL. Esc로 닫고 초점을 돌려준다 | `App.test.tsx: keeps legal copy … opens the data guide` | integration | PASS |
+| 12 | 모달 시트는 스크롤을 잠그고 짧게 퇴장한다(동작 줄이기면 바로 닫는다) | `Sheet.test.tsx`, `useMotion.test.ts` | component/hook | PASS |
+| 13 | 동작 줄이기: 트윈·슬라이드쇼·퇴장을 즉시 끝내고 OS 설정을 실시간으로 따른다 | `motion.test.ts`, `useMotion.test.ts`, `Media.test.tsx` | unit/hook | PASS |
+| 14 | 구 사진: webp·크기 명시·lazy·aria-hidden, 실패하면 회색 자리, 구로구는 자리만. 슬라이드쇼는 앞·지금·다음 세 장만 두고 숨으면 멈춘다 | `Media.test.tsx` | component | PASS |
+| 15 | 브라우저 뒤로 가기: 상세 → 결과 → 입력. history에는 단계 이름만 넣고 URL은 바뀌지 않는다. 새로고침하면 입력부터 시작하고 한 번 알린다 | `App.test.tsx: uses browser back…`, `returns to the input after a reload…` | integration | PASS |
+| 16 | 목적지가 저장소·쿠키·URL·콘솔에 남지 않는다. history 호출은 App.tsx에서만, `{seoulSari: 단계}`만 담고 URL 인자는 없다 | `privacy.test.tsx` 4개 | integration/static | PASS |
+| 17 | 키보드만으로 입력 → 결과 → 핀 → 상세 → 복귀 | `App.test.tsx: keyboard flow` | integration | PASS |
+| 18 | 로딩 뼈대·오류 한 줄과 다시 시도·네트워크 실패 | `App.test.tsx: request states` | integration | PASS |
+| 19 | 번들에 REST 키·비공개 값이 없다 | `npm run check:bundle`(CI) | script | PASS |
+| 20 | 커버리지 80% 이상 | `vite.config.ts` thresholds, `npm run coverage` | gate | PASS |
 
-## 테스트로 보장하지 못한 것
+## 빈틈
 
-- 실제 카카오 SDK·지도(키 필요). 사진·영상 파일(아직 받지 않음).
-- 배포본 Lighthouse 모바일 접근성 90 이상, 스크린 리더 실사용.
-- 배치·움직임: 1440×900, 390×844를 밝은·어두운 테마로 브라우저에서 확인했다. 시각 회귀 테스트는 없다. 좁은 화면에서는 핀이 일부 겹친다.
+- 실제 카카오 SDK·지도는 키가 있어야 확인할 수 있다. Playwright E2E는 의존성 추가 금지로 넣지 않았다(브라우저 점검은 수동, `frontend/.design-evidence`).
+- 배포본 Lighthouse 모바일 접근성 90 이상과 실제 스크린 리더 사용은 사람이 확인해야 한다.
+- 좁은 화면에서는 지도 핀이 일부 겹친다(목록이 기본 보기라서 남겨 둠).
+- `db804d4`·`afcd2fe`는 App 테스트를 구현과 같은 커밋에 넣었다. 따로 RED 커밋을 남기지 않은 단계로 기록해 둔다.
