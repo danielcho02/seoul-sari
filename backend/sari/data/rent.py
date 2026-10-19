@@ -44,6 +44,7 @@ class StatsResult:
     period_start: date
     period_end: date
     levels: dict[str, int]  # 대체 수준별 rent_stats 행 수
+    unmapped: int  # 기간 안 월세 계약 중 법정동이 adm_beop_map에 없어 동 값에서 빠진 수
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,10 @@ class LoadResult:
     held: list[str]
     report: CleanReport
     stats: StatsResult
+
+    @property
+    def unmapped(self) -> int:
+        return self.stats.unmapped
 
 
 def _month_start(d: date, offset: int) -> date:
@@ -225,7 +230,7 @@ agg AS (
 cand AS (
   SELECT d.adm_cd10, a.* FROM adm_dong d JOIN agg a ON a.pri = 1 AND a.key = d.adm_cd10
   UNION ALL
-  SELECT d.adm_cd10, a.* FROM adm_dong d JOIN agg a ON a.pri = 2 AND a.key = d.sgg_cd5
+  SELECT d.adm_cd10, a.* FROM adm_dong d JOIN agg a ON a.pri = 2 AND a.key = left(d.adm_cd10, 5)
   UNION ALL
   SELECT d.adm_cd10, a.* FROM adm_dong d JOIN agg a ON a.pri = 3
 )
@@ -238,6 +243,12 @@ SELECT DISTINCT ON (adm_cd10, htype, area_band)
 FROM cand
 WHERE n >= %(min_n)s OR pri = 3
 ORDER BY adm_cd10, htype, area_band, pri
+"""
+
+_UNMAPPED = """
+SELECT count(*) FROM rent_contract c
+WHERE c.rent_kind = 'wolse' AND c.contract_date BETWEEN %(start)s AND %(end)s
+  AND NOT EXISTS (SELECT 1 FROM adm_beop_map m WHERE m.beop_cd10 = c.beop_cd10)
 """
 
 
@@ -254,7 +265,12 @@ def refresh_rent_stats(
     conn.execute("DELETE FROM rent_stats")
     conn.execute(_REFRESH_STATS, {"start": start, "end": end, "min_n": min_n})
     levels = dict(conn.execute("SELECT fallback, count(*) FROM rent_stats GROUP BY 1").fetchall())
-    result = StatsResult(start, end, {k: levels.get(k, 0) for k in ("dong", "gu", "seoul")})
+    unmapped = conn.execute(_UNMAPPED, {"start": start, "end": end}).fetchone()[0]
+    if unmapped:
+        logger.warning("매핑표에 없는 법정동의 월세 계약 %d건이 동 값에서 빠졌다", unmapped)
+    result = StatsResult(
+        start, end, {k: levels.get(k, 0) for k in ("dong", "gu", "seoul")}, unmapped
+    )
     logger.info("rent_stats refreshed: %s", result)
     return result
 
@@ -268,7 +284,12 @@ def main(argv: list[str] | None = None) -> None:
     p_load.add_argument("--include-blank-flag", action="store_true")
     args = parser.parse_args(argv)
     with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
-        load_rent(conn, args.snapshot, min_n=args.min_n, include_blank_flag=args.include_blank_flag)
+        result = load_rent(
+            conn, args.snapshot, min_n=args.min_n, include_blank_flag=args.include_blank_flag
+        )
+    if result.held:
+        # 나머지 달은 커밋됐다. 막힌 달은 사람이 확인하도록 실패로 끝낸다.
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
