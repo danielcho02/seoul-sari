@@ -8,11 +8,21 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sari.commute.build import SEOUL_BBOX
+from sari.commute.calc import Mode
+from sari.recommend import EmptyReason, Fallback
 
 AreaBand = Literal["le33", "33to60", "gt60"]  # rent_contract.area_band와 같은 값
 HousingType = Literal["apartment", "officetel", "rowhouse", "detached"]
-Fallback = Literal["dong", "gu", "seoul"]
-EmptyReason = Literal["NO_AREA_IN_BUDGET", "NO_AREA_IN_COMMUTE", "NO_AREA_IN_BOTH"]
+ErrorCode = Literal[
+    "VALIDATION_ERROR",  # 422 입력 검증 실패·깨진 JSON
+    "NOT_FOUND",  # 404
+    "METHOD_NOT_ALLOWED",  # 405
+    "HTTP_ERROR",  # 그 밖의 4xx
+    "DB_UNAVAILABLE",  # 503 DB 접속·쿼리 실패(시간 초과 포함)
+    "COMMUTE_DATA_UNAVAILABLE",  # 503 통근 그래프 파일이 없거나 지금 DB와 짝이 맞지 않음
+    "RENT_DATA_UNAVAILABLE",  # 503 월세 통계가 아직 적재되지 않음
+    "INTERNAL_ERROR",  # 500
+]
 
 MAX_DEPOSIT_MAN = 100_000  # 10억원
 MAX_RENT_MAN = 1_000
@@ -94,7 +104,8 @@ class Rent(BaseModel):
 
 class Commute(BaseModel):
     minutes: int
-    transfers: int
+    transfers: int = Field(description="walk_only면 0")
+    mode: Mode = Field(description="subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다")
 
 
 class NearestStation(BaseModel):
@@ -126,22 +137,31 @@ class Area(BaseModel):
 
 
 class ConversionRateSource(BaseModel):
-    as_of: str | None = Field(description="YYYY-MM")
-    stale: bool = Field(description="최신 값이 없어 마지막 값을 쓰거나 값이 없다")
-    rate_pct: float | None
+    as_of: str | None = Field(description="YYYY-MM. 전환율이 없으면 null")
+    stale: bool = Field(description="월세 기간 끝보다 3개월 넘게 오래됐거나 값이 없다")
+    rate_pct: float | None = Field(description="전환율이 없으면 null(환산월세도 null)")
 
 
 class Sources(BaseModel):
-    rent: str | None = Field(description="월세 통계 계산일")
+    rent: str = Field(description="월세 통계 계산일(YYYY-MM-DD)")
     conversion_rate: ConversionRateSource
-    scores: str | None = Field(description="생활편의·교통 점수 계산일")
+    scores: str | None = Field(description="생활편의·교통 점수 계산일. 점수가 없으면 null")
+
+
+class CommuteMeta(BaseModel):
+    mode: Literal["subway"] = Field(description="요청 수단. D4: 지하철+도보만")
+    dest_far_from_station: bool = Field(
+        description="목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다"
+    )
+    walk_only: int = Field(description="돌려준 동 중 걷는 편이 가장 빠른 동의 수")
 
 
 class AreaMeta(BaseModel):
-    rent_period: str | None = Field(description="YYYY-MM~YYYY-MM")
+    rent_period: str = Field(description="월세 통계 기간 YYYY-MM~YYYY-MM")
     sources: Sources
+    commute: CommuteMeta
     candidates: int = Field(description="하드 필터를 통과한 행정동 수")
-    empty_reason: EmptyReason | None
+    empty_reason: EmptyReason | None = Field(description="areas가 비었을 때만 값이 있다")
 
 
 class AreaData(BaseModel):
@@ -156,9 +176,9 @@ class AreaEnvelope(BaseModel):
 
 
 class ErrorBody(BaseModel):
-    code: str
-    message: str
-    fields: list[str] = Field(default_factory=list)
+    code: ErrorCode
+    message: str = Field(description="고정 문구. 입력값·내부 정보는 넣지 않는다")
+    fields: list[str] = Field(description="문제가 된 입력 경로(예: budget.max_rent). 최대 20개")
 
 
 class ErrorEnvelope(BaseModel):

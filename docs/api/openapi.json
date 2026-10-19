@@ -46,7 +46,7 @@
     "/v1/recommendations/areas": {
       "post": {
         "summary": "Recommend Areas",
-        "description": "예산·통근 하드 필터를 통과한 행정동을 중요도 가중합 순으로 돌려준다.",
+        "description": "예산·통근 하드 필터를 통과한 행정동을 중요도 가중합 순으로 돌려준다. 인증 없는 공개 API다.\n\n요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).",
         "operationId": "recommend_areas_v1_recommendations_areas_post",
         "requestBody": {
           "content": {
@@ -207,19 +207,15 @@
       "AreaMeta": {
         "properties": {
           "rent_period": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "title": "Rent Period",
-            "description": "YYYY-MM~YYYY-MM"
+            "description": "월세 통계 기간 YYYY-MM~YYYY-MM"
           },
           "sources": {
             "$ref": "#/components/schemas/Sources"
+          },
+          "commute": {
+            "$ref": "#/components/schemas/CommuteMeta"
           },
           "candidates": {
             "type": "integer",
@@ -240,13 +236,15 @@
                 "type": "null"
               }
             ],
-            "title": "Empty Reason"
+            "title": "Empty Reason",
+            "description": "areas가 비었을 때만 값이 있다"
           }
         },
         "type": "object",
         "required": [
           "rent_period",
           "sources",
+          "commute",
           "candidates",
           "empty_reason"
         ],
@@ -383,15 +381,53 @@
           },
           "transfers": {
             "type": "integer",
-            "title": "Transfers"
+            "title": "Transfers",
+            "description": "walk_only면 0"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "subway",
+              "walk_only"
+            ],
+            "title": "Mode",
+            "description": "subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다"
           }
         },
         "type": "object",
         "required": [
           "minutes",
-          "transfers"
+          "transfers",
+          "mode"
         ],
         "title": "Commute"
+      },
+      "CommuteMeta": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "subway",
+            "title": "Mode",
+            "description": "요청 수단. D4: 지하철+도보만"
+          },
+          "dest_far_from_station": {
+            "type": "boolean",
+            "title": "Dest Far From Station",
+            "description": "목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다"
+          },
+          "walk_only": {
+            "type": "integer",
+            "title": "Walk Only",
+            "description": "돌려준 동 중 걷는 편이 가장 빠른 동의 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "dest_far_from_station",
+          "walk_only"
+        ],
+        "title": "CommuteMeta"
       },
       "ConversionRateSource": {
         "properties": {
@@ -405,12 +441,12 @@
               }
             ],
             "title": "As Of",
-            "description": "YYYY-MM"
+            "description": "YYYY-MM. 전환율이 없으면 null"
           },
           "stale": {
             "type": "boolean",
             "title": "Stale",
-            "description": "최신 값이 없어 마지막 값을 쓰거나 값이 없다"
+            "description": "월세 기간 끝보다 3개월 넘게 오래됐거나 값이 없다"
           },
           "rate_pct": {
             "anyOf": [
@@ -421,7 +457,8 @@
                 "type": "null"
               }
             ],
-            "title": "Rate Pct"
+            "title": "Rate Pct",
+            "description": "전환율이 없으면 null(환산월세도 null)"
           }
         },
         "type": "object",
@@ -461,24 +498,37 @@
         "properties": {
           "code": {
             "type": "string",
+            "enum": [
+              "VALIDATION_ERROR",
+              "NOT_FOUND",
+              "METHOD_NOT_ALLOWED",
+              "HTTP_ERROR",
+              "DB_UNAVAILABLE",
+              "COMMUTE_DATA_UNAVAILABLE",
+              "RENT_DATA_UNAVAILABLE",
+              "INTERNAL_ERROR"
+            ],
             "title": "Code"
           },
           "message": {
             "type": "string",
-            "title": "Message"
+            "title": "Message",
+            "description": "고정 문구. 입력값·내부 정보는 넣지 않는다"
           },
           "fields": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Fields"
+            "title": "Fields",
+            "description": "문제가 된 입력 경로(예: budget.max_rent). 최대 20개"
           }
         },
         "type": "object",
         "required": [
           "code",
-          "message"
+          "message",
+          "fields"
         ],
         "title": "ErrorBody"
       },
@@ -631,16 +681,9 @@
       "Sources": {
         "properties": {
           "rent": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "title": "Rent",
-            "description": "월세 통계 계산일"
+            "description": "월세 통계 계산일(YYYY-MM-DD)"
           },
           "conversion_rate": {
             "$ref": "#/components/schemas/ConversionRateSource"
@@ -655,7 +698,7 @@
               }
             ],
             "title": "Scores",
-            "description": "생활편의·교통 점수 계산일"
+            "description": "생활편의·교통 점수 계산일. 점수가 없으면 null"
           }
         },
         "type": "object",

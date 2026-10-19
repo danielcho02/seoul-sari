@@ -13,16 +13,23 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 import psycopg
 
 from sari.commute.calc import CommuteResult
 from sari.data.rent import MIN_SAMPLE
+from sari.db.rows import fetch_one
+
+Fallback = Literal["dong", "gu", "seoul"]
+EmptyReason = Literal["NO_AREA_IN_BUDGET", "NO_AREA_IN_COMMUTE", "NO_AREA_IN_BOTH"]
 
 FACTORS = ("cost", "commute", "station", "amenity")
 MIN_BUDGET_SHARE = 0.2  # 예산 안 거래 비율 하한(plan S4 설정값)
 CONVERSION_STALE_MONTHS = 3  # 전환율이 월세 통계 기간 끝보다 이만큼 넘게 오래되면 stale
 CONNECT_TIMEOUT_S = 3
+# 서울 1년치 계약을 훑는 쿼리가 느려져도 Lambda 제한(15초) 전에 503으로 끝낸다.
+STATEMENT_TIMEOUT_MS = 5000
 HOUSING_TYPES = {
     "apartment": "아파트",
     "officetel": "오피스텔",
@@ -40,7 +47,7 @@ class RentFacts:
     median_rent: float
     median_deposit: float
     median_converted_rent: float | None
-    fallback: str  # dong | gu | seoul
+    fallback: Fallback
 
 
 @dataclass(frozen=True)
@@ -76,7 +83,10 @@ class SourceMeta:
 
 @dataclass(frozen=True)
 class Candidate:
+    """하드 필터를 통과한 동. 통과했으므로 월세 값이 반드시 있다(rent는 None이 아니다)."""
+
     facts: AreaFacts
+    rent: RentFacts
     commute: CommuteResult
 
 
@@ -96,7 +106,7 @@ def percentile_ranks(values: Sequence[float]) -> list[float]:
     return [100.0 * bisect_right(ordered, v) / len(ordered) for v in values]
 
 
-def empty_reason(budget_ok: int, commute_ok: int) -> str:
+def empty_reason(budget_ok: int, commute_ok: int) -> EmptyReason:
     if budget_ok == 0 and commute_ok > 0:
         return "NO_AREA_IN_BUDGET"
     if commute_ok == 0 and budget_ok > 0:
@@ -109,24 +119,27 @@ def hard_filter(
     commutes: Mapping[str, CommuteResult],
     max_commute_min: float,
     min_share: float,
-) -> tuple[list[Candidate], str | None]:
+) -> tuple[list[Candidate], EmptyReason | None]:
     """예산 안 비율 ≥ min_share이고 통근 ≤ max_commute_min인 동. 비면 사유 코드를 낸다."""
     budget_ok = {
-        code for code, f in facts.items() if f.rent and f.rent.budget_fit_share >= min_share
+        code: f.rent
+        for code, f in facts.items()
+        if f.rent is not None and f.rent.budget_fit_share >= min_share
     }
     commute_ok = {
         code for code in facts if code in commutes and commutes[code].minutes <= max_commute_min
     }
-    both = sorted(budget_ok & commute_ok)
-    candidates = [Candidate(facts[code], commutes[code]) for code in both]
+    both = sorted(budget_ok.keys() & commute_ok)
+    candidates = [Candidate(facts[code], budget_ok[code], commutes[code]) for code in both]
     return candidates, None if candidates else empty_reason(len(budget_ok), len(commute_ok))
 
 
 def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float]]:
-    rents = [c.facts.rent for c in candidates]
-    cost = percentile_ranks([r.budget_fit_share for r in rents])
-    if all(r.median_converted_rent is not None for r in rents):
-        cheap = percentile_ranks([-r.median_converted_rent for r in rents])
+    cost = percentile_ranks([c.rent.budget_fit_share for c in candidates])
+    converted = [c.rent.median_converted_rent for c in candidates]
+    known = [v for v in converted if v is not None]
+    if len(known) == len(converted):  # 전환율이 없으면(모두 None) 예산 안 비율만 쓴다
+        cheap = percentile_ranks([-v for v in known])
         cost = [(a + b) / 2 for a, b in zip(cost, cheap, strict=True)]
     commute = percentile_ranks([-c.commute.minutes for c in candidates])
     # S3 점수가 없는 동은 가장 낮게 본다(전부 없으면 모두 같은 값이라 순위에 영향이 없다).
@@ -162,14 +175,17 @@ _FALLBACK_NOTE = {
 
 def reason_text(r: Ranked, station_name: str) -> str:
     """계산된 수치만으로 만든 문장. 수치 밖의 판단(좋다·싸다 등)은 넣지 않는다."""
-    f, rent, cm = r.candidate.facts, r.candidate.facts.rent, r.candidate.commute
+    f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = station_name if station_name.endswith("역") else f"{station_name}역"
+    if cm.mode == "subway":
+        trip = f"목적지까지 지하철로 {round(cm.minutes)}분(환승 {cm.transfers}회) 걸립니다."
+    else:  # 열차를 타지 않는 편이 가장 빨랐다
+        trip = f"목적지까지 걸어서 {round(cm.minutes)}분 걸립니다."
     parts = [
         f"{f.name}의 월세 중앙값은 {_num(rent.median_rent)}만원"
         f"(보증금 {_num(rent.median_deposit)}만원)이고, 최근 12개월 월세 계약 중 "
         f"{round(rent.budget_fit_share * 100)}%가 예산 안입니다.",
-        f"{station}까지 걸어서 {round(cm.nearest_walk_min)}분, 목적지까지 지하철·도보로 "
-        f"{round(cm.minutes)}분(환승 {cm.transfers}회) 걸립니다.",
+        f"{station}까지 걸어서 {round(cm.nearest_walk_min)}분, {trip}",
     ]
     if rent.fallback in _FALLBACK_NOTE:
         parts.append(_FALLBACK_NOTE[rent.fallback])
@@ -186,9 +202,14 @@ def connect_read_only() -> Iterator[psycopg.Connection]:
     """요청 처리용 연결. API 사용자(sari_api)도 읽기 전용이지만 트랜잭션도 읽기 전용으로 둔다.
 
     shortcut: 요청마다 연결한다(Lambda 동시 1요청). 지연이 문제면 전역 연결 재사용으로 바꾼다.
+    DATABASE_URL에 options가 있어도 여기 statement_timeout 옵션이 그것을 대신한다.
     """
     dsn = os.environ.get("DATABASE_URL", "")
-    with psycopg.connect(dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
+    with psycopg.connect(
+        dsn,
+        connect_timeout=CONNECT_TIMEOUT_S,
+        options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
+    ) as conn:
         conn.read_only = True
         yield conn
 
@@ -246,7 +267,7 @@ LEFT JOIN dong_score s ON s.adm_cd10 = d.adm_cd10
 ORDER BY d.adm_cd10, a.pri
 """
 
-_LEVELS = {1: "dong", 2: "gu", 3: "seoul"}
+_LEVELS: dict[int, Fallback] = {1: "dong", 2: "gu", 3: "seoul"}
 
 
 def fetch_area_facts(
@@ -257,9 +278,9 @@ def fetch_area_facts(
     max_rent: int,
 ) -> tuple[dict[str, AreaFacts], SourceMeta]:
     """행정동마다 예산 안 비율·중앙값(대체 포함)·S3 점수와 출처 기준일을 읽는다."""
-    start, end, rent_computed, scores_computed, rate_month, rate = conn.execute(
-        _META, {"size_band": SIZE_BAND[area_band]}
-    ).fetchone()
+    start, end, rent_computed, scores_computed, rate_month, rate = fetch_one(
+        conn, _META, {"size_band": SIZE_BAND[area_band]}
+    )
     meta = SourceMeta(
         start,
         end,
