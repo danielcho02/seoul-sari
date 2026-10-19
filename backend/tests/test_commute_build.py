@@ -147,10 +147,11 @@ def test_headway_is_median_weekday_morning_gap_and_wait_is_half():
     assert graph.lines["1호선"].wait_min == 3.0
 
 
-def test_interval_edges_follow_row_order_and_restart_at_zero_rows():
+@pytest.mark.parametrize("start", [(0.0, 0.0), (None, None)], ids=["zero", "blank"])
+def test_interval_edges_follow_row_order_and_restart_at_zero_rows(start):
     rows = [
         *INTERVALS,
-        IntervalRow("1호선", "남영", 0.0, 0.0),  # 0/0 행 = 새 구간(지선) 시작
+        IntervalRow("1호선", "남영", *start),  # 0/0 또는 빈 칸 행 = 새 구간(지선) 시작
         IntervalRow("1호선", "서울역", 3.0, 1.7),
         IntervalRow("1호선", "없는역", 1.0, 1.0),
     ]
@@ -195,8 +196,8 @@ def test_built_graph_loads_and_runs_commute_with_a_transfer():
     assert timetable.km == pytest.approx(haversine_km(37.5658, 126.9666, 37.5650, 126.9768))
 
     walks = dong_station_walk({"d": (37.5658, 126.9660)}, graph.stations.values())
-    result = commute_minutes(graph, 37.5703, 126.9830, walks)["d"]
-    assert result.transfers == 1
+    result = commute_minutes(graph, 37.5703, 126.9830, walks).dongs["d"]
+    assert (result.mode, result.transfers) == ("subway", 1)
     assert result.minutes < 30
 
 
@@ -225,6 +226,36 @@ def test_report_lists_merges_uncovered_lines_and_near_unmerged_pairs():
     assert [(a, b) for a, b, _ in report.near_unmerged] == [("0150", "4204")]
 
 
+def test_zero_minute_interval_edge_fails_instead_of_hiding_the_timetable_value():
+    # 0분 간선은 시간표 값(서울역-남영 3분)을 덮고 경로를 공짜로 만든다 → 조립을 멈춘다.
+    rows = [IntervalRow("1호선", "남영", None, None), IntervalRow("1호선", "서울역", 0.0, 1.7)]
+    with pytest.raises(ValueError, match="0보다"):
+        build_graph(M, [], [*INTERVALS, *rows], _stops())
+
+
+def test_report_fails_below_minimum_counts_and_on_unmatched_interval_rows():
+    _, empty = build_graph([], [], [], [])
+    assert empty.ok is False
+    assert [f.split(":")[0] for f in empty.failures] == ["역 수", "노선 수", "간선 수"]
+
+    tiny = build.Minimums(stations=1, lines=1, edges=1)
+    rows = [*INTERVALS, IntervalRow("1호선", "없는역", 1.0, 1.0)]
+    _, report = build_graph(M, [], rows, _stops(), minimums=tiny)
+    assert report.ok is False
+    assert report.failures == ["역사마스터와 맞지 않는 역간 소요시간 행: [('1호선', '없는역')]"]
+
+    _, fine = build_graph(M, [], INTERVALS, _stops(), minimums=tiny)
+    assert (fine.ok, fine.failures) == (True, [])
+
+
+def test_cli_fails_on_an_empty_station_master(tmp_path, capsys):
+    dirs = _write_sources(tmp_path, [])
+    out = tmp_path / "graph.json"
+    assert build.main([*map(str, dirs), "--out", str(out)]) == 1
+    assert not out.exists()
+    assert json.loads(capsys.readouterr().out)["failures"]
+
+
 def test_timetable_skip_pair_between_interval_stations_is_dropped():
     # 시청 시간표가 빠져 열차가 서울역→종각으로 건너뛴 것처럼 보여도 역간 소요시간 구간이 우선이다.
     skip = _trip("01호선", "K9", [("0150", _hm(7, 40)), ("0152", _hm(7, 44))])
@@ -240,6 +271,10 @@ def test_interval_edge_far_longer_than_stated_km_is_reported():
     assert [(line, a, b) for line, a, b, *_ in report.interval_suspect] == [
         ("1호선", "0151", "0152")
     ]
+
+
+# 합성 데이터는 실데이터 기본 최소 개수(역·노선·간선)보다 작아서 CLI 테스트에서 낮춘다.
+SMALL = ["--min-stations", "1", "--min-lines", "1", "--min-edges", "1"]
 
 
 def _write_sources(root: Path, master: list[MasterRow]) -> list[Path]:
@@ -308,7 +343,7 @@ def _write_sources(root: Path, master: list[MasterRow]) -> list[Path]:
 def test_cli_builds_graph_json_from_snapshots(tmp_path, capsys):
     dirs = _write_sources(tmp_path, M)
     out = tmp_path / "derived" / "commute_graph_v1.json"
-    assert build.main([*map(str, dirs), "--out", str(out)]) == 0
+    assert build.main([*map(str, dirs), "--out", str(out), *SMALL]) == 0
     graph = parse_graph(json.loads(out.read_text(encoding="utf-8")))
     assert len(graph.stations) == 6
     printed = json.loads(capsys.readouterr().out)
@@ -318,7 +353,7 @@ def test_cli_builds_graph_json_from_snapshots(tmp_path, capsys):
 def test_cli_fails_and_writes_nothing_when_a_station_is_isolated(tmp_path, capsys):
     dirs = _write_sources(tmp_path, [*M, MasterRow("4701", "외딴역", "우이신설선", 37.6, 127.0)])
     out = tmp_path / "graph.json"
-    assert build.main([*map(str, dirs), "--out", str(out)]) == 1
+    assert build.main([*map(str, dirs), "--out", str(out), *SMALL]) == 1
     assert not out.exists()
     assert json.loads(capsys.readouterr().out)["isolated"] == ["4701"]
 
@@ -329,18 +364,66 @@ def test_cli_rejects_missing_source(tmp_path):
         build.main([*map(str, dirs), "--out", str(tmp_path / "g.json")])
 
 
-def test_dong_walk_json_round_trip(tmp_path):
+P = {"1111051500": (37.5658, 126.9660)}
+
+
+def _write_walk(tmp_path: Path, graph_sha256: str = "ab") -> Path:
     graph = parse_graph(build_graph(M, [], INTERVALS, _stops())[0])
     path = tmp_path / "dong_station_walk_v1.json"
-    build.write_dong_walk(path, {"1111051500": (37.5658, 126.9660)}, graph, graph_sha256="ab")
-    walks = load_dong_walk(path)
+    build.write_dong_walk(path, P, graph, graph_sha256)
+    return path
+
+
+def test_dong_walk_json_round_trip_with_matching_graph_and_rep_points(tmp_path):
+    path = _write_walk(tmp_path)
+    walks = load_dong_walk(path, graph_sha256="ab", rep_points=P)
     assert walks["1111051500"].stations[0][0] == "4201"
-    assert json.loads(path.read_text(encoding="utf-8"))["graph_sha256"] == "ab"
 
 
-def test_rep_points_are_read_from_adm_dong(migrated_db):
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d.update(graph_sha256="cd"),
+        lambda d: d.pop("graph_sha256"),
+    ],
+    ids=["other-graph", "no-graph-hash"],
+)
+def test_dong_walk_built_for_another_graph_is_rejected(tmp_path, edit):
+    path = _write_walk(tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    edit(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(build.StaleDongWalkError, match="--dong-walk"):
+        load_dong_walk(path, graph_sha256="ab", rep_points=P)
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        {"1111051500": (37.5668, 126.9660)},  # scores.apply_rep_point로 대표점을 옮김
+        {**P, "1111052000": (37.57, 126.97)},  # 새 동
+        {},  # 동이 사라짐
+    ],
+    ids=["moved", "added", "removed"],
+)
+def test_dong_walk_built_from_other_rep_points_is_rejected(tmp_path, current):
+    path = _write_walk(tmp_path)
+    with pytest.raises(build.StaleDongWalkError, match="대표점"):
+        load_dong_walk(path, graph_sha256="ab", rep_points=current)
+
+
+def test_malformed_dong_walk_is_a_clear_value_error(tmp_path):
+    path = _write_walk(tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["dongs"]["1111051500"]["stations"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="형식 오류"):
+        load_dong_walk(path, graph_sha256="ab", rep_points=P)
+
+
+def _insert_dong(dsn: str) -> None:
     square = "MULTIPOLYGON(((126.96 37.56,126.97 37.56,126.97 37.57,126.96 37.57,126.96 37.56)))"
-    with psycopg.connect(migrated_db) as conn:
+    with psycopg.connect(dsn) as conn:
         conn.execute(
             "INSERT INTO adm_dong (adm_cd10, adm_cd8, sgg_cd5, gu_name, dong_name, geom,"
             " rep_point, code_base_date) VALUES ('1111051500', '11010515', '11110', '종로구',"
@@ -348,5 +431,34 @@ def test_rep_points_are_read_from_adm_dong(migrated_db):
             " 4326), '2026-07-01')",
             (square,),
         )
+
+
+def test_rep_points_are_read_from_adm_dong(migrated_db):
+    _insert_dong(migrated_db)
+    with psycopg.connect(migrated_db) as conn:
         points = build.rep_points(conn)
     assert points == {"1111051500": (pytest.approx(37.565), pytest.approx(126.965))}
+
+
+def test_cli_dong_walk_only_loads_with_the_graph_it_was_built_from(
+    tmp_path, migrated_db, monkeypatch, capsys
+):
+    _insert_dong(migrated_db)
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    out = tmp_path / "derived" / "commute_graph_v1.json"
+    first = [*map(str, _write_sources(tmp_path / "a", M)), "--out", str(out), "--dong-walk"]
+    assert build.main([*first, *SMALL]) == 0
+    walk_path = out.parent / build.DONG_WALK_FILE
+    with psycopg.connect(migrated_db) as conn:
+        points = build.rep_points(conn)
+    walks = load_dong_walk(walk_path, graph_sha256=build.file_sha256(out), rep_points=points)
+    assert set(walks) == {"1111051500"}
+
+    # 그래프만 다시 만들면(종각 좌표가 바뀜) 예전 dong_station_walk는 쓰지 못한다.
+    moved = [
+        r if r.code != "0152" else MasterRow("0152", "종각", "1호선", 37.5705, 126.9829) for r in M
+    ]
+    second = [*map(str, _write_sources(tmp_path / "b", moved)), "--out", str(out)]
+    assert build.main([*second, *SMALL]) == 0
+    with pytest.raises(build.StaleDongWalkError, match="--dong-walk"):
+        load_dong_walk(walk_path, graph_sha256=build.file_sha256(out), rep_points=points)

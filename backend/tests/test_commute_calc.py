@@ -63,7 +63,7 @@ def _dong(km: float, *walks: tuple[str, float]) -> DongWalk:
 
 
 def _one(graph, dest_km: float, dong: DongWalk):
-    return commute_minutes(graph, _lat(dest_km), LNG, {"d": dong})["d"]
+    return commute_minutes(graph, _lat(dest_km), LNG, {"d": dong}).dongs["d"]
 
 
 def test_walk_minutes_uses_detour_and_speed():
@@ -83,6 +83,7 @@ def test_shortest_route_wins():
 
     assert result.minutes == pytest.approx(2 + 2 + 8)
     assert result.transfers == 0
+    assert result.mode == "subway"
 
 
 @pytest.mark.parametrize(
@@ -113,19 +114,24 @@ def test_unreachable_destination_falls_back_to_walking():
         {"1": 4, "2": 4},
     )
 
-    result = _one(graph, 9, _dong(0, ("A", 2.0)))
+    batch = commute_minutes(graph, _lat(9), LNG, {"d": _dong(0, ("A", 2.0))})
+    result = batch.dongs["d"]
 
     assert result.minutes == pytest.approx(9 * W)
     assert result.transfers == 0
+    assert result.mode == "walk_only"  # 도달 불가를 지하철 값처럼 보이지 않게 표시한다
+    assert batch.dest_far_from_station is False  # 목적지 옆에는 역(D)이 있다
 
 
 def test_no_station_within_radius_of_destination_walks_only():
     # B는 목적지에서 1.5km라 반경 밖이다. 반경을 무시하면 17+2+4+1.5W ≈ 49분이 나온다.
     graph = _graph({"A": (0, ["1"]), "B": (3, ["1"])}, [("A", "B", "1", 4, 3.0)], {"1": 4})
 
-    result = _one(graph, 4.5, _dong(1.0, ("A", 17.0)))
+    batch = commute_minutes(graph, _lat(4.5), LNG, {"d": _dong(1.0, ("A", 17.0))})
 
-    assert result.minutes == pytest.approx(3.5 * W)
+    assert batch.dongs["d"].minutes == pytest.approx(3.5 * W)
+    assert batch.dongs["d"].mode == "walk_only"
+    assert batch.dest_far_from_station is True  # API meta: 목적지 1km 안에 역이 없다
 
 
 def test_walking_beats_subway():
@@ -136,6 +142,7 @@ def test_walking_beats_subway():
 
     assert result.minutes == pytest.approx(1.2 * W)
     assert result.transfers == 0
+    assert result.mode == "walk_only"
 
 
 def test_same_origin_and_destination_station_has_no_wait_or_ride():
@@ -145,6 +152,7 @@ def test_same_origin_and_destination_station_has_no_wait_or_ride():
 
     assert result.minutes == pytest.approx(2.0 + 0.3 * W)
     assert result.transfers == 0
+    assert result.mode == "walk_only"  # 열차를 타지 않는다
 
 
 def test_korail_segment_edge_uses_same_math():
@@ -200,7 +208,7 @@ def test_dong_station_walk_keeps_nearest_k_and_flags_far_dongs():
     assert walks["near"].stations[0][1] == pytest.approx(0.5 * W)
     assert walks["far"].nearest_km == pytest.approx(1.5)
 
-    results = commute_minutes(graph, _lat(6), LNG, walks)
+    results = commute_minutes(graph, _lat(6), LNG, walks).dongs
 
     assert results["near"].far_from_station is False
     assert results["far"].far_from_station is True  # D4: "버스 이용 시 달라질 수 있음"

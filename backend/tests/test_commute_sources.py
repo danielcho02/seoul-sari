@@ -158,10 +158,18 @@ def test_intervals_csv_parses_minutes_seconds_and_km():
     )
     rows = parse_intervals(raw)
     assert [(r.line, r.name, r.minutes, r.km) for r in rows] == [
-        ("1호선", "서울역", 0.0, 0.0),
+        ("1호선", "서울역", None, None),  # 빈 칸 = 값 없음(노선 첫 역), 0분이 아니다
         ("1호선", "시청", 1.5, 1.1),
         ("2호선", "a", 2.0, 1.0),
     ]
+
+
+@pytest.mark.parametrize(("time", "km"), [("", "1.1"), ("1:30", "")], ids=["no-time", "no-km"])
+def test_intervals_reject_a_row_with_only_one_of_time_and_km(time, km):
+    header = [sources.INTERVAL_LINE, sources.INTERVAL_NAME, sources.INTERVAL_TIME]
+    raw = _csv([*header, sources.INTERVAL_KM], [["1", "시청", time, km]])
+    with pytest.raises(ValueError, match="하나만"):
+        parse_intervals(raw)
 
 
 @pytest.mark.parametrize("bad_time", ["-1:00", "x", "1:75"])
