@@ -195,15 +195,16 @@ def _expected_rent(adm_cd10, req):
     fit = [c for c in rows if c.deposit_man <= req["budget"]["max_deposit"]
            and c.rent_man <= req["budget"]["max_rent"]]  # fmt: skip
     rate = RATE[req["area_band"]]
+    median_rent = statistics.median(c.rent_man for c in rows)
+    median_deposit = statistics.median(c.deposit_man for c in rows)
     return {
         "fallback": level,
         "n": len(rows),
         "budget_fit_share": len(fit) / len(rows),
-        "median_rent": statistics.median(c.rent_man for c in rows),
-        "median_deposit": statistics.median(c.deposit_man for c in rows),
-        "median_converted_rent": statistics.median(
-            c.rent_man + c.deposit_man * rate / 1200 for c in rows
-        ),
+        "median_rent": median_rent,
+        "median_deposit": median_deposit,
+        # 전환율로 환산한 중앙값: 월세 중앙값 + 보증금 중앙값 × 전환율 / 1200(사전 계산 표 기준)
+        "median_converted_rent": median_rent + median_deposit * rate / 1200,
     }
 
 
@@ -329,17 +330,21 @@ def test_min_sample_boundary_keeps_30_at_dong_and_moves_29_to_gu(seeded_dsn):
 
 
 @pytest.mark.parametrize("band", ["le33", "33to60", "gt60"])
-def test_all_types_match_s1b_rent_stats(seeded_dsn, band):
+@pytest.mark.parametrize(
+    ("types", "mask"),
+    [(list(HOUSING.values()), 15), (["오피스텔"], 2), (["아파트", "단독다가구"], 9)],
+)
+def test_medians_match_s1b_rent_stats_for_the_type_subset(seeded_dsn, band, types, mask):
     with psycopg.connect(seeded_dsn) as conn:
         stats = {
             code: (fallback, n, float(rent), float(deposit))
             for code, fallback, n, rent, deposit in conn.execute(
                 "SELECT adm_cd10, fallback, n, rent_p50, deposit_p50 FROM rent_stats"
-                " WHERE housing_type = 'all' AND area_band = %s",
-                (band,),
+                " WHERE type_mask = %s AND area_band = %s",
+                (mask, band),
             )
         }
-        facts, _ = fetch_area_facts(conn, band, list(HOUSING.values()), 1000, 60)
+        facts, _ = fetch_area_facts(conn, band, types, 1000, 60)
 
     got = {
         code: (f.rent.fallback, f.rent.n, f.rent.median_rent, f.rent.median_deposit)
@@ -347,6 +352,22 @@ def test_all_types_match_s1b_rent_stats(seeded_dsn, band):
         if f.rent is not None
     }
     assert got == stats
+
+
+def test_medians_come_from_the_precomputed_table(migrated_db):
+    # 요청마다 계약을 다시 집계하지 않는다(1M건에서 p95 800ms 초과). 표 값을 바꾸면 응답도 바뀐다.
+    with psycopg.connect(migrated_db) as conn:
+        fx.seed(conn)
+        conn.execute(
+            "UPDATE rent_stats SET rent_p50 = 999, deposit_p50 = 9999"
+            " WHERE adm_cd10 = '1162059500' AND type_mask = 15 AND area_band = 'le33'"
+        )
+        facts, _ = fetch_area_facts(conn, "le33", list(HOUSING.values()), 1000, 60)
+
+    rent = facts["1162059500"].rent
+    assert rent is not None
+    assert (rent.median_rent, rent.median_deposit) == (999, 9999)
+    assert rent.median_converted_rent == pytest.approx(999 + 9999 * 5.8 / 1200)
 
 
 # ── 빈 결과·데이터 없음 ─────────────────────────────────────

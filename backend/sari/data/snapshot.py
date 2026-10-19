@@ -55,15 +55,29 @@ def write_snapshot(
     return folder
 
 
-def read_snapshot(folder: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
-    """manifest와 원본 바이트를 읽고 sha256을 확인한다. 다르면 ValueError."""
+def read_manifest(folder: Path) -> dict[str, Any]:
+    """manifest를 읽고 파일 이름을 모두 검사한다. 원본은 read_file로 하나씩 읽는다."""
     manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
-    files = {}
-    for name, digest in manifest["files"].items():
+    for name in manifest["files"]:
         if not FILE_RE.fullmatch(name):
             raise ValueError(f"manifest의 파일 이름이 규칙에 맞지 않는다: {name!r}")
-        data = (folder / name).read_bytes()
-        if _sha256(data) != digest:
-            raise ValueError(f"sha256 불일치: {name}")
-        files[name] = data
-    return manifest, files
+    return manifest
+
+
+def read_file(folder: Path, manifest: Mapping[str, Any], name: str) -> bytes:
+    """manifest에 있는 원본 한 파일을 읽고 sha256을 확인한다. 다르면 ValueError."""
+    if not FILE_RE.fullmatch(name) or name not in manifest["files"]:
+        raise ValueError(f"manifest에 없는 파일이다: {name!r}")
+    data = (folder / name).read_bytes()
+    if _sha256(data) != manifest["files"][name]:
+        raise ValueError(f"sha256 불일치: {name}")
+    return data
+
+
+def read_snapshot(folder: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """manifest와 원본 바이트를 모두 읽고 sha256을 확인한다. 다르면 ValueError.
+
+    큰 스냅샷은 read_manifest·read_file로 나눠 읽는다(sari.data.rent는 계약월씩 읽는다).
+    """
+    manifest = read_manifest(folder)
+    return manifest, {name: read_file(folder, manifest, name) for name in manifest["files"]}

@@ -18,7 +18,7 @@ from typing import Literal
 import psycopg
 
 from sari.commute.calc import CommuteResult
-from sari.data.rent import MIN_SAMPLE
+from sari.data.rent import type_mask
 from sari.db.rows import fetch_one
 
 Fallback = Literal["dong", "gu", "seoul"]
@@ -225,49 +225,40 @@ SELECT (SELECT min(period_start) FROM rent_stats), (SELECT max(period_end) FROM 
        (SELECT month FROM r), (SELECT rate_pct FROM r)
 """
 
-# S1b rent_stats와 같은 규칙(월세 계약, 통계 기간, 동 → 구 → 서울 대체, 표본 MIN_SAMPLE)을
-# 요청의 면적 구간·주거유형 조합으로 그 자리에서 다시 센다. 여러 동에 걸친 법정동의 거래는
-# 각 동에 모두 들어간다(rent_stats의 shared_beop와 같다).
-# shortcut: 계약을 매번 훑는다. 느리면 plan S4 위험 항목대로 인덱스 → 2차원 히스토그램으로 바꾼다.
+# 중앙값·표본 수·대체 수준은 S1b가 적재 때 미리 계산한 rent_stats(주거유형 부분집합 type_mask ×
+# 면적 구간, 동 → 구 → 서울 대체, 표본 MIN_SAMPLE)에서 읽는다. 요청마다 세는 것은 예산 안 계약
+# 수뿐이고, 커버링 부분 인덱스(rent_contract_wolse_budget_idx)만 읽는다. 분모는 rent_stats의 n과
+# 같은 모집단(같은 대체 수준·기간·유형·구간)이다. 여러 동에 걸친 법정동의 거래는 각 동에 모두
+# 들어간다(rent_stats의 shared_beop와 같다).
 _FACTS = """
-WITH w AS (
-  SELECT beop_cd10, rent_man, deposit_man,
-         (deposit_man <= %(max_deposit)s AND rent_man <= %(max_rent)s)::int AS fit,
-         rent_man + deposit_man * %(rate)s::float8 / 1200 AS conv
+WITH fit AS (
+  SELECT beop_cd10, count(*) AS k
   FROM rent_contract
-  WHERE rent_kind = 'wolse' AND contract_date BETWEEN %(start)s AND %(end)s
-    AND area_band = %(band)s AND housing_type = ANY(%(types)s)
+  WHERE rent_kind = 'wolse' AND area_band = %(band)s AND housing_type = ANY(%(types)s)
+    AND contract_date BETWEEN %(start)s AND %(end)s
+    AND deposit_man <= %(max_deposit)s AND rent_man <= %(max_rent)s
+  GROUP BY beop_cd10
 ),
-agg AS (
-  SELECT 1 AS pri, m.adm_cd10::text AS key, count(*) AS n, avg(fit) AS share,
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY rent_man) AS rent,
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY deposit_man) AS dep,
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY conv) AS conv
-  FROM w JOIN adm_beop_map m USING (beop_cd10) GROUP BY m.adm_cd10
-  UNION ALL
-  SELECT 2, left(beop_cd10, 5), count(*), avg(fit),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY rent_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY deposit_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY conv)
-  FROM w GROUP BY left(beop_cd10, 5)
-  UNION ALL
-  SELECT 3, '11', count(*), avg(fit),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY rent_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY deposit_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY conv)
-  FROM w
-)
-SELECT DISTINCT ON (d.adm_cd10) d.adm_cd10, d.gu_name || ' ' || d.dong_name,
-       a.pri, a.n, a.share, a.rent, a.dep, a.conv,
-       s.amenity_score, s.transit_score, s.amenity_counts
+dong_fit AS (
+  SELECT m.adm_cd10, sum(f.k) AS k FROM fit f JOIN adm_beop_map m USING (beop_cd10)
+  GROUP BY m.adm_cd10
+),
+gu_fit AS (SELECT left(beop_cd10, 5) AS gu, sum(k) AS k FROM fit GROUP BY 1),
+seoul_fit AS (SELECT coalesce(sum(k), 0) AS k FROM fit)
+SELECT d.adm_cd10, d.gu_name || ' ' || d.dong_name, s.fallback, s.n,
+       coalesce(CASE s.fallback WHEN 'dong' THEN df.k WHEN 'gu' THEN gf.k ELSE sf.k END, 0)
+         ::float8 / s.n,
+       s.rent_p50, s.deposit_p50,
+       ds.amenity_score, ds.transit_score, ds.amenity_counts
 FROM adm_dong d
-LEFT JOIN agg a ON a.n > 0 AND (a.n >= %(min_n)s OR a.pri = 3) AND (
-  (a.pri = 1 AND a.key = d.adm_cd10) OR (a.pri = 2 AND a.key = left(d.adm_cd10, 5)) OR a.pri = 3)
-LEFT JOIN dong_score s ON s.adm_cd10 = d.adm_cd10
-ORDER BY d.adm_cd10, a.pri
+LEFT JOIN rent_stats s
+  ON s.adm_cd10 = d.adm_cd10 AND s.type_mask = %(mask)s AND s.area_band = %(band)s
+LEFT JOIN dong_fit df ON df.adm_cd10 = d.adm_cd10
+LEFT JOIN gu_fit gf ON gf.gu = left(d.adm_cd10, 5)
+CROSS JOIN seoul_fit sf
+LEFT JOIN dong_score ds ON ds.adm_cd10 = d.adm_cd10
+ORDER BY d.adm_cd10
 """
-
-_LEVELS: dict[int, Fallback] = {1: "dong", 2: "gu", 3: "seoul"}
 
 
 def fetch_area_facts(
@@ -294,26 +285,21 @@ def fetch_area_facts(
         {
             "max_deposit": max_deposit,
             "max_rent": max_rent,
-            "rate": meta.rate_pct,
             "start": start,
             "end": end,
             "band": area_band,
             "types": list(housing_types),
-            "min_n": MIN_SAMPLE,
+            "mask": type_mask(housing_types),
         },
     ).fetchall()
     facts = {}
-    for code, name, pri, n, share, rent, dep, conv, amenity, transit, counts in rows:
-        facts[code] = AreaFacts(
-            code,
-            name,
-            None
-            if pri is None
-            else RentFacts(
-                n, float(share), rent, dep, None if conv is None else float(conv), _LEVELS[pri]
-            ),
-            amenity,
-            transit,
-            dict(counts or {}),
-        )
+    for code, name, fallback, n, share, rent, dep, amenity, transit, counts in rows:
+        rent_facts = None
+        if fallback is not None:
+            rent_p50, dep_p50 = float(rent), float(dep)
+            rate = meta.rate_pct
+            # 전환율로 환산한 중앙값(월세 중앙값 + 보증금 중앙값 × 전환율 / 12)
+            converted = None if rate is None else rent_p50 + dep_p50 * rate / 1200
+            rent_facts = RentFacts(n, float(share), rent_p50, dep_p50, converted, fallback)
+        facts[code] = AreaFacts(code, name, rent_facts, amenity, transit, dict(counts or {}))
     return facts, meta
