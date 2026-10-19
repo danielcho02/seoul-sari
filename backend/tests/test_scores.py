@@ -7,6 +7,7 @@ from s3_fixtures import center, insert_dongs
 
 from sari.data.amenity import CATEGORIES
 from sari.scores import (
+    MAX_POINTS_PER_CALL,
     RepPointProposal,
     StationPoint,
     TransitInputs,
@@ -18,6 +19,7 @@ from sari.scores import (
     percentile,
     propose_rep_points,
     score_points,
+    sort_reference,
     transit_score,
     walk_minutes,
 )
@@ -58,6 +60,39 @@ def test_amenity_score_is_none_when_no_category_has_data():
     # 0점(주변에 없음)이 아니라 모름: 기준 분포 어디에도 시설이 없다.
     assert amenity_score({"cafe": 0}, {"cafe": [0, 0]}) is None
     assert amenity_score({}, {}) is None
+
+
+def _linear_percentile(value, reference):
+    """바꾸기 전 정의(점마다 기준 분포 전체를 훑음). 이분 탐색 판과 결과가 같아야 한다."""
+    if value <= 0 or not reference:
+        return 0.0
+    return 100.0 * sum(r <= value for r in reference) / len(reference)
+
+
+def _linear_amenity_score(counts, reference):
+    active = [c for c in CATEGORIES if any(reference.get(c, ()))]
+    if not active:
+        return None
+    return sum(_linear_percentile(counts.get(c, 0), reference[c]) for c in active) / len(active)
+
+
+def test_bisect_scores_equal_the_linear_definition_on_random_data():
+    rng = random.Random(20261019)  # noqa: S311 — 시드를 고정한 테스트 데이터
+    for _ in range(500):
+        picked = rng.sample(CATEGORIES, rng.randint(0, len(CATEGORIES)))
+        # 0과 같은 값을 많이 넣어 동률·0건·서울 전체 0 카테고리가 자주 나오게 한다.
+        reference = {
+            c: [rng.choice((0, 0, 1, 2, 2, 3, 5, 8)) for _ in range(rng.randint(0, 40))]
+            for c in picked
+        }
+        counted = rng.sample(CATEGORIES, rng.randint(0, len(CATEGORIES)))
+        counts = {c: rng.randint(0, 9) for c in counted}
+        prepared = sort_reference(reference)
+
+        assert amenity_score(counts, prepared) == _linear_amenity_score(counts, reference)
+        for c, values in reference.items():
+            value = rng.randint(-1, 10)
+            assert percentile(value, prepared[c]) == _linear_percentile(value, values)
 
 
 def test_walk_minutes_uses_detour_and_speed():
@@ -319,6 +354,15 @@ def test_station_measures_match_brute_force_on_random_layout(migrated_db):
         for key, m in sorted(measured.items())
     ]
     assert got == expected
+
+
+def test_point_scoring_refuses_batches_over_the_chunk_limit(seeded):
+    # 임의 좌표 점수는 배치 작업이다(S6a). 한 번에 MAX_POINTS_PER_CALL개까지 나눠서 부른다.
+    _compute(seeded)
+    points = [(f"p{i}", *center(A)) for i in range(MAX_POINTS_PER_CALL + 1)]
+    with pytest.raises(ValueError, match=str(MAX_POINTS_PER_CALL)):
+        score_points(seeded, points, STATIONS)
+    assert len(score_points(seeded, points[:MAX_POINTS_PER_CALL], STATIONS)) == MAX_POINTS_PER_CALL
 
 
 def test_point_scoring_needs_dong_reference(seeded):
