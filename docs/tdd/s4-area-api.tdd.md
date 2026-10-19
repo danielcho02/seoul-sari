@@ -1,76 +1,128 @@
 # S4 지역 추천 API — TDD 기록
 
-근거: [개발 계획](../plan.md) 5장 S4, 부록 A·B, 결정 D4(A: 지하철+도보만)·D5(A: 가중합 + 템플릿 문장이 기본 경로). 통합 기반은 S2b(그래프) 위에 S1b(월세)·S3(점수)를 병합한 브랜치다.
+## 1. 근거와 범위
 
-## 산출물
+- 계획: [개발 계획](../plan.md) 5장 S4, 부록 A(계약 초안)·B(페르소나), 결정 D4(A: 지하철+도보만)·D5(A: 가중합 + 템플릿 문장이 기본 경로, Bedrock 문장·학습 모델은 나중에 바꿔 끼움).
+- 통합 기반: `feat/s2b-station-graph`(S1a `cd4f2b3` 포함) 위에 `feat/s1b-rent`·`feat/s3-scores`를 병합했다. S1b·S3 브랜치의 그 뒤 로컬 커밋(아직 push 전)은 병합하지 않았다.
+- 범위 밖: 프런트 연동(S5b), 배포·스로틀·CORS(인프라), Bedrock 문장(S7b), 학습 모델(S7a).
+
+## 2. 사용자 여정(계획에서 가져옴)
+
+1. 대학생·직장인으로서 목적지·예산·최대 통근·중요도를 넣으면, 예산 안 거래가 충분하고 통근이 짧은 행정동을 이유와 함께 받고 싶다.
+2. 조건에 맞는 동이 없으면 왜 없는지(예산·통근·둘 다) 알고 싶다.
+3. 목적지 근처에 역이 없거나 걷는 편이 빠르면 결과가 지하철 값처럼 보이지 않기를 바란다.
+4. 잘못 입력하면 어떤 칸이 틀렸는지 알고 싶다(입력값을 되돌려주지는 않는다).
+
+## 3. 산출물
 
 | 파일 | 내용 |
 |---|---|
-| `backend/sari/api/schemas.py` | 요청·응답 Pydantic 모델. 요청은 엄격 모드(모르는 필드, 문자열 숫자, NaN, bool 거부) |
-| `backend/sari/recommend.py` | 하드 필터, 후보 안 백분위, 가중합 순위, 빈 결과 사유, 템플릿 문장(순수 함수)과 읽기 전용 DB 조회 |
-| `backend/sari/api/main.py` | `POST /v1/recommendations/areas`, 오류 봉투 처리기, 통근 그래프 콜드 스타트 로드 |
+| `backend/sari/recommend.py` | 하드 필터, 후보 안 백분위, 가중합 순위, 빈 결과 사유, 템플릿 문장(순수 함수), 읽기 전용 연결(`statement_timeout` 5초), 월세 SQL |
+| `backend/sari/api/schemas.py` | 요청(엄격 모드)·응답·오류 Pydantic 모델. 열거값은 도메인 Literal(`Fallback`, `EmptyReason`, `Mode`)을 그대로 쓴다 |
+| `backend/sari/api/areas.py` | 라우트(얇게), `CommuteStore`(통근 그래프 지연 로드), 응답 조립 |
+| `backend/sari/api/errors.py` | 오류 봉투, 예외 처리기, `CatchAllMiddleware`, 실패 로그(종류·SQLSTATE·파일:줄만) |
+| `backend/sari/api/main.py` | `create_app()` 앱 팩토리, 상태 확인, Lambda 핸들러 |
 | `backend/sari/api/openapi.py` | `uv run python -m sari.api.openapi` → `docs/api/openapi.json` |
-| `docs/api/openapi.json` | 계약의 기준. 스냅샷 테스트가 코드와 비교한다 |
-| `backend/tests/s4_fixtures.py`, `test_recommend.py`, `test_areas_api.py` | 실제 역 좌표 11개 합성 그래프, 행정동 12개, 정제 거래 약 950건 픽스처와 테스트 |
+| `docs/api/openapi.json` | 계약의 기준(6장) |
+| `backend/tests/s4_fixtures.py`, `test_recommend.py`, `test_areas_api.py` | 실제 역 좌표 11개 합성 그래프, 행정동 12개, 정제 거래 약 950건, 테스트 |
 
-## 계산
+## 4. 계산
 
-1. **통근**: S2 `commute_minutes`(메모리 그래프 + `dong_station_walk`). 그래프 JSON과 대표점 도보 JSON은 첫 요청 때 한 번 읽는다(`SARI_COMMUTE_GRAPH`, `SARI_DONG_WALK`, 기본값은 `data/derived/`). 두 파일의 `graph_sha256`이 다르면 503이다. 목적지 좌표는 DB로 보내지 않는다.
-2. **예산 안 비율**: 요청의 면적 구간·주거유형에 맞는 12개월 월세 계약(`rent_kind = wolse`, 기간은 `rent_stats`의 기간) 중 `보증금 ≤ 최대 보증금`이면서 `월세 ≤ 최대 월세`인 비율. S1b와 같은 대체 규칙(표본 30건 미만이면 구 → 서울)을 쓰고, 중앙값(월세·보증금·환산월세)도 같은 수준에서 낸다. 여러 동에 걸친 법정동의 거래는 각 동에 모두 들어간다(S1b와 같다).
-3. **하드 필터**: 예산 안 비율 ≥ 0.2(`MIN_BUDGET_SHARE`)이고 통근 ≤ 최대 통근시간. 경계값은 통과한다.
-4. **점수**: 후보 안 백분위(자기 이하인 후보 비율 × 100, S3 `percentile`과 같은 정의).
+1. **통근**: S2 `commute_minutes`가 동마다 분·환승·`mode`(`subway`·`walk_only`)와 목적지 단위 `dest_far_from_station`을 낸다. 그래프 JSON과 대표점 도보 JSON은 검증을 통과한 첫 요청이 읽는다. 지금 그래프 파일의 sha256과 지금 `adm_dong` 대표점을 `load_dong_walk`에 넘기고, 어긋나면 503이다. 목적지 좌표는 DB로 보내지 않는다.
+2. **예산 안 비율**: 요청의 면적 구간·주거유형에 맞는 12개월 월세 계약(`rent_kind = wolse`, 기간은 `rent_stats` 기간, 양 끝 포함) 중 `보증금 ≤ 최대 보증금`이면서 `월세 ≤ 최대 월세`인 비율이다. S1b와 같은 대체 규칙(표본 30건 미만이면 구 → 서울)을 쓰고, 중앙값(월세·보증금·환산월세)도 같은 수준에서 낸다. 주거유형 4종 전체일 때 S1b `rent_stats`의 `all` 값과 같음을 테스트로 묶었다.
+3. **하드 필터**: 예산 안 비율 ≥ 0.2(`MIN_BUDGET_SHARE`)이고 통근 ≤ 최대 통근시간이다. 경계값은 통과한다.
+4. **점수**: 후보 안 백분위(자기 이하인 후보 비율 × 100, S3 `percentile`과 같은 정의)다.
    - 주거비 = (예산 안 비율 백분위 + 환산월세 중앙값이 낮을수록 높은 백분위) / 2. 전환율이 없으면 예산 안 비율만 쓴다.
    - 통근 = 통근시간이 짧을수록 높은 백분위.
-   - 역 접근성 = `dong_score.transit_score`, 생활편의 = `dong_score.amenity_score`. 행이 없으면 0으로 보고 가장 낮게 둔다.
+   - 역 접근성 = `dong_score.transit_score`, 생활편의 = `dong_score.amenity_score`. 값이 없으면(행 없음·NULL) 0으로 보고 가장 낮게 둔다.
    - 총점 = 중요도를 합 1로 정규화한 가중합. 같은 점수는 행정동 코드 순이다.
-5. **환산월세** = 월세 + 보증금 × 전환율 / 1200(만원). 전환율은 `conversion_rate`의 최신 월(서울)이고 면적 구간을 R-ONE 규모 구간에 가장 가깝게 맞춘다(≤33→≤30, 33~60→30~60, >60→>60). 월세 통계 기간 끝보다 3개월 넘게 오래되면 `stale: true`다.
-6. **이유 문장**: 계산된 수치(중앙값, 예산 안 비율, 가까운 역·도보 분, 통근 분·환승 수)와 대체 수준·D4 표시만 넣는다. `reason.source = "template"`, `rent.source = "median"`(D5). S7a·S7b가 붙으면 값이 늘어난다.
+5. **환산월세** = 월세 + 보증금 × 전환율 / 1200(만원)이다. 전환율은 `conversion_rate`의 최신 월(서울)이고 면적 구간을 R-ONE 규모 구간에 가장 가깝게 맞춘다(≤33→≤30, 33~60→30~60, >60→>60). 월세 기간 끝보다 3개월 넘게 오래되면 `stale: true`다.
+6. **이유 문장**: 계산된 수치(중앙값, 예산 안 비율, 가까운 역·도보 분, 통근 분·환승 수)와 대체 수준·D4 표시만 넣는다. 지하철 경로면 "지하철로 N분(환승 t회)", 도보가 이기면 "걸어서 N분"이다. `reason.source = "template"`, `rent.source = "median"`(D5).
+7. **데이터 없음**: `rent_stats`가 비면 빈 결과(`NO_AREA_IN_BUDGET`)로 속이지 않고 503 `RENT_DATA_UNAVAILABLE`이다.
 
-## 오류 봉투
+## 5. 오류 봉투
 
-모든 오류가 `{success: false, data: null, error: {code, message, fields}, meta: null}`이다. FastAPI 기본 `{"detail": …}`는 나오지 않는다.
+모든 오류가 `{success: false, data: null, error: {code, message, fields}, meta: null}`이다. FastAPI 기본 `{"detail": …}`는 나오지 않는다. 봉투는 계약 모델(`ErrorEnvelope`)로 만든다.
 
 | 상황 | 상태 | `error.code` |
 |---|---|---|
-| 입력 검증 실패, 깨진 JSON | 422 | `VALIDATION_ERROR` (`fields`에 `budget.max_rent` 같은 경로) |
-| 없는 경로·메서드 | 404·405 | `NOT_FOUND`·`METHOD_NOT_ALLOWED` |
-| DB 접속·쿼리 실패 | 503 | `DB_UNAVAILABLE` |
-| 통근 그래프 파일 없음·짝이 안 맞음 | 503 | `COMMUTE_DATA_UNAVAILABLE` |
-| 그 밖의 예외 | 500 | `INTERNAL_ERROR` |
+| 입력 검증 실패, 깨진 JSON(`fields: ["body"]`) | 422 | `VALIDATION_ERROR` (`fields` 최대 20개) |
+| 없는 경로(끝 슬래시 포함, 리다이렉트 없음)·메서드 | 404·405(`Allow` 유지) | `NOT_FOUND`·`METHOD_NOT_ALLOWED` |
+| DB 접속·쿼리 실패(5초 시간 초과 포함) | 503 + `Retry-After` | `DB_UNAVAILABLE` |
+| 통근 그래프 파일 없음·형식 오류·다른 빌드·대표점 이동 | 503 + `Retry-After` | `COMMUTE_DATA_UNAVAILABLE` |
+| 월세 통계 미적재 | 503 + `Retry-After` | `RENT_DATA_UNAVAILABLE` |
+| 그 밖의 예외(라우트 밖 포함) | 500 | `INTERNAL_ERROR` |
 
-메시지는 고정 문구이고 입력값·Pydantic 메시지·예외 메시지를 돌려주지 않는다. 로그에는 예외 종류 이름과, 성공 시 `latency_ms`·`results`만 남긴다(목적지 좌표 없음, 데이터 규칙 1).
+메시지는 고정 문구다. 입력값, Pydantic 메시지, 예외 메시지는 응답과 로그 어디에도 넣지 않는다. 처리기가 없는 예외는 `CatchAllMiddleware`가 Starlette보다 먼저 잡는다. 그래서 Starlette가 다시 던진 예외를 Mangum이 트레이스백과 함께 로그에 남기는 일이 없다. 실패 로그에는 예외 종류, SQLSTATE, 파일:줄만 남기고, 성공 로그에는 `latency_ms`와 `results`만 남긴다(데이터 규칙 1). `sari` 로거는 INFO다(Lambda 루트 로거는 WARNING).
 
-## 테스트 (먼저 쓰고 실패를 확인한 뒤 구현)
+**DB 연결을 FastAPI 의존성으로 두지 않은 이유**: FastAPI는 본문 검증 오류를 내기 전에 의존성부터 푼다. 그래서 DB 의존성이면 잘못된 요청마다 DB에 접속하고, DB가 내려가 있으면 422 대신 503을 낸다. 의존성(`get_commute_store`)은 아무것도 읽지 않는 저장소만 넘기고, 연결은 검증 뒤 `_recommend`에서 연다. `test_invalid_input_never_opens_a_db_connection`이 이를 지킨다.
 
-| 수락 기준 | 테스트 |
+## 6. 계약(contract-first)
+
+| 항목 | 내용 |
 |---|---|
-| 계약 스냅샷 | `test_committed_openapi_matches_code` |
-| 페르소나 P1~P3 하드 필터 100% | `test_persona_results_all_satisfy_hard_filters`: 예산 안 비율·표본 수·대체 수준을 계약 목록에서 SQL과 독립적으로 다시 세고, 통근은 S2 계산으로 확인한다. 걸러진 동이 정말 조건을 못 맞추는지(후보 수 일치)도 본다 |
-| 속성: 중요도를 올리면 그 항목 상위 5개 평균이 낮아지지 않는다 | 순수 함수 무작위 300회 × 4항목(`test_property_…`), API 3 페르소나 × 4항목 |
-| 빈 결과 200 + 사유 코드 | 세 코드 각각, 빈 DB |
-| 잘못된 입력 20가지 → 봉투 422, 500 0건 | 22가지 + 깨진 본문 4가지 |
-| 읽기 전용 | `sari_api`(sari_read) 사용자로 200, 요청 연결에서 DELETE가 `ReadOnlySqlTransaction` |
-| 로그에 목적지 없음 | 성공·422·500 경로의 모든 로그 레코드를 caplog로 검사 |
+| 기준 산출물 | `docs/api/openapi.json`. 코드(Pydantic 모델)에서 만들고 스냅샷 테스트가 둘이 같은지 본다 |
+| 제공자 | 추천·API 역할(S4) |
+| 소비자 | 프런트(S5a 목업 → S5b 연동, 프런트·인프라 역할), 이후 S6b·S7b |
+| 변경 절차 | 계약 변경은 이 파일의 diff로 소비자와 검토한 뒤 병합한다(plan 8장 "병렬 작업 충돌") |
+| 제공자 검증 | 테스트의 모든 응답(성공·빈 결과·422·404·405·500·503)을 계약 모델로 왕복 검증한다(`_contract`). 문서에 없는 필드가 섞이면 실패한다 |
+| 남은 일 | S5b에서 `openapi.json`으로 소비자 타입을 생성하고, 손으로 쓴 `frontend/src/api/types.ts`와 목업 픽스처를 계약에 맞춘다(이 단계는 `frontend/`를 건드리지 않았다) |
 
-결과: 전체 271개 통과. 새 모듈 커버리지 `recommend.py` 98%, `api/main.py` 98%, `api/schemas.py` 100%. 합성 DB 로컬 마이크로벤치(TestClient, 50회) p50 약 36ms, p95 약 58ms(배포본 기준 아님).
-
-## 프런트 목업(S5a)과 다른 점 — API가 기준
+### 프런트 목업(S5a)과 다른 점 — API가 기준
 
 | 항목 | 목업 `types.ts` | API |
 |---|---|---|
 | 면적 구간 | `le33` / `33_60` / `gt60` | `le33` / `33to60` / `gt60` (`rent_contract.area_band`와 같다) |
 | 역이 먼 동 표시 | 화면에서 `walk_min > 15` | `nearest_station.far_from_station`(가장 가까운 역 직선 1km 초과, S2 `MAX_WALK_KM`). 문장에도 "버스 이용 시 달라질 수 있습니다" |
-| `rent` | 5개 필드 | `median_converted_rent`, `source: "median"` 추가 |
+| `commute` | `minutes`, `transfers` | `mode`(`subway` \| `walk_only`) 추가 |
+| `rent` | 5개 필드 | `median_converted_rent`(전환율 없으면 null), `source: "median"` 추가 |
 | `reason.source` | `template` \| `llm` | 이 경로는 항상 `template`(Bedrock 문장은 `/v1/explanations`, S7b) |
-| `meta.sources` | `rent`, `conversion_rate{as_of, stale}` | `conversion_rate.rate_pct`, `scores` 추가. 값이 없으면 `null` |
-| `meta.rent_period` | 문자열 | 월세 통계가 없으면 `null` |
-| `error.fields` | 선택 | 항상 배열(빈 배열 가능) |
-| 요청 | 모든 필드 | `mode`(기본 `subway`), `housing_types`(기본 4종), `limit`(기본 10) 생략 가능. 금액·중요도는 정수 |
+| `meta` | `rent_period`, `sources{rent, conversion_rate{as_of, stale}}`, `candidates`, `empty_reason` | `commute{mode, dest_far_from_station, walk_only}`, `sources.conversion_rate.rate_pct`, `sources.scores` 추가. 성공 응답의 `rent_period`·`sources.rent`는 null이 아니다 |
+| `error` | `code: string`, `fields?` | `code`는 8개 열거값, `fields`는 항상 배열 |
+| 상태 코드 | 목업은 200만 | 422·404·405·500·503(`Retry-After`) |
+| 요청 | 모든 필드 | `mode`(기본 `subway`), `housing_types`(기본 4종), `limit`(기본 10)은 생략 가능. 금액·중요도는 정수(엄격 모드) |
 
-## 가정과 남은 일
+## 7. 작업별 RED → GREEN 기록
 
-- 통근 그래프 파일은 로컬 경로에서 읽는다. 배포 때 S3 `derived/`에서 받는 방법은 인프라 단계에서 정한다.
-- 요청마다 DB에 새로 연결한다(Lambda 동시 1요청). 콜드·웜 지연은 배포본에서 사람이 잰다(p95 ≤ 800ms, 콜드 ≤ 5초).
-- 예산 비율 SQL은 매 요청 계약을 훑는다. 실데이터(약 12개월 서울 월세 계약)에서 느리면 인덱스 → 2차원 히스토그램 순으로 바꾼다.
-- 실데이터에서 페르소나 결과(동 목록과 순위의 상식 점검)와 S3 점수 통합 뒤 수락 기준을 다시 잰다.
-- 라우트별 스로틀·CORS는 API Gateway 설정(인프라) 몫이다.
+| 커밋 | 단계 | 실행한 명령 | 결과 |
+|---|---|---|---|
+| `1c2a9ca` | 최초 구현(RED → GREEN을 한 커밋에 묶음) | `uv run pytest -q tests/test_recommend.py tests/test_areas_api.py` | RED: 수집 오류 2건(`sari.recommend`·`sari.api.schemas` 없음). GREEN: 전체 271 통과 |
+| `d91e4fe` | 리팩터(동작 보존) | `uv run pytest -q` | 271 통과, `openapi.json` 바이트 동일 |
+| `331e27a` | S2b(+S1a) 병합 | `uv run pytest -q` | 새 통근 API 때문에 S4 테스트 37개 실패, 상류 테스트는 모두 통과 |
+| `1ebb713` | RED | `uv run pytest -q tests/test_recommend.py tests/test_areas_api.py` | `test_areas_api.py` 수집 오류(`CommuteStore` 없음), `test_recommend.py` 2 실패(수단별 문장) / 22 통과 |
+| `e57b677` | GREEN | `uv run pytest -q --cov=sari --cov-fail-under=80` | 326 통과, 커버리지 95.38% |
+| `5e2ced2` | RED(자체 리뷰에서 찾음) | `uv run pytest -q tests/test_areas_api.py -k empty_db` | 빈 `adm_dong`에서 콜드 스타트하면 `assert 500 == 503` |
+| `cdc08a0` | GREEN | `uv run pytest -q --cov=sari --cov-fail-under=80` | 327 통과, 커버리지 95.43% |
+
+최초 구현은 테스트와 구현을 한 커밋에 넣었다(체크포인트 분리 누락). 그 뒤 주기부터 RED 커밋과 GREEN 커밋을 나눴다.
+
+## 8. 보장 목록
+
+| # | 보장 | 테스트 | 종류 | 결과 |
+|---|---|---|---|---|
+| 1 | 코드에서 만든 OpenAPI가 커밋된 계약과 같다 | `test_committed_openapi_matches_code` | 계약 | PASS |
+| 2 | 오류 코드는 열거값, `fields` 필수, 성공 응답의 기간·출처는 null이 아니다 | `test_contract_spells_out_error_codes_and_non_null_fields` | 계약 | PASS |
+| 3 | 모든 응답이 계약 모델과 필드·값까지 같다 | `_post`·`_contract`(모든 API 테스트) | 계약 | PASS |
+| 4 | P1~P3 결과가 하드 필터를 100% 만족하고 빠진 후보가 없다. 대체 수준·표본 수·비율·중앙값·환산월세가 SQL과 독립적으로 센 값과 같다 | `test_persona_results_all_satisfy_hard_filters` | 통합 | PASS |
+| 5 | 표본 30건은 동 값, 29건은 구 값 | `test_min_sample_boundary_keeps_30_at_dong_and_moves_29_to_gu` | 통합 | PASS |
+| 6 | 주거유형 전체일 때 S1b `rent_stats`와 같은 값 | `test_all_types_match_s1b_rent_stats` | 통합 | PASS |
+| 7 | 중요도를 올리면 그 항목 상위 5개 평균이 낮아지지 않는다(4항목) | `test_property_…`(무작위 300회 × 4), `test_raising_a_weight_…`(3 페르소나 × 4) | 속성 | PASS |
+| 8 | 조건에 맞는 동이 없으면 200, 빈 목록, 사유 코드. 목적지 근처 역 없음도 meta에 드러난다 | `test_empty_result_is_200_with_reason_code` | 통합 | PASS |
+| 9 | 목적지 1km 안에 역이 없으면 모든 결과가 `walk_only`이고 meta와 문장이 그렇게 말한다 | `test_destination_without_nearby_station_is_visible` | 통합 | PASS |
+| 10 | 월세 통계가 없으면 503 `RENT_DATA_UNAVAILABLE` | `test_missing_rent_data_is_503_not_an_empty_budget_result` | 통합 | PASS |
+| 11 | 잘못된 입력 22가지와 깨진 본문 4가지가 모두 봉투 422이고 500은 0건이다 | `test_invalid_input_returns_enveloped_422`, `test_malformed_body_…` | 통합 | PASS |
+| 12 | 잘못된 입력은 DB에 접속하지 않는다 | `test_invalid_input_never_opens_a_db_connection` | 통합 | PASS |
+| 13 | 통근 파일이 없거나, 다른 빌드이거나, 대표점이 옮겨졌거나, 형식이 틀리거나, `adm_dong`이 비었으면 503 | `test_missing_commute_files_return_503` 외 4개 | 통합 | PASS |
+| 14 | `sari_api`(읽기 전용) 사용자로 콜드 스타트와 응답이 된다. 요청 연결은 쓰기를 막고 5초 시간 제한이 있다 | `test_api_cold_starts_and_answers_as_read_only_user`, `test_request_connection_is_read_only`, `…statement_timeout` | 통합 | PASS |
+| 15 | 로그에 목적지·예외 메시지·트레이스백이 없다(라우트 밖 예외, Mangum 경로 포함) | `test_logs_never_contain_destination`, `test_error_outside_the_route_…`, `test_db_error_logs_only_the_sqlstate` | 보안 | PASS |
+| 16 | 템플릿 문장은 계산된 수치만 쓰고 수단에 맞게 말한다 | `test_reason_text_…` 3개 | 단위 | PASS |
+
+E2E(Playwright)는 해당 없다. 화면이 없는 API이고, 사용자 흐름 E2E는 S5b에서 프런트와 함께 한다.
+
+## 9. 커버리지와 남은 일
+
+- `uv run pytest --cov=sari --cov-fail-under=80`: 327 통과, 전체 95.43%. `recommend.py` 100%, `api/schemas.py` 100%, `api/main.py` 100%, `api/areas.py` 99%, `api/errors.py` 97%. `api/openapi.py`의 미커버 2줄은 파일 쓰기 진입점이다.
+- 합성 DB 로컬 마이크로벤치(TestClient 50회): p50 약 36ms, p95 약 58ms. 배포본 기준(웜 p95 ≤ 800ms, 콜드 ≤ 5초)은 사람이 잰다.
+- 실데이터에서 할 일: 페르소나 결과(동 목록과 순위)의 상식 점검, 서울 1년치 계약에서 예산 비율 SQL 지연 측정(느리면 인덱스 → 2차원 히스토그램), S3 실점수 통합 뒤 수락 기준 재측정.
+- 배포에서 할 일: 통근 그래프 파일을 Lambda가 읽는 방법(S3 `derived/`), API Gateway 라우트별 스로틀·CORS.
+- `uv run pyright sari`: S4 파일은 오류 0이다. S1b `rent.py:268`·S3 `amenity.py:242`의 `fetchone()[0]` 2건은 각 브랜치에서 고친다.
