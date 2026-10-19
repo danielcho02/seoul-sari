@@ -5,6 +5,10 @@ uv run python -m sari.data.amenity load-bus <스냅샷 폴더>       # bus_stop 
 
 원본 파일은 손으로(국내 PC) 받아 sari.data.snapshot.write_snapshot으로 raw/에 둔다.
 좌표가 없거나 서울 경계(adm_dong 폴리곤 합) 밖인 점은 버리고 사유별 건수를 돌려준다.
+
+실패는 조용히 넘기지 않는다(종료 코드 1).
+- 버린 행 비율이 한도(--max-drop-share, 기본 5%)를 넘으면 아무것도 쓰지 않고 ValueError.
+- 행 수 급감으로 보류된 단위가 있으면 나머지 단위를 커밋한 뒤 LoadHeldError.
 """
 
 import argparse
@@ -20,6 +24,7 @@ from pathlib import Path
 
 import psycopg
 
+from sari.data.adm_dong import LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot
 
@@ -27,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 SBIZ_SOURCE = "sbiz_store"  # 소상공인시장진흥공단 상가(상권)정보 파일(15083033)
 BUS_FILE_SOURCE = "seoul_bus_stop"  # 서울시 버스정류소 위치정보(OA-15067)
+# 형식·좌표·중복·서울 밖으로 버린 행이 대상 행의 이 비율을 넘으면 원본이 이상하다고 보고 멈춘다.
+MAX_DROP_SHARE = 0.05
 
 CATEGORIES = ("convenience_store", "supermarket", "cafe", "restaurant", "clinic", "pharmacy")
 
@@ -222,7 +229,12 @@ def _load(
     source: str,
     table: str,
     parse: Callable[[bytes], tuple[list[PointRow], dict[str, int]]],
+    max_drop_share: float,
 ) -> PointLoadResult:
+    """한 트랜잭션으로 교체 단위를 쓴다. 열린 트랜잭션 없이 부르면(CLI·Lambda) 보류가 있어도
+    교체 단위는 커밋된 뒤 LoadHeldError가 난다. 호출자 트랜잭션 안이면 커밋은 호출자 몫이다."""
+    if not 0 <= max_drop_share <= 1:
+        raise ValueError(f"max_drop_share는 0~1이어야 한다: {max_drop_share}")
     manifest, files = read_snapshot(snapshot_dir)
     if manifest["source"] != source:
         raise ValueError(f"스냅샷 출처 {manifest['source']!r}가 {source!r}가 아니다")
@@ -239,7 +251,10 @@ def _load(
     unit_of = (lambda c: c) if table == "amenity" else (lambda c: "all")
     snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
     with conn.transaction():
-        if not conn.execute("SELECT EXISTS (SELECT 1 FROM adm_dong)").fetchone()[0]:
+        has_dongs = conn.execute("SELECT EXISTS (SELECT 1 FROM adm_dong)").fetchone()
+        if has_dongs is None:
+            raise RuntimeError("adm_dong 존재 확인 쿼리가 행을 돌려주지 않았다")
+        if not has_dongs[0]:
             raise ValueError("adm_dong이 비어 있어 서울 경계를 판정할 수 없다")
         conn.execute("DROP TABLE IF EXISTS pg_temp.s3_stage")
         conn.execute(
@@ -266,6 +281,14 @@ def _load(
         ).rowcount
         if outside:
             dropped["outside_seoul"] += outside
+        # 6개 카테고리 밖 업종(unknown_category)은 일부러 거르는 행이라 비율에 넣지 않는다.
+        lost = sum(n for reason, n in dropped.items() if reason != "unknown_category")
+        in_scope = len(rows) - outside + lost
+        if in_scope and lost / in_scope > max_drop_share:
+            raise ValueError(
+                f"{source}: 버린 행 {lost}/{in_scope}({lost / in_scope:.1%})가 한도"
+                f" {max_drop_share:.0%}를 넘어 아무것도 쓰지 않았다 — {dict(dropped)}"
+            )
 
         incoming = dict.fromkeys(target["units"], 0)
         incoming |= dict(conn.execute("SELECT unit, count(*) FROM s3_stage GROUP BY unit"))
@@ -297,28 +320,40 @@ def _load(
         held=plan.held,
         dropped=dict(dropped),
     )
-    if plan.held:
-        logger.warning("%s: 행 수 급감으로 교체하지 않은 단위 %s", source, plan.held)
     logger.info("%s loaded: %s", source, result)
+    if plan.held:
+        # 교체 단위는 위 블록에서 커밋됐다. 보류 단위는 사람이 보도록 호출자까지 실패로 올린다.
+        detail = ", ".join(f"{u} {previous.get(u, 0)}→{incoming[u]}" for u in plan.held)
+        raise LoadHeldError(f"{source}: 행 수가 급감해 교체하지 않은 단위 — {detail}")
     return result
 
 
-def load_amenity(conn: psycopg.Connection, snapshot_dir: Path) -> PointLoadResult:
-    return _load(conn, snapshot_dir, SBIZ_SOURCE, "amenity", parse_sbiz)
+def load_amenity(
+    conn: psycopg.Connection, snapshot_dir: Path, *, max_drop_share: float = MAX_DROP_SHARE
+) -> PointLoadResult:
+    return _load(conn, snapshot_dir, SBIZ_SOURCE, "amenity", parse_sbiz, max_drop_share)
 
 
-def load_bus_stops(conn: psycopg.Connection, snapshot_dir: Path) -> PointLoadResult:
-    return _load(conn, snapshot_dir, BUS_FILE_SOURCE, "bus_stop", parse_bus_stops)
+def load_bus_stops(
+    conn: psycopg.Connection, snapshot_dir: Path, *, max_drop_share: float = MAX_DROP_SHARE
+) -> PointLoadResult:
+    return _load(conn, snapshot_dir, BUS_FILE_SOURCE, "bus_stop", parse_bus_stops, max_drop_share)
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m sari.data.amenity")
     parser.add_argument("cmd", choices=["load-amenity", "load-bus"])
     parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--max-drop-share", type=float, default=MAX_DROP_SHARE)
     args = parser.parse_args(argv)
     load = load_amenity if args.cmd == "load-amenity" else load_bus_stops
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
-        load(conn, args.snapshot)
+    try:
+        with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+            load(conn, args.snapshot, max_drop_share=args.max_drop_share)
+    except LoadHeldError as err:
+        # 나머지 단위는 커밋됐다. 스케줄 잡이 성공처럼 보이지 않게 실패로 끝낸다(rent.py와 같다).
+        logger.error("%s", err)
+        raise SystemExit(1) from err
 
 
 if __name__ == "__main__":
