@@ -1,10 +1,22 @@
 """서울시 공동주택 아파트 정보(OA-15818, OpenAptInfo) 행 해석·적재 (S6a, D1-E)."""
 
+import psycopg
 import pytest
-from s6a_fixtures import apt_row
+from s6a_fixtures import (
+    APT_SOURCE,
+    CHEONGUN,
+    COLLECTED,
+    apt_page,
+    apt_row,
+    apt_snapshot,
+    seed_dongs,
+    world_complexes,
+)
 
-from sari.data.apartments import parse_complex
+from sari.data.adm_dong import LoadHeldError
+from sari.data.apartments import load_apartments, parse_complex
 from sari.data.jibun import Jibun
+from sari.data.snapshot import write_snapshot
 
 # ── 행 해석(순수) ──────────────────────────────────────────
 
@@ -65,3 +77,82 @@ def test_renamed_field_is_an_error_not_a_blank():
 
     with pytest.raises(ValueError, match="DADDR"):
         parse_complex(raw)
+
+
+# ── 적재(PostGIS) ──────────────────────────────────────────
+
+
+@pytest.fixture
+def conn(migrated_db):
+    with psycopg.connect(migrated_db) as c:
+        seed_dongs(c)
+        yield c
+
+
+def _count(conn, table: str) -> int:
+    return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
+
+
+def test_load_finds_beop_codes_by_dong_name_and_flags_unusable_complexes(conn, tmp_path):
+    result = load_apartments(conn, apt_snapshot(tmp_path, world_complexes()), max_bad_share=0.5)
+
+    assert result.statuses == {
+        "ok": 7,
+        "no_jibun": 1,
+        "unknown_dong": 1,
+        "bad_coord": 2,
+        "inactive": 1,
+    }
+    got = conn.execute(
+        "SELECT beop_cd10, san, main_no, sub_no, ST_X(geom), ST_Y(geom) FROM apt_complex"
+        " WHERE apt_cd = 'A10000001'"
+    ).fetchone()
+    assert got == (CHEONGUN, False, 12, 3, 127.003, 37.581)
+    # 좌표가 서울 경계(행정동 폴리곤의 합) 밖이면 좌표를 버리고 bad_coord다.
+    outside = conn.execute("SELECT status, geom FROM apt_complex WHERE apt_cd = 'A10000012'")
+    assert outside.fetchone() == ("bad_coord", None)
+
+
+def test_too_many_unplaceable_complexes_write_nothing(conn, tmp_path):
+    # bad_coord 2 + unknown_dong 1 = 3/12(25%) > 기본 한도 5%
+    with pytest.raises(ValueError, match="한도") as exc:
+        load_apartments(conn, apt_snapshot(tmp_path, world_complexes()))
+
+    assert exc.value.code == "bad_share"
+    assert _count(conn, "apt_complex") == 0
+    assert _count(conn, "load_unit") == 0
+
+
+def test_rows_must_add_up_to_the_api_total(conn, tmp_path):
+    rows = world_complexes()
+    folder = write_snapshot(
+        tmp_path,
+        APT_SOURCE,
+        COLLECTED,
+        {"0001.json": apt_page(rows[:5], total=len(rows))},  # 2쪽 이후가 빠졌다
+        source_url="https://example.com",
+        base_date=COLLECTED.isoformat(),
+        row_count=5,
+    )
+
+    with pytest.raises(ValueError, match="list_total_count") as exc:
+        load_apartments(conn, folder, max_bad_share=1.0)
+
+    assert exc.value.code == "total_mismatch"
+    assert _count(conn, "apt_complex") == 0
+
+
+def test_reload_is_idempotent_and_a_halved_list_is_held(conn, tmp_path):
+    rows = [
+        apt_row(APT_CD=f"A{i:08d}", SGG_ADDR="중구", EMD_ADDR="소공동", DADDR=str(i + 1),
+                XCRD="127.02", YCRD="37.58")
+        for i in range(10)
+    ]  # fmt: skip
+
+    first = load_apartments(conn, apt_snapshot(tmp_path / "a", rows))
+    second = load_apartments(conn, apt_snapshot(tmp_path / "b", rows))
+    with pytest.raises(LoadHeldError):
+        load_apartments(conn, apt_snapshot(tmp_path / "c", rows[:4]))
+
+    assert first == second
+    assert _count(conn, "apt_complex") == 10  # 보류된 목록은 쓰지 않았다

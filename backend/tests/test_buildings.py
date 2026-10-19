@@ -1,0 +1,548 @@
+"""건물·단지 후보 적재·좌표 매칭·역 도보·점수·보고 (S6a, PostGIS 통합).
+
+세계는 s6a_fixtures 설명을 본다. 후보는 아파트 6(A1~A6), 오피스텔 1(O1), 연립다세대 3(R1~R3)이다.
+"""
+
+import json
+import shutil
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.conninfo import make_conninfo
+from s6a_fixtures import (
+    A1,
+    A2,
+    A3,
+    A4,
+    A5,
+    A6,
+    GA,
+    NA,
+    O1,
+    R1,
+    R2,
+    R3,
+    R4,
+    R5,
+    SINGYO,
+    apt_snapshot,
+    rent_snapshot,
+    seed_amenity_and_bus,
+    seed_dongs,
+    world_complexes,
+    world_contracts,
+    write_graph,
+)
+
+from sari.commute.build import file_sha256
+from sari.commute.calc import dong_station_walk
+from sari.commute.graph import load_graph
+from sari.data.adm_dong import LoadHeldError
+from sari.data.apartments import load_apartments
+from sari.data.buildings import (
+    MAX_POINT_CHUNK,
+    building_report,
+    compute_building_points,
+    load_buildings,
+    station_points,
+)
+from sari.data.buildings import main as buildings_main
+from sari.data.rent import load_rent
+from sari.db.migrate import ensure_login_role
+from sari.scores import compute_dong_scores, score_points
+
+CANDIDATES = {"아파트": 6, "오피스텔": 1, "연립다세대": 3}
+PERIOD = (date(2025, 9, 1), date(2026, 8, 31))
+
+
+@dataclass
+class World:
+    conn: psycopg.Connection
+    dsn: str
+    raw_root: Path  # raw/seoul-rent/<수집일>/이 이 아래에 있다
+    apt: Path  # OA-15818 스냅샷 폴더
+    tmp: Path
+
+
+@pytest.fixture
+def world(migrated_db, tmp_path):
+    raw_root = tmp_path / "data"
+    with psycopg.connect(migrated_db) as conn:
+        seed_dongs(conn)
+        load_rent(conn, rent_snapshot(raw_root, world_contracts()), expected_dongs=3)
+        apt = apt_snapshot(tmp_path / "apt", world_complexes())
+        load_apartments(conn, apt, max_bad_share=0.5)
+        yield World(conn, migrated_db, raw_root, apt, tmp_path)
+
+
+def _load(w: World, **kw):
+    return load_buildings(w.conn, w.raw_root, **kw)
+
+
+def _count(conn, table: str) -> int:
+    return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
+
+
+def _buildings(conn) -> dict[str, tuple]:
+    """키 → (유형, 표시 이름, 행정동, 판정 출처, 매칭 방법, 신뢰도, 매칭 실패 사유, 좌표 있음)."""
+    rows = conn.execute(
+        "SELECT building_key, housing_type, display_name, adm_cd10, adm_source, match_method,"
+        " match_confidence, match_miss, geom IS NOT NULL FROM building"
+    ).fetchall()
+    return {r[0]: r[1:] for r in rows}
+
+
+def _dongs(conn, key: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT adm_cd10 FROM building_dong WHERE building_key = %s ORDER BY 1", (key,)
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+# ── 후보 기준·지번 정규화 ───────────────────────────────────
+
+
+def test_candidates_need_three_wolse_contracts_in_the_stats_period(world):
+    result = _load(world)
+
+    assert result.candidates == CANDIDATES
+    assert set(_buildings(world.conn)) == {A1, A2, A3, A4, A5, A6, O1, R1, R2, R3}
+    # R2는 딱 3건이라 들어간다. R4(월세 2 + 전세 2)·R5(기간 안 2 + 기간 전 1)는 빠진다.
+    assert result.below_threshold == {"아파트": 0, "오피스텔": 0, "연립다세대": 2}
+    assert (result.period_start, result.period_end) == PERIOD
+    assert result.excluded == {}
+
+
+def test_threshold_is_configurable(world):
+    result = _load(world, min_contracts=2)
+
+    assert {R4, R5} <= set(_buildings(world.conn))  # 월세·기간 안 계약만 2건씩
+    assert result.candidates["연립다세대"] == 5
+
+
+def test_jibun_variants_collapse_and_lookalike_lots_stay_apart(world):
+    _load(world)
+    n = dict(world.conn.execute("SELECT building_key, sum(n) FROM building_stats GROUP BY 1"))
+
+    assert n[A1] == 3  # 0012-0003 · 12-3 · 012-03 은 한 건물
+    assert (n[R1], n[R2], n[R3]) == (4, 3, 4)  # 45, 산45, 4-5 는 서로 다른 건물
+    assert n[O1] == 4  # A1과 같은 지번이라도 오피스텔은 다른 건물
+
+
+def test_stats_percentiles_match_hand_computation(world):
+    _load(world)
+    got = world.conn.execute(
+        "SELECT rent_p25, rent_p50, rent_p75, deposit_p25, deposit_p50, deposit_p75, n,"
+        " latest_contract, build_year, period_start, period_end FROM building_stats"
+        " WHERE building_key = %s AND area_band = 'le33'",
+        (R1,),
+    ).fetchone()
+    bands = world.conn.execute(
+        "SELECT area_band, n, rent_p50 FROM building_stats WHERE building_key = %s", (A2,)
+    ).fetchall()
+
+    # 월세 40·50·60·70, 보증금 500·1000·1000·2000 → percentile_cont(선형 보간)
+    assert [float(v) for v in got[:6]] == [47.5, 55, 62.5, 875, 1000, 1250]
+    assert got[6:] == (4, date(2026, 5, 10), 2015, *PERIOD)
+    assert {(b, n, float(p)) for b, n, p in bands} == {
+        ("le33", 2, 85.0),
+        ("33to60", 1, 120.0),
+        ("gt60", 1, 150.0),
+    }
+
+
+def test_display_name_falls_back_to_dong_jibun_and_type(world):
+    _load(world)
+    names = {key: row[1] for key, row in _buildings(world.conn).items()}
+
+    assert names[A1] == "청운아파트"
+    assert names[R1] == "신교동 45 연립다세대"  # 이름이 "45", "(45)", "45번지", 빈 값뿐
+    assert names[R2] == "신교동 산45 연립다세대"
+    assert names[R3] == "가나빌라"  # "가나빌라" 3, "가나 빌라" 1
+
+
+# ── 행정동 판정 ────────────────────────────────────────────
+
+
+def test_shared_beop_building_lists_every_candidate_dong(world):
+    _load(world)
+    b = _buildings(world.conn)
+
+    assert b[O1][2:4] == (None, "shared_beop")
+    assert _dongs(world.conn, O1) == [GA, NA]
+    assert b[R1][2:4] == (NA, "beop_map_unique")
+    assert _dongs(world.conn, R1) == [NA]
+
+
+def test_apartment_point_decides_the_dong_of_a_shared_beop(world):
+    _load(world)
+
+    assert _buildings(world.conn)[A1][2:4] == (NA, "point_in_polygon")
+    assert _dongs(world.conn, A1) == [NA]
+
+
+# ── 아파트 좌표(D1: OA-15818만) ─────────────────────────────
+
+
+def test_apartments_match_oa15818_by_jibun_with_a_reason_for_each_miss(world):
+    _load(world)
+    b = _buildings(world.conn)
+    a4 = world.conn.execute(
+        "SELECT ST_X(geom), ST_Y(geom) FROM building WHERE building_key = %s", (A4,)
+    )
+
+    assert b[A1][4:] == ("oa15818_jibun", "high", None, True)
+    assert b[A2][4:] == ("oa15818_jibun", "high", None, True)  # DADDR "…857번지"
+    assert b[A4][4:] == ("oa15818_jibun_multi", "medium", None, True)  # 분양·임대 단지 둘
+    assert a4.fetchone() == pytest.approx((127.0201, 37.58005))  # 두 단지의 가운데
+    assert b[A3][4:] == (None, None, "no_complex", False)
+    assert b[A5][4:] == (None, None, "point_outside_beop", False)  # 단지 좌표가 가동 안
+    assert b[A6][4:] == (None, None, "ambiguous_jibun", False)  # 같은 지번 두 단지가 1km 넘게
+    assert b[A6][2:4] == (b[A3][2], "beop_map_unique")
+
+
+def test_only_apartments_get_coordinates(world):
+    _load(world)
+    typed = world.conn.execute("SELECT DISTINCT housing_type FROM building WHERE geom IS NOT NULL")
+
+    assert typed.fetchall() == [("아파트",)]
+    # O1은 OA-15818 단지가 있는 A1과 같은 지번이지만 좌표를 받지 않는다. DB도 막는다.
+    assert _buildings(world.conn)[O1][-1] is False
+    with pytest.raises(psycopg.errors.CheckViolation), world.conn.transaction():
+        world.conn.execute(
+            "UPDATE building SET geom = ST_SetSRID(ST_MakePoint(127.003, 37.581), 4326),"
+            " match_method = 'oa15818_jibun', match_confidence = 'high'"
+            " WHERE building_key = %s",
+            (O1,),
+        )
+
+
+# ── 재적재·가드·실패 ────────────────────────────────────────
+
+
+def _tables(conn) -> dict[str, list]:
+    return {
+        "units": conn.execute(
+            "SELECT unit, row_count, checksum FROM load_unit WHERE source = 'building' ORDER BY 1"
+        ).fetchall(),
+        "building": conn.execute(
+            "SELECT building_key, display_name, adm_cd10, adm_source, ST_AsText(geom),"
+            " match_method, match_confidence, match_miss FROM building ORDER BY 1"
+        ).fetchall(),
+        "dong": conn.execute("SELECT * FROM building_dong ORDER BY 1, 2").fetchall(),
+        "stats": conn.execute("SELECT * FROM building_stats ORDER BY 1, 2").fetchall(),
+    }
+
+
+def test_reload_with_the_same_inputs_is_idempotent(world):
+    first = _load(world)
+    tables = _tables(world.conn)
+    second = _load(world)
+
+    assert first == second
+    assert _tables(world.conn) == tables
+    assert [u[:2] for u in tables["units"]] == [("아파트", 6), ("연립다세대", 3), ("오피스텔", 1)]
+
+
+def test_type_whose_candidates_halve_is_held_and_raises_after_commit(world):
+    _load(world)
+
+    # 기준 4건: 아파트 6 → 1(절반 밑, 보류), 오피스텔 1 → 1, 연립다세대 3 → 2(교체)
+    with pytest.raises(LoadHeldError) as exc:
+        _load(world, min_contracts=4)
+
+    assert exc.value.result.held == ["아파트"]
+    assert exc.value.result.replaced == ["연립다세대", "오피스텔"]
+    keys = set(_buildings(world.conn))
+    assert {A1, A3, A4, A5, A6} <= keys  # 아파트는 직전 그대로
+    assert R2 not in keys
+    assert {R1, R3, O1} <= keys
+
+
+def test_first_load_with_an_empty_type_writes_nothing(world):
+    with pytest.raises(ValueError, match="후보") as exc:
+        _load(world, min_contracts=5)
+
+    assert exc.value.code == "empty_type"
+    assert _count(world.conn, "building") == 0
+
+
+def test_load_needs_rent_stats_for_the_period(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        seed_dongs(conn)
+        with pytest.raises(ValueError, match="rent_stats") as exc:
+            load_buildings(conn, tmp_path)
+
+    assert exc.value.code == "no_rent_stats"
+
+
+def test_missing_rent_raw_snapshot_fails_loudly(world):
+    shutil.rmtree(world.raw_root / "raw" / "seoul-rent")
+
+    with pytest.raises(ValueError, match="원본") as exc:
+        _load(world)
+
+    assert exc.value.code == "rent_raw_missing"
+
+
+def test_contract_missing_from_its_raw_snapshot_fails_loudly(world):
+    world.conn.execute(
+        "INSERT INTO rent_contract (natural_key, contract_month, beop_cd10, housing_type,"
+        " jibun_main, jibun_sub, area_m2, deposit_man, rent_man, contract_date, new_renewal)"
+        " VALUES (%s, '2026-05', %s, '연립다세대', '0077', '0000', 20, 500, 50,"
+        " DATE '2026-05-11', '신규')",
+        ("f" * 64, SINGYO),
+    )
+    world.conn.commit()
+
+    with pytest.raises(ValueError, match="지번구분") as exc:
+        _load(world)
+
+    assert exc.value.code == "lot_kind_missing"
+    assert _count(world.conn, "building") == 0
+
+
+def test_unusable_jibun_share_over_the_limit_rolls_back(world):
+    world.conn.execute(
+        "UPDATE rent_contract SET jibun_main = 'x' WHERE housing_type = '연립다세대'"
+    )
+    world.conn.commit()
+
+    with pytest.raises(ValueError, match="한도") as exc:
+        _load(world)
+
+    assert exc.value.code == "jibun_share"
+    assert _count(world.conn, "building") == 0
+
+
+def test_a_few_unusable_contracts_are_counted_and_skipped(world):
+    world.conn.execute(
+        "UPDATE rent_contract SET jibun_main = 'x' WHERE natural_key ="
+        " (SELECT min(natural_key) FROM rent_contract WHERE jibun_main = '0007' AND rent_man > 0)"
+    )
+    # 매핑표에 없는 법정동은 원본을 찾기 전에 뺀다.
+    world.conn.execute(
+        "INSERT INTO rent_contract (natural_key, contract_month, beop_cd10, housing_type,"
+        " jibun_main, jibun_sub, area_m2, deposit_man, rent_man, contract_date, new_renewal)"
+        " VALUES (%s, '2026-05', '1111099900', '아파트', '0001', '0000', 20, 500, 50,"
+        " DATE '2026-05-11', '신규')",
+        ("e" * 64,),
+    )
+    world.conn.commit()
+
+    result = _load(world, max_drop_share=0.1)
+
+    assert result.excluded == {"bad_jibun": 1, "unmapped_beop": 1}
+    assert result.candidates == CANDIDATES
+
+
+# ── 역 도보·점수(좌표가 있는 건물만, 일괄 계산) ────────────────
+
+
+@pytest.fixture
+def scored(world):
+    _load(world)
+    seed_amenity_and_bus(world.conn)
+    path = write_graph(world.tmp / "commute_graph_v1.json")
+    graph = load_graph(path)
+    compute_dong_scores(world.conn, station_points(graph), "test", expected_dongs=3)
+    return world, graph, file_sha256(path)
+
+
+def _geom_points(conn) -> list[tuple[str, float, float]]:
+    return conn.execute(
+        "SELECT building_key, ST_X(geom), ST_Y(geom) FROM building WHERE geom IS NOT NULL"
+        " ORDER BY 1"
+    ).fetchall()
+
+
+def _points_rows(conn) -> tuple[list, list]:
+    walks = conn.execute(
+        "SELECT building_key, rank, station_id, walk_min, straight_km, graph_sha256"
+        " FROM building_station_walk ORDER BY 1, 2"
+    ).fetchall()
+    scores = conn.execute(
+        "SELECT building_key, amenity_score, transit_score, amenity_counts, transit_inputs,"
+        " inputs_version FROM building_score ORDER BY 1"
+    ).fetchall()
+    return walks, scores
+
+
+def test_station_walk_is_stored_only_for_buildings_with_coordinates(scored):
+    w, graph, sha = scored
+
+    result = compute_building_points(w.conn, graph, sha)
+    walks, _ = _points_rows(w.conn)
+
+    assert result.buildings == 3
+    assert {row[0] for row in walks} == {A1, A2, A4}
+    expected = dong_station_walk(
+        {key: (lat, lon) for key, lon, lat in _geom_points(w.conn)}, graph.stations.values()
+    )
+    for key, walk in expected.items():
+        got = [row for row in walks if row[0] == key]
+        assert [(r[1], r[2]) for r in got] == [(i, s) for i, (s, _) in enumerate(walk.stations, 1)]
+        assert [r[3] for r in got] == pytest.approx([m for _, m in walk.stations])
+        assert got[0][4] == pytest.approx(walk.nearest_km)
+    assert {row[5] for row in walks} == {sha}
+
+
+def test_scores_are_s3_scores_of_the_same_point(scored):
+    w, graph, sha = scored
+
+    compute_building_points(w.conn, graph, sha)
+    _, scores = _points_rows(w.conn)
+    expected = score_points(w.conn, _geom_points(w.conn), station_points(graph))
+
+    stored = {row[0]: row[1:] for row in scores}
+    assert set(stored) == {A1, A2, A4}
+    for key, s in expected.items():
+        assert stored[key][:2] == (s.amenity_score, s.transit_score)
+        assert stored[key][3]["stations_800"] == s.transit.stations_800
+    # dong_score처럼 0(주변에 없음)과 null(서울 전체에 자료 없음)을 가른다.
+    assert stored[A1][2] == {
+        "convenience_store": 1,
+        "supermarket": None,
+        "cafe": 1,
+        "restaurant": None,
+        "clinic": None,
+        "pharmacy": None,
+    }
+    assert stored[A2][2]["convenience_store"] == 0
+    assert stored[A1][4].startswith(f"graph={sha}")
+
+
+def test_point_chunks_give_the_same_rows_and_are_capped(scored):
+    w, graph, sha = scored
+
+    small = compute_building_points(w.conn, graph, sha, chunk_size=1)
+    rows = _points_rows(w.conn)
+    full = compute_building_points(w.conn, graph, sha)
+
+    assert (small.chunks, full.chunks) == (3, 1)
+    assert _points_rows(w.conn) == rows  # 다시 계산해도 행이 늘지 않는다
+    for bad in (0, MAX_POINT_CHUNK + 1):
+        with pytest.raises(ValueError, match="chunk_size"):
+            compute_building_points(w.conn, graph, sha, chunk_size=bad)
+
+
+def test_points_refuse_to_run_without_dong_scores_and_keep_old_rows(scored):
+    w, graph, sha = scored
+    compute_building_points(w.conn, graph, sha)
+    w.conn.execute("DELETE FROM dong_score")
+    w.conn.commit()
+
+    with pytest.raises(ValueError, match="dong_score"):
+        compute_building_points(w.conn, graph, sha)
+
+    assert _count(w.conn, "building_score") == 3
+
+
+# ── 보고·CLI·권한 ──────────────────────────────────────────
+
+
+def test_report_counts_candidates_and_the_apartment_match_rate(scored):
+    w, graph, sha = scored
+    before = building_report(w.conn)
+    compute_building_points(w.conn, graph, sha)
+
+    report = building_report(w.conn)
+
+    assert before.points_missing == 3
+    assert report.points_missing == 0
+    assert report.period == PERIOD
+    assert report.candidates == CANDIDATES
+    assert report.with_geom == {"아파트": 3, "오피스텔": 0, "연립다세대": 0}
+    assert report.apartment_match_rate == 0.5
+    assert report.apartment_misses == {
+        "ambiguous_jibun": 1,
+        "no_complex": 1,
+        "point_outside_beop": 1,
+    }
+    assert [(m[0], m[2]) for m in report.apartment_miss_list] == [
+        (A3, "no_complex"),
+        (A5, "point_outside_beop"),
+        (A6, "ambiguous_jibun"),
+    ]
+    assert report.adm_source == {"beop_map_unique": 8, "point_in_polygon": 1, "shared_beop": 1}
+    assert report.complex_status == {
+        "bad_coord": 2,
+        "inactive": 1,
+        "no_jibun": 1,
+        "ok": 7,
+        "unknown_dong": 1,
+    }
+
+
+def _cli_load(w: World, graph: Path) -> None:
+    buildings_main(
+        [
+            "load",
+            "--apt",
+            str(w.apt),
+            "--rent-raw",
+            str(w.raw_root),
+            "--graph",
+            str(graph),
+            "--max-bad-share",
+            "0.5",
+        ]
+    )
+
+
+def test_cli_load_runs_every_step_and_report_prints_json(world, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", world.dsn)
+    seed_amenity_and_bus(world.conn)
+    graph = write_graph(world.tmp / "graph.json")
+    compute_dong_scores(world.conn, station_points(load_graph(graph)), "t", expected_dongs=3)
+
+    _cli_load(world, graph)
+    buildings_main(["report"])
+    out = json.loads(capsys.readouterr().out)
+
+    assert out["candidates"] == CANDIDATES
+    assert out["apartment_match_rate"] == 0.5
+    assert out["points_missing"] == 0
+
+
+def test_cli_scores_replaced_apartments_even_when_another_type_is_held(world, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", world.dsn)
+    seed_amenity_and_bus(world.conn)
+    graph = write_graph(world.tmp / "graph.json")
+    compute_dong_scores(world.conn, station_points(load_graph(graph)), "t", expected_dongs=3)
+    _cli_load(world, graph)
+    # R1·R2 계약을 지우면 연립다세대 후보가 3 → 1로 줄어 보류된다. 아파트는 다시 쓰인다.
+    world.conn.execute(
+        "DELETE FROM rent_contract WHERE beop_cd10 = %s AND housing_type = '연립다세대'"
+        " AND ltrim(jibun_main, '0') = '45'",
+        (SINGYO,),
+    )
+    world.conn.commit()
+
+    with pytest.raises(LoadHeldError, match="연립다세대"):
+        _cli_load(world, graph)
+
+    assert _count(world.conn, "building_score") == 3  # 다시 쓴 아파트도 점수가 있다
+    assert R1 in _buildings(world.conn)  # 보류된 연립다세대는 직전 그대로
+
+
+def test_api_role_reads_building_tables_but_cannot_write(migrated_db):
+    with psycopg.connect(migrated_db) as c:
+        ensure_login_role(c, "sari_api", "sari_read", "test-only-password")
+        c.commit()
+    api_dsn = make_conninfo(migrated_db, user="sari_api", password="test-only-password")
+    with psycopg.connect(api_dsn, autocommit=True) as c:
+        for table in (
+            "apt_complex",
+            "building",
+            "building_dong",
+            "building_stats",
+            "building_station_walk",
+            "building_score",
+        ):
+            assert _count(c, table) == 0
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                c.execute(f"DELETE FROM {table}")  # noqa: S608
