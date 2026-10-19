@@ -52,9 +52,9 @@ from sari.data.jibun import (
     parse_lot_kind,
 )
 from sari.data.rent import SOURCE as RENT_SOURCE
-from sari.data.rent import read_pages
+from sari.data.rent import iter_month_pages
 from sari.data.rent_clean import F_LOT_KIND, natural_key
-from sari.data.snapshot import read_snapshot
+from sari.data.snapshot import read_manifest
 from sari.db.rows import fetch_one
 from sari.scores import StationPoint, TransitInputs, score_points, walk_minutes
 
@@ -139,15 +139,16 @@ def _lot_kinds(conn: psycopg.Connection, rent_raw: Path, months: set[str]) -> di
                 "rent_raw_missing", f"원본 스냅샷 경로가 이상하다: {snapshot!r}"
             )
         try:
-            _, files = read_snapshot(rent_raw / snapshot)
+            manifest = read_manifest(rent_raw / snapshot)
         except FileNotFoundError as e:
             raise BuildingLoadError(
                 "rent_raw_missing",
                 f"월세 원본 스냅샷이 없다: {rent_raw / snapshot}. --rent-raw에 raw/가 있는"
                 " 폴더를 넘긴다(S3 raw/에서 내려받기).",
             ) from e
-        pages = read_pages({name: data for name, data in files.items() if name[:7] in wanted})
-        for raws in pages.values():
+        # 필요한 계약월 파일만 한 달씩 읽는다(S1b 월별 읽기)
+        files = {n: d for n, d in manifest["files"].items() if n[:7] in wanted}
+        for _, raws in iter_month_pages(rent_raw / snapshot, {**manifest, "files": files}):
             for raw in raws:
                 kinds[natural_key(raw)] = str(raw.get(F_LOT_KIND) or "")
     return kinds
