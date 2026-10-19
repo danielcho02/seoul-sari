@@ -1,0 +1,62 @@
+# S2b 역·그래프 실데이터 조립 — TDD 기록 (키 없는 부분만)
+
+범위: `backend/sari/commute/sources.py`(원천 파서·열 이름 상수), `backend/sari/commute/build.py`(환승역 묶기, 시간표 → 역간 분·배차, 좌표 대조, 검증 보고, CLI, `dong_station_walk` 내보내기). 키가 필요한 수집기와 실데이터 실행은 범위 밖이다.
+
+## 순서
+
+| 단계 | 커밋 | 결과 |
+|---|---|---|
+| RED | `test: add S2b station graph build tests (RED)` | 수집 단계에서 `ImportError: cannot import name 'sources' from 'sari.commute'`로 2개 파일 모두 실패 |
+| GREEN | `feat: S2b station graph build from public station data (GREEN)` | 새 테스트 32개 통과, 전체 105 통과(DB 포함). 새 모듈 커버리지 build 95%·sources 96% |
+
+## 열 이름 확인 상태
+
+서울 열린데이터 샘플키(`http://openapi.seoul.go.kr:8088/sample/json/<서비스>/1/5/...`, 2026-10-19, 호출마다 5행 이하)로 확인했다. 데이터 파일은 내려받지 않았다.
+
+| 원천 | 서비스·파일 | 열 | 상태 |
+|---|---|---|---|
+| 역사마스터 OA-21232 | `subwayStationMaster` | `BLDN_ID`, `BLDN_NM`, `ROUTE`(예: `1호선`), `LAT`, `LOT` | 확인. 1~5행만 받을 수 있어 1호선 밖 `ROUTE` 표기는 미확인 |
+| 열차시간표 OA-22750 | `SearchSTNTimeTableByIDService`(인자 `STATION_CD/WEEK_TAG/INOUT_TAG`) | `LINE_NUM`(`01호선`), `STATION_CD`(= `BLDN_ID`), `TRAIN_NO`, `ARRIVETIME`, `LEFTTIME`, `WEEK_TAG`, `INOUT_TAG`, `EXPRESS_YN` | 확인. 시각 `00:00:00` = 값 없음. `EXPRESS_YN` D = 급행(9호선 E열차), G = 일반 |
+| 서울교통공사 역 좌표 15099316 | data.go.kr 파일 | `호선`, `역명`, `위도`, `경도` | 미확인(가정) |
+| 역간 소요시간 15057802 | data.go.kr 파일 | `호선`, `역명`, `소요시간`(분:초), `역간거리(km)`, 행 순서 = 노선 순서, 0/0 행 = 구간 시작 | 미확인(가정) |
+
+시간표 적용 범위(샘플키로 본 것): 코레일 1호선 구간(구로 1701, 영등포 1006)과 9호선(여의도 4115)은 행이 있다. 추측한 코드·외부코드로 부른 경의중앙·신분당·공항철도·수인분당·우이신설·경춘은 `INFO-200`(데이터 없음)이었다. 코드를 몰라서인지 자료가 없어서인지는 키 수집 때 역사마스터 전체 코드로 확인한다(plan S2 위험 항목).
+
+## 보장 표
+
+| 보장 | 테스트 | 결과 |
+|---|---|---|
+| 역사마스터 API 응답(실제 샘플 행) 파싱, 호선 정규화 | `test_station_master_rows_are_parsed_from_the_api_payload` | 통과 |
+| 좌표 빈 값·범위 밖·열 누락 거부 | `test_station_master_rejects_bad_rows[...]` | 통과 |
+| API 오류 응답 거부, INFO-200은 빈 목록 | `test_api_error_result_is_rejected_and_no_data_is_empty` | 통과 |
+| 시간표: 출발 시각, 종착역은 도착 시각, 급행·요일 표시 | `test_timetable_uses_departure_and_falls_back_to_arrival_at_terminal`, `test_timetable_rejects_a_row_without_any_time` | 통과 |
+| 15099316 CSV(CP949) 파싱 | `test_metro_coords_csv_in_cp949_is_parsed_with_normalized_line` | 통과 |
+| 15057802 분:초·km 파싱, 잘못된 시간 거부 | `test_intervals_csv_parses_minutes_seconds_and_km`, `test_intervals_reject_bad_time[...]` | 통과 |
+| 역명·호선 정규화 | `test_normalize_name[...]`, `test_normalize_line[...]` | 통과 |
+| 같은 이름 300m 안 = 환승역 하나, 2km 떨어진 같은 이름(양평)은 따로 | `test_same_name_within_300m_is_one_complex_but_2km_apart_is_not` | 통과 |
+| 시간표 역간 분 = 평일 07~09시 일반열차 연속 차이의 중앙값, 급행·주말·시간대 밖 제외 | `test_timetable_minutes_are_median_of_consecutive_differences_without_express` | 통과 |
+| 배차 = 역·방향별 간격 중앙값의 중앙값, 대기 = 절반 | `test_headway_is_median_weekday_morning_gap_and_wait_is_half` | 통과 |
+| 역간 소요시간 행 순서 간선, 0/0 행에서 새 구간, 못 찾은 역명 보고 | `test_interval_edges_follow_row_order_and_restart_at_zero_rows` | 통과 |
+| 좌표 대조(200m 초과·못 찾은 행 보고) | `test_coordinate_cross_check_reports_far_and_unmatched_rows` | 통과 |
+| 조립한 JSON을 graph.py가 읽고 calc.commute_minutes가 환승 1회 경로를 낸다. 시간표 간선 km = 좌표 직선거리 | `test_built_graph_loads_and_runs_commute_with_a_transfer` | 통과 |
+| 보고: 고립 역, 배차 없는 노선, 서울 경계 상자 밖 역 | `test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul` | 통과 |
+| CLI: 스냅샷 → 그래프 JSON + 보고 출력 | `test_cli_builds_graph_json_from_snapshots` | 통과 |
+| CLI: 고립 역이 있으면 종료 코드 1, 파일을 쓰지 않는다 | `test_cli_fails_and_writes_nothing_when_a_station_is_isolated` | 통과 |
+| CLI: 빠진 출처 거부 | `test_cli_rejects_missing_source` | 통과 |
+| `dong_station_walk` JSON 쓰기·읽기, 그래프 sha256 기록 | `test_dong_walk_json_round_trip` | 통과 |
+| adm_dong 대표점 읽기(DB) | `test_rep_points_are_read_from_adm_dong` | 통과 |
+
+## 가정과 한계
+
+- 환승역은 이름이 같아야 묶인다. 이름이 다른 환승역(예: 4호선 `총신대입구(이수)`와 7호선 `이수`)은 묶이지 않는다. 실데이터 보고에서 확인하고 필요하면 별칭을 둔다.
+- 환승 도보는 모두 params 기본값(3분)이다. 역별 실측값은 없다.
+- 시간표 간선 km는 좌표 직선거리라 실제 선로 거리보다 짧다(S8a 운임에 영향).
+- 역사마스터가 코레일 1호선 구간 역을 `1호선`이 아닌 다른 이름으로 담으면, 노선이 바뀌는 쌍으로 보고 간선을 만들지 않는다. 그러면 고립 역 검사에서 드러난다.
+- 같은 환승역 안에 같은 노선 승강장이 둘이면 그 사이 간선은 버린다.
+
+## 키 수집 후 할 일
+
+- 수집기(범위 밖)로 `raw/seoul-station-master`, `raw/seoul-timetable`(역 × 평일 × 방향), `raw/seoul-metro-coords`, `raw/seoul-metro-intervals` 스냅샷을 만든다.
+- 15099316·15057802 실제 열 이름을 확인하고 `sources.py` 상수를 고친다.
+- `uv run python -m sari.commute.build <폴더...> --dong-walk`로 고립 역 0, 배차 없는 노선, 좌표 불일치, 못 찾은 역명 보고를 확인한다.
+- 정확도 평가(`docs/eval/commute-accuracy.md`, 보정 10쌍·시험 20쌍).
