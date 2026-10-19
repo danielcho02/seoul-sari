@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent, type Ref } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { PRESET_DESTINATIONS, type Destination } from '../lib/form'
 import { kakaoJsKey, loadKakao, type KakaoPlace, type KakaoSdk } from '../lib/kakao'
 
@@ -30,12 +30,8 @@ export default function DestinationField(props: Props) {
 
   if (!key) return <PresetSelect {...props} />
   if (sdk.status === 'failed') return <PresetSelect {...props} note="장소 검색을 쓸 수 없어 주요 역 목록으로 고릅니다." />
-  if (sdk.status === 'loading')
-    return (
-      <p role="status" className="field field-hint">
-        장소 검색을 준비하는 중…
-      </p>
-    )
+  // 준비되는 동안에도 주요 역은 고를 수 있게 한다(초점 이동·라벨 유지).
+  if (sdk.status === 'loading') return <PresetSelect {...props} note="장소 검색을 준비하는 중… 그동안 주요 역에서 고를 수 있습니다." />
   return <PlaceSearch {...props} sdk={sdk.sdk} />
 }
 
@@ -79,11 +75,15 @@ function PlaceSearch({ value, onChange, error, ref, sdk }: Props & { sdk: KakaoS
   const [query, setQuery] = useState('')
   const [places, setPlaces] = useState<KakaoPlace[]>([])
   const [message, setMessage] = useState('')
+  // 늦게 온 이전 검색 결과가 새 결과를 덮지 않게 한다.
+  const latest = useRef(0)
 
   function search() {
     const q = query.trim()
     if (!q) return setMessage('검색어를 입력하세요.')
+    const ticket = ++latest.current
     new sdk.maps.services.Places().keywordSearch(q, (data, status) => {
+      if (ticket !== latest.current) return
       const { Status } = sdk.maps.services
       setPlaces(status === Status.OK ? data : [])
       setMessage(
@@ -97,8 +97,8 @@ function PlaceSearch({ value, onChange, error, ref, sdk }: Props & { sdk: KakaoS
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    // 폼 전체 제출 대신 장소 검색을 한다.
-    if (e.key !== 'Enter') return
+    // 폼 전체 제출 대신 장소 검색을 한다. 한글 조합을 끝내는 Enter는 건너뛴다.
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
     e.preventDefault()
     search()
   }
@@ -144,9 +144,15 @@ function PlaceSearch({ value, onChange, error, ref, sdk }: Props & { sdk: KakaoS
                   className="place"
                   aria-label={`${p.place_name} 선택 (${address})`}
                   onClick={() => {
-                    onChange({ label: p.place_name, lat: Number(p.y), lng: Number(p.x) })
+                    const lat = Number.parseFloat(p.y)
+                    const lng = Number.parseFloat(p.x)
+                    if (!Number.isFinite(lat) || !Number.isFinite(lng))
+                      return setMessage('좌표가 없는 장소입니다. 다른 결과를 고르세요.')
+                    onChange({ label: p.place_name, lat, lng })
                     setPlaces([])
-                    setMessage('')
+                    setMessage(`${p.place_name}을(를) 목적지로 골랐습니다.`)
+                    // 누른 버튼이 목록과 함께 사라지므로 초점을 검색칸으로 돌린다.
+                    document.getElementById(`${id}-q`)?.focus()
                   }}
                 >
                   <span className="place-name">{p.place_name}</span>

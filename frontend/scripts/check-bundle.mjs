@@ -25,10 +25,11 @@ function parseEnv(path) {
     .split(/\r?\n/)
     .map((line) => line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/))
     .filter(Boolean)
-    .map(([, name, raw]) => [name, raw.replace(/^(['"])(.*)\1$/, '$2')])
+    // 따옴표 값은 따옴표만 벗기고, 따옴표 없는 값은 뒤의 " # 주석"을 뗀다.
+    .map(([, name, raw]) => [name, /^(['"]).*\1$/.test(raw) ? raw.slice(1, -1) : raw.replace(/\s+#.*$/, '')])
 }
 
-const envFiles = ['../.env', '.env', '.env.local', '.env.production', '.env.production.local']
+const envFiles = ['../.env', '../.env.local', '.env', '.env.local', '.env.development', '.env.production', '.env.production.local']
   .map((f) => join(frontend, f))
   .filter(existsSync)
 
@@ -53,4 +54,7 @@ if (problems.length) {
   console.error(`번들에서 비공개 값이 발견되었습니다:\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
-console.log(`check:bundle 통과 — 파일 ${files(dist).length}개, 비공개 변수 ${new Set(secrets.map(([n]) => n)).size}개 검사`)
+const checked = new Set(secrets.map(([n]) => n)).size
+console.log(`check:bundle 통과 — 파일 ${files(dist).length}개, 비공개 변수 ${checked}개 검사`)
+// CI처럼 .env가 없으면 값 비교 없이 변수 이름 흔적만 본다.
+if (checked === 0) console.warn('주의: 비교할 비공개 값이 없어 KAKAO_REST·REST_API_KEY 문자열만 검사했습니다.')

@@ -107,7 +107,9 @@ describe('DestinationField with a Kakao JS key', () => {
 
   it('keeps only the latest search when callbacks arrive out of order', async () => {
     const callbacks: ((data: unknown[], status: string) => void)[] = []
-    const keywordSearch = vi.fn((_q: string, cb: (data: unknown[], status: string) => void) => callbacks.push(cb))
+    const keywordSearch = vi.fn((_q: string, cb: (data: unknown[], status: string) => void) => {
+      callbacks.push(cb)
+    })
     const { sdk } = fakeSdk([[], 'OK'])
     sdk.maps.services.Places = function Places() {
       return { keywordSearch }

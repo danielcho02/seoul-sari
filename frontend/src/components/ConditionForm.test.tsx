@@ -54,9 +54,11 @@ describe('ConditionForm', () => {
     expect(screen.getByText('목적지를 고르세요.')).toBeInTheDocument()
 
     await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '광화문역 (5호선)')
+    // 고친 칸의 오류는 제출 전에 바로 사라진다.
+    expect(screen.queryByText('목적지를 고르세요.')).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '목적지' })).not.toHaveAttribute('aria-invalid')
     await user.click(screen.getByRole('button', { name: '추천 받기' }))
 
-    expect(screen.queryByText('목적지를 고르세요.')).not.toBeInTheDocument()
     expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
