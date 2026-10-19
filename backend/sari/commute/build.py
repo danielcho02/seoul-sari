@@ -37,6 +37,7 @@ from sari.commute.calc import DongWalk, dong_station_walk, haversine_km
 from sari.commute.graph import GRAPH_VERSION, Graph, isolated_stations, parse_graph
 from sari.commute.params import NEAREST_K
 from sari.commute.sources import (
+    FRONTEND_LINE_IDS,
     CoordRow,
     IntervalRow,
     MasterRow,
@@ -116,6 +117,8 @@ class BuildReport:
     uncovered_lines: dict[str, list[tuple[str, str]]]
     # 역간 소요시간 구간 중 좌표 직선거리가 적힌 km보다 훨씬 긴 것(행 순서 가정이 깨졌을 수 있다)
     interval_suspect: list[tuple[str, str, str, float, float]]  # (노선, 역, 역, km, 직선 km)
+    # 프런트 노선 id가 아닌 노선(기본 색으로 그려진다). 표기를 sources.LINE_ALIASES에 더한다.
+    unmapped_lines: list[str]
     # 그래프를 쓰지 않을 이유(최소 개수 미달, 고립 역, 맞지 않는 역간 소요시간 행). 비어야 ok.
     failures: list[str]
 
@@ -269,10 +272,12 @@ def _index(master: list[MasterRow]) -> tuple[dict[str, MasterRow], dict[tuple[st
     code_of: dict[tuple[str, str], str] = {}
     for r in master:
         key = (r.line, normalize_name(r.name))
-        if r.code in by_code or key in code_of:
-            raise ValueError(f"역사마스터 중복: {r.code} {r.line} {r.name}")
+        if r.code in by_code:
+            raise ValueError(f"역사마스터 역 코드 중복: {r.code} {r.line} {r.name}")
         by_code[r.code] = r
-        code_of[key] = r.code
+        # 같은 역이 두 법정 노선(예: 경의선·중앙선)에 있으면 같은 노선 id로 모인다.
+        # 첫 코드로 대조하고, 나머지는 같은 이름 규칙으로 같은 환승역에 묶인다.
+        code_of.setdefault(key, r.code)
     return by_code, code_of
 
 
@@ -388,6 +393,7 @@ def build_graph(
         merges=merges,
         near_unmerged=[(a, b, m) for a, b, m in near if complex_of[a] != complex_of[b]],
         uncovered_lines=_uncovered_lines(master, {line for line, _, _ in segments}),
+        unmapped_lines=[lid for lid in line_ids if lid not in FRONTEND_LINE_IDS],
         failures=_failures(graph_dict, isolated, interval_unmatched, minimums),
     )
     return graph_dict, report
