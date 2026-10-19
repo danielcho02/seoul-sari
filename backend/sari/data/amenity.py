@@ -1,0 +1,326 @@
+"""편의시설(소상공인 상가정보 15083033)·버스정류소(OA-15067) 스냅샷 적재 (S3).
+
+uv run python -m sari.data.amenity load-amenity <스냅샷 폴더>   # amenity 적재(멱등)
+uv run python -m sari.data.amenity load-bus <스냅샷 폴더>       # bus_stop 적재(멱등)
+
+원본 파일은 손으로(국내 PC) 받아 sari.data.snapshot.write_snapshot으로 raw/에 둔다.
+좌표가 없거나 서울 경계(adm_dong 폴리곤 합) 밖인 점은 버리고 사유별 건수를 돌려준다.
+"""
+
+import argparse
+import csv
+import io
+import logging
+import math
+import os
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+import psycopg
+
+from sari.data.guard import plan_unit_replacements
+from sari.data.snapshot import read_snapshot
+
+logger = logging.getLogger(__name__)
+
+SBIZ_SOURCE = "sbiz_store"  # 소상공인시장진흥공단 상가(상권)정보 파일(15083033)
+BUS_FILE_SOURCE = "seoul_bus_stop"  # 서울시 버스정류소 위치정보(OA-15067)
+
+CATEGORIES = ("convenience_store", "supermarket", "cafe", "restaurant", "clinic", "pharmacy")
+
+# 2023년 개편 상권업종분류(대 10·중 75·소 247, 소분류 6자리 "영문 1 + 숫자 5").
+# 개편 전 코드(예: Q01A01)는 무효라 어느 카테고리에도 걸리지 않는다.
+# 근거: 소상공인시장진흥공단 상가(상권)정보 업종코드(data.go.kr 15067631)의 제3자 사본.
+# 코드 → (카테고리, 원본 파일의 분류명). 적재 때 파일의 분류명과 대조해 다르면 멈춘다.
+_BY_SUBCLASS = {  # 상권업종소분류코드 → 상권업종소분류명
+    "G20405": ("convenience_store", "편의점"),
+    "G20404": ("supermarket", "슈퍼마켓"),
+    "I21201": ("cafe", "카페"),
+    "G21501": ("pharmacy", "약국"),
+    "Q10105": (None, "요양병원"),  # 생활 편의 병·의원이 아니다
+}
+_BY_MIDCLASS = {  # 소분류코드 앞 4자리(중분류) → 상권업종중분류명. 주점(I211)은 뺀다.
+    "I201": ("restaurant", "한식 음식점업"),
+    "I202": ("restaurant", "중식 음식점업"),
+    "I203": ("restaurant", "일식 음식점업"),
+    "I204": ("restaurant", "서양식 음식점업"),
+    "I205": ("restaurant", "동남아시아 음식점업"),
+    "I206": ("restaurant", "기타 외국식 음식점업"),
+    "I207": ("restaurant", "구내식당 및 뷔페"),
+    "I210": ("restaurant", "기타 간이 음식점업"),  # 빵·분식·치킨 등
+    "Q101": ("clinic", "병원"),
+    "Q102": ("clinic", "의원"),  # 치과·한의원 포함
+}
+
+
+def _mapping(code: str) -> tuple[str, tuple[str | None, str]] | None:
+    """(대조할 분류명 열 'sub'|'mid', (카테고리, 기대 분류명)). 모르는 코드는 None."""
+    code = code.strip()
+    if len(code) != 6 or not (code[0].isascii() and code[0].isalpha() and code[1:].isdigit()):
+        return None
+    if code in _BY_SUBCLASS:
+        return "sub", _BY_SUBCLASS[code]
+    if code[:4] in _BY_MIDCLASS:
+        return "mid", _BY_MIDCLASS[code[:4]]
+    return None
+
+
+def category_of(code: str) -> str | None:
+    found = _mapping(code)
+    return found[1][0] if found else None
+
+
+@dataclass(frozen=True)
+class PointRow:
+    source_id: str
+    category: str
+    name: str
+    lon: float
+    lat: float
+
+
+@dataclass(frozen=True)
+class PointLoadResult:
+    source: str
+    loaded: dict[str, int]  # 교체한 단위 → 행 수
+    held: list[str]  # 행 수 급감으로 교체하지 않은 단위
+    dropped: dict[str, int]  # 사유 → 버린 건수
+
+
+def _decode(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp949")  # 공공데이터 CSV는 cp949인 경우가 많다
+
+
+def _squash(text: str) -> str:
+    return text.replace(" ", "")
+
+
+def _records(raw: bytes, columns: Mapping[str, str]) -> Iterator[dict[str, str] | None]:
+    """columns: 필드 → CSV 머리글(공백 무시). 열이 모자란 행은 None."""
+    reader = csv.reader(io.StringIO(_decode(raw)))
+    header = [_squash(h) for h in next(reader, [])]
+    index = {}
+    for field, name in columns.items():
+        if _squash(name) not in header:
+            raise ValueError(f"CSV에 '{name}' 열이 없다")
+        index[field] = header.index(_squash(name))
+    width = max(index.values()) + 1
+    for rec in reader:
+        if rec:
+            yield {f: rec[i] for f, i in index.items()} if len(rec) >= width else None
+
+
+def _point(rec: dict[str, str], category: str) -> PointRow | None:
+    try:
+        lon, lat = float(rec["lon"]), float(rec["lat"])
+    except ValueError:
+        return None
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        return None
+    return PointRow(rec["id"].strip(), category, rec["name"].strip(), lon, lat)
+
+
+def _parse(
+    raw: bytes, columns: Mapping[str, str], classify: Callable[[dict[str, str]], str | None]
+) -> tuple[list[PointRow], dict[str, int]]:
+    """중복 ID는 여기서 거르지 않는다. 적재기가 모든 파일을 합친 뒤 거른다."""
+    rows, dropped = [], Counter()
+    for rec in _records(raw, columns):
+        if rec is None:
+            dropped["bad_row"] += 1
+        elif (category := classify(rec)) is None:
+            dropped["unknown_category"] += 1
+        elif (point := _point(rec, category)) is None:
+            dropped["bad_coord"] += 1
+        else:
+            rows.append(point)
+    return rows, dict(dropped)
+
+
+SBIZ_COLUMNS = {
+    "id": "상가업소번호",
+    "name": "상호명",
+    "code": "상권업종소분류코드",
+    "sub_name": "상권업종소분류명",
+    "mid_name": "상권업종중분류명",
+    "lon": "경도",
+    "lat": "위도",
+}
+
+
+def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
+    """매핑한 코드의 분류명이 파일과 다르면(코드표가 틀렸거나 분류가 또 바뀜) ValueError."""
+    mismatches = set()
+
+    def classify(rec: dict[str, str]) -> str | None:
+        found = _mapping(rec["code"])
+        if found is None or found[1][0] is None:
+            return None
+        column, (category, expected) = found
+        actual = rec["sub_name" if column == "sub" else "mid_name"].strip()
+        if _squash(actual) != _squash(expected):
+            mismatches.add((rec["code"].strip()[: 6 if column == "sub" else 4], expected, actual))
+        return category
+
+    result = _parse(raw, SBIZ_COLUMNS, classify)
+    if mismatches:
+        listed = ", ".join(f"{c}: 기대 '{e}', 파일 '{a}'" for c, e, a in sorted(mismatches))
+        raise ValueError(f"업종코드 매핑이 파일의 분류명과 다르다 — {listed}")
+    return result
+
+
+def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
+    # shortcut: 머리글은 열린데이터광장 미리보기 기준(노드 ID·정류소명·X좌표·Y좌표).
+    # 첫 실파일에서 확인한다.
+    columns = {"id": "노드 ID", "name": "정류소명", "lon": "X좌표", "lat": "Y좌표"}
+    return _parse(raw, columns, lambda rec: "bus_stop")
+
+
+def _dedupe(rows: list[PointRow]) -> tuple[list[PointRow], int]:
+    """같은 ID는 첫 행만 남긴다(파일 사이 중복 포함)."""
+    seen, kept = set(), []
+    for row in rows:
+        if row.source_id not in seen:
+            seen.add(row.source_id)
+            kept.append(row)
+    return kept, len(rows) - len(kept)
+
+
+# 대상 테이블별 SQL. 단위(unit)는 amenity=카테고리, bus_stop=전체('all').
+# 지우기: 교체 단위의 기존 행 + 이번 파일에 있는 ID(보류 단위에서 교체 단위로 옮긴 시설이
+# 기본키에 걸리지 않게). s3_stage에는 교체 단위의 행만 남아 있다.
+_TARGETS = {
+    "amenity": {
+        "units": CATEGORIES,
+        "delete": "DELETE FROM amenity WHERE source = %(source)s AND (category = ANY(%(units)s)"
+        " OR source_id IN (SELECT source_id FROM s3_stage))",
+        "insert": "INSERT INTO amenity (source, source_id, category, name, geom, base_date)"
+        " SELECT %(source)s, source_id, category, name, geom, %(base_date)s FROM s3_stage",
+        "checksum": "SELECT category, md5(string_agg(source_id || name || ST_AsText(geom), ','"
+        " ORDER BY source_id)) FROM amenity WHERE source = %(source)s GROUP BY category",
+    },
+    "bus_stop": {
+        "units": ("all",),
+        "delete": "DELETE FROM bus_stop WHERE 'all' = ANY(%(units)s)"
+        " OR id IN (SELECT source_id FROM s3_stage)",
+        "insert": "INSERT INTO bus_stop (id, name, geom, base_date)"
+        " SELECT source_id, name, geom, %(base_date)s FROM s3_stage",
+        "checksum": "SELECT 'all', md5(string_agg(id || name || ST_AsText(geom), ','"
+        " ORDER BY id)) FROM bus_stop",
+    },
+}
+
+
+def _load(
+    conn: psycopg.Connection,
+    snapshot_dir: Path,
+    source: str,
+    table: str,
+    parse: Callable[[bytes], tuple[list[PointRow], dict[str, int]]],
+) -> PointLoadResult:
+    manifest, files = read_snapshot(snapshot_dir)
+    if manifest["source"] != source:
+        raise ValueError(f"스냅샷 출처 {manifest['source']!r}가 {source!r}가 아니다")
+    rows, dropped = [], Counter()
+    for raw in files.values():
+        part, part_dropped = parse(raw)
+        rows += part
+        dropped.update(part_dropped)
+    rows, duplicates = _dedupe(rows)
+    if duplicates:
+        dropped["duplicate_id"] += duplicates
+
+    target = _TARGETS[table]
+    unit_of = (lambda c: c) if table == "amenity" else (lambda c: "all")
+    snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
+    with conn.transaction():
+        if not conn.execute("SELECT EXISTS (SELECT 1 FROM adm_dong)").fetchone()[0]:
+            raise ValueError("adm_dong이 비어 있어 서울 경계를 판정할 수 없다")
+        conn.execute("DROP TABLE IF EXISTS pg_temp.s3_stage")
+        conn.execute(
+            "CREATE TEMP TABLE s3_stage (source_id text, category text, unit text, name text,"
+            " geom geometry(Point, 4326)) ON COMMIT DROP"
+        )
+        conn.execute(
+            "INSERT INTO s3_stage SELECT i, c, u, n, ST_SetSRID(ST_MakePoint(x, y), 4326)"
+            " FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::float8[],"
+            " %s::float8[]) AS r(i, c, u, n, x, y)",
+            [
+                [r.source_id for r in rows],
+                [r.category for r in rows],
+                [unit_of(r.category) for r in rows],
+                [r.name for r in rows],
+                [r.lon for r in rows],
+                [r.lat for r in rows],
+            ],
+        )
+        # 서울 경계 = adm_dong 폴리곤의 합. 인덱스를 타도록 합집합 대신 EXISTS로 판정한다.
+        outside = conn.execute(
+            "DELETE FROM s3_stage s WHERE NOT EXISTS"
+            " (SELECT 1 FROM adm_dong d WHERE ST_Intersects(d.geom, s.geom))"
+        ).rowcount
+        if outside:
+            dropped["outside_seoul"] += outside
+
+        incoming = dict.fromkeys(target["units"], 0)
+        incoming |= dict(conn.execute("SELECT unit, count(*) FROM s3_stage GROUP BY unit"))
+        previous = dict(
+            conn.execute(
+                "SELECT unit, row_count FROM load_unit WHERE source = %s", (source,)
+            ).fetchall()
+        )
+        plan = plan_unit_replacements(previous, incoming)
+        params = {"source": source, "units": plan.replace, "base_date": manifest["base_date"]}
+        # 보류 단위의 행은 쓰지 않는다. 지우기·넣기 모두 남은 s3_stage만 본다.
+        conn.execute("DELETE FROM s3_stage WHERE NOT (unit = ANY(%(units)s))", params)
+        conn.execute(target["delete"], params)
+        conn.execute(target["insert"], params)
+
+        checksums = dict(conn.execute(target["checksum"], params).fetchall())
+        for unit in plan.replace:
+            conn.execute(
+                "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+                " VALUES (%s, %s, %s, %s, %s)"
+                " ON CONFLICT (source, unit) DO UPDATE SET row_count = EXCLUDED.row_count,"
+                " checksum = EXCLUDED.checksum, snapshot = EXCLUDED.snapshot, loaded_at = now()",
+                (source, unit, incoming[unit], checksums.get(unit, ""), snapshot),
+            )
+
+    result = PointLoadResult(
+        source=source,
+        loaded={u: incoming[u] for u in plan.replace},
+        held=plan.held,
+        dropped=dict(dropped),
+    )
+    if plan.held:
+        logger.warning("%s: 행 수 급감으로 교체하지 않은 단위 %s", source, plan.held)
+    logger.info("%s loaded: %s", source, result)
+    return result
+
+
+def load_amenity(conn: psycopg.Connection, snapshot_dir: Path) -> PointLoadResult:
+    return _load(conn, snapshot_dir, SBIZ_SOURCE, "amenity", parse_sbiz)
+
+
+def load_bus_stops(conn: psycopg.Connection, snapshot_dir: Path) -> PointLoadResult:
+    return _load(conn, snapshot_dir, BUS_FILE_SOURCE, "bus_stop", parse_bus_stops)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m sari.data.amenity")
+    parser.add_argument("cmd", choices=["load-amenity", "load-bus"])
+    parser.add_argument("snapshot", type=Path)
+    args = parser.parse_args(argv)
+    load = load_amenity if args.cmd == "load-amenity" else load_bus_stops
+    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+        load(conn, args.snapshot)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()
