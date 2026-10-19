@@ -29,7 +29,11 @@ export default function ConditionForm({ onSubmit, busy }: Props) {
   const weightsRef = useRef<HTMLInputElement>(null)
   const shares = normalizeWeights(values.weights)
 
-  const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => setValues((v) => ({ ...v, [key]: value }))
+  // 고친 칸의 오류는 바로 지운다. 나머지는 다음 제출 때 다시 검사한다.
+  const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => {
+    setValues((v) => ({ ...v, [key]: value }))
+    setErrors((e) => (key in e ? { ...e, [key]: undefined } : e))
+  }
   function handleSubmit(e: FormEvent) {
     e.preventDefault()
     const found = validateForm(values)

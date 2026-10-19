@@ -5,6 +5,8 @@
   --color-text: #1d1b16;
   --color-muted: #5e5a50;
   --color-line: #d8d1c2;
+  /* 입력칸·선택칩 테두리는 3:1 이상(WCAG 1.4.11). --color-line은 장식선 전용. */
+  --color-control: #857d6e;
   --color-strong-line: #1d1b16;
   --color-accent: #1f4fbf;
   --color-on-accent: #ffffff;
@@ -48,6 +50,7 @@
     --color-text: #f1eee6;
     --color-muted: #b7b2a5;
     --color-line: #3d392f;
+    --color-control: #8a8475;
     --color-strong-line: #f1eee6;
     --color-accent: #8ab4ff;
     --color-on-accent: #10213f;

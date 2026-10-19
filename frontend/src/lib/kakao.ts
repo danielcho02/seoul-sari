@@ -57,25 +57,34 @@ export function kakaoJsKey(): string {
   return import.meta.env.KAKAO_JS_KEY ?? ''
 }
 
+// SDK가 응답하지 않으면 이 시간 뒤 실패로 보고 주요 역 선택·목록만으로 쓰게 한다.
+export const KAKAO_LOAD_TIMEOUT_MS = 8_000
+
 let pending: Promise<KakaoSdk> | null = null
 
 export function loadKakao(key: string): Promise<KakaoSdk> {
   if (pending) return pending
   pending = new Promise<KakaoSdk>((resolve, reject) => {
     const script = document.createElement('script')
+    const fail = () => {
+      clearTimeout(timer)
+      script.remove()
+      pending = null
+      reject(new Error('카카오 지도 SDK를 불러오지 못했습니다.'))
+    }
+    const timer = setTimeout(fail, KAKAO_LOAD_TIMEOUT_MS)
     script.dataset.kakaoSdk = ''
     script.async = true
     script.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&libraries=services&autoload=false`
     script.onload = () => {
       const sdk = window.kakao
-      if (!sdk) return script.onerror?.(new Event('error'))
-      sdk.maps.load(() => resolve(sdk))
+      if (!sdk) return fail()
+      sdk.maps.load(() => {
+        clearTimeout(timer)
+        resolve(sdk)
+      })
     }
-    script.onerror = () => {
-      script.remove()
-      pending = null
-      reject(new Error('카카오 지도 SDK를 불러오지 못했습니다.'))
-    }
+    script.onerror = fail
     document.head.append(script)
   })
   return pending

@@ -76,6 +76,8 @@ export default function App({ recommend = recommendAreas }: Props) {
   }
 
   function select(admCd10: string) {
+    // 같은 동을 다시 고르면 상태가 바뀌지 않으므로 바로 초점을 옮긴다.
+    if (admCd10 === selectedId) return detailHeading.current?.focus()
     focusDetail.current = true
     setSelectedId(admCd10)
   }
@@ -98,7 +100,13 @@ export default function App({ recommend = recommendAreas }: Props) {
           <ConditionForm onSubmit={handleSubmit} busy={state.status === 'loading'} />
         </section>
 
-        <section id="results" className="panel panel-results" aria-labelledby="results-title" aria-busy={state.status === 'loading'}>
+        {/* tabIndex -1: 건너뛰기 링크가 초점을 확실히 옮기게 한다. aria-busy는 상태 알림을 막을 수 있어 쓰지 않는다. */}
+        <section
+          id="results"
+          tabIndex={-1}
+          className={state.status === 'loading' ? 'panel panel-results is-loading' : 'panel panel-results'}
+          aria-labelledby="results-title"
+        >
           <div className="results-head">
             <h2 id="results-title" ref={resultsHeading} tabIndex={-1}>
               추천 결과

@@ -54,8 +54,9 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npm test
+      - run: npm run coverage
       - run: npm run build
+      - run: npm run check:bundle
 
   infra:
     runs-on: ubuntu-latest

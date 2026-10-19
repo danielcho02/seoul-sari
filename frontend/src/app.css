@@ -86,6 +86,10 @@
   }
 }
 
+section[tabindex='-1']:focus {
+  outline: none;
+}
+
 .panel h2 {
   margin: 0;
   font-size: 1.15rem;
@@ -141,13 +145,13 @@
   font-variant-numeric: tabular-nums;
   color: var(--color-text);
   background: var(--color-bg);
-  border: 1.5px solid var(--color-line);
+  border: 1.5px solid var(--color-control);
   border-radius: var(--radius);
 }
 
 .condition-form input:hover,
 .condition-form select:hover {
-  border-color: var(--color-muted);
+  border-color: var(--color-text);
 }
 
 .condition-form [aria-invalid='true'] {
@@ -184,7 +188,7 @@
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-control);
   border-radius: var(--radius);
   max-height: 14rem;
   overflow-y: auto;
@@ -316,7 +320,7 @@ fieldset {
   gap: 0.4rem;
   min-height: 2.75rem;
   padding: 0 0.9rem;
-  border: 1.5px solid var(--color-line);
+  border: 1.5px solid var(--color-control);
   border-radius: 999px;
   cursor: pointer;
   font-size: 0.95rem;
@@ -439,7 +443,7 @@ fieldset {
   font-size: 1.05rem;
 }
 
-[aria-busy='true'] .results-status::after {
+.is-loading .results-status::after {
   content: '';
   display: block;
   height: 3px;
