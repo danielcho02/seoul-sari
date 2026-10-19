@@ -272,7 +272,8 @@ def test_missing_data_file_fails_and_cleans_tmp(tmp_path, work, monkeypatch):
     missing = f"s3://{BUCKET}/raw/seoul-rent/2026-10-19/2026-09_1.json"
     with pytest.raises(RuntimeError, match=re.escape(missing)) as info:
         load_object(FakeS3(objects), BUCKET, VALID, connect=_no_connect, tmp_dir=work)
-    assert isinstance(info.value.__cause__, FileNotFoundError)  # 원래 오류(boto3 ClientError)를 잇는다
+    # 원래 오류(실제로는 boto3 ClientError)를 원인으로 잇는다.
+    assert isinstance(info.value.__cause__, FileNotFoundError)
     assert list(work.iterdir()) == []
 
 

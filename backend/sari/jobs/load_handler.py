@@ -24,12 +24,14 @@ import psycopg
 
 from sari.commute.build import SOURCES as _GRAPH_SOURCES
 from sari.data import adm_dong, amenity, kikmix, rent
-from sari.data.snapshot import _FILE_RE, MANIFEST
+from sari.data.snapshot import FILE_RE, MANIFEST, SOURCE_RE
 
 logger = logging.getLogger(__name__)
 
-# 출처 규칙은 sari.data.snapshot과 같다. 숫자는 [0-9]로 써서 유니코드 숫자를 막는다.
-_KEY = re.compile(r"raw/([a-z0-9][a-z0-9_-]*)/([0-9]{4}-[0-9]{2}-[0-9]{2})/manifest\.json")
+# 출처 규칙은 스냅샷을 쓸 때와 같다. 숫자는 [0-9]로 써서 유니코드 숫자를 막는다.
+_KEY = re.compile(
+    rf"raw/({SOURCE_RE.pattern})/([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})/{re.escape(MANIFEST)}"
+)
 
 LOADERS: dict[str, Callable[[psycopg.Connection, Path], object]] = {
     adm_dong.SOURCE: adm_dong.load_adm_dong,
@@ -63,12 +65,21 @@ def _connect() -> psycopg.Connection:
     return psycopg.connect(os.environ.get("DATABASE_URL", ""))
 
 
+def _fetch(s3: S3Client, bucket: str, key: str, path: Path) -> None:
+    try:
+        s3.download_file(Bucket=bucket, Key=key, Filename=str(path))
+    except Exception as e:  # boto3 ClientError(404·403) 등. 어느 객체인지 붙여 다시 올린다.
+        raise RuntimeError(f"s3://{bucket}/{key}를 받지 못했다: {e}") from e
+
+
 def _download(
     s3: S3Client, bucket: str, prefix: str, folder: Path, source: str, collected: str
 ) -> tuple[dict[str, Any], list[str]]:
     folder.mkdir(parents=True)
-    s3.download_file(Bucket=bucket, Key=f"{prefix}/{MANIFEST}", Filename=str(folder / MANIFEST))
+    _fetch(s3, bucket, f"{prefix}/{MANIFEST}", folder / MANIFEST)
     manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{prefix}/{MANIFEST}이 JSON 객체가 아니다")
     if (manifest.get("source"), manifest.get("collected")) != (source, collected):
         raise ValueError(
             f"manifest의 출처·수집일 {manifest.get('source')!r}·{manifest.get('collected')!r}이"
@@ -77,11 +88,11 @@ def _download(
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         raise ValueError(f"{prefix}/{MANIFEST}에 받을 파일 목록이 없다")
-    bad = sorted(n for n in files if not _FILE_RE.fullmatch(n) or n == MANIFEST)
+    bad = sorted(n for n in files if not FILE_RE.fullmatch(n) or n == MANIFEST)
     if bad:
         raise ValueError(f"manifest의 파일 이름이 규칙에 맞지 않는다: {bad}")
     for name in files:
-        s3.download_file(Bucket=bucket, Key=f"{prefix}/{name}", Filename=str(folder / name))
+        _fetch(s3, bucket, f"{prefix}/{name}", folder / name)
     return manifest, list(files)
 
 
@@ -134,7 +145,8 @@ def handler(event: dict[str, Any], context: object) -> list[dict[str, Any]]:
     if not records:
         raise ValueError("S3 이벤트에 Records가 없다")
     s3 = cast(S3Client, boto3.client("s3"))  # boto3는 타입 정보가 없다
-    # S3 알림의 키는 URL 인코딩돼 있다(공백은 +). 풀고 나서 검사해야 %2E%2E 같은 우회가 걸린다.
+    # S3 알림의 키는 URL 인코딩돼 온다(AWS 문서). 풀지 않으면 인코딩된 정상 키를 거부하므로
+    # 먼저 풀고, 푼 키를 parse_key로 검사한다.
     return [
         load_object(s3, r["s3"]["bucket"]["name"], unquote_plus(r["s3"]["object"]["key"]))
         for r in records
