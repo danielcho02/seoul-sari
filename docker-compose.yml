@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: sari
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"  # 같은 네트워크의 다른 기기에서 접속하지 못하게 한다
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

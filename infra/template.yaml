@@ -198,6 +198,8 @@ Resources:
     Properties:
       Engine: postgres
       EngineVersion: "16.12"
+      # 버전을 고정했으므로 자동 마이너 업그레이드를 끈다(아니면 다음 스택 업데이트가 다운그레이드로 실패한다).
+      AutoMinorVersionUpgrade: false
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: "20"
       StorageType: gp2

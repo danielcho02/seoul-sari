@@ -39,10 +39,42 @@ def test_api_role_can_read_but_not_write(migrated_db):
         conn.commit()
 
     api_dsn = make_conninfo(migrated_db, user="sari_api", password="test-only-password")
-    with psycopg.connect(api_dsn) as conn:
+    with psycopg.connect(api_dsn, autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 0
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            conn.execute("DELETE FROM load_unit")
+        for stmt in (
+            "DELETE FROM load_unit",
+            "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+            " VALUES ('t', 'u', 1, 'x', 's')",
+            "UPDATE adm_dong SET dong_name = 'x'",
+            "CREATE TABLE public.sneaky (id int)",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(stmt)
+
+
+def test_loader_role_cannot_touch_migrations_or_srid_table(migrated_db):
+    with psycopg.connect(migrated_db) as conn:
+        ensure_login_role(conn, "sari_loader", "sari_write", "test-only-password")
+        conn.commit()
+
+    loader_dsn = make_conninfo(migrated_db, user="sari_loader", password="test-only-password")
+    with psycopg.connect(loader_dsn, autocommit=True) as conn:
+        for stmt in (
+            "DELETE FROM schema_migrations",
+            "UPDATE spatial_ref_sys SET srtext = 'x' WHERE srid = 4326",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(stmt)
+
+
+def test_edited_applied_migration_is_rejected(empty_db, tmp_path):
+    migration = tmp_path / "202601010000_a.sql"
+    migration.write_text("CREATE TABLE a (id int);")
+    with psycopg.connect(empty_db) as conn:
+        apply_migrations(conn, tmp_path)
+        migration.write_text("CREATE TABLE a (id bigint);")
+        with pytest.raises(RuntimeError, match="202601010000_a.sql"):
+            apply_migrations(conn, tmp_path)
 
 
 def test_loader_role_can_write(migrated_db):

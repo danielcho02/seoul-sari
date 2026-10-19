@@ -27,13 +27,16 @@ aws sts get-caller-identity
 
 ```bash
 cd infra
-set -a; . ../.env; set +a
+env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
 sam build
-sam deploy --parameter-overrides DbMasterPassword=$DB_MASTER_PASSWORD ApiDbPassword=$SARI_API_DB_PASSWORD LoaderDbPassword=$SARI_LOADER_DB_PASSWORD
+sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
 ```
 
+- `.env` 전체를 셸에 불러오지 않고 비밀번호 세 줄만 읽는다(CRLF 줄 끝의 `\r`도 지운다).
+- 한국어 Windows에서 SAM이 `UnicodeDecodeError: 'cp949'`로 멈추면 `export PYTHONUTF8=1` 후 다시 실행한다.
+
 - RDS 생성 때문에 첫 배포는 10~15분 걸린다. RDS는 켜져 있는 동안 과금된다(`docs/plan.md` 8장). 안 쓰는 주에는 `aws rds stop-db-instance --db-instance-identifier <id>`로 멈춘다(7일 뒤 자동으로 켜진다).
-- 첫 배포 뒤와 마이그레이션 파일이 늘 때마다 마이그레이션 Lambda를 부른다. RDS는 밖에서 접속할 수 없다.
+- 첫 배포 뒤, 마이그레이션 파일이 늘 때, **DB 비밀번호를 바꿨을 때** 마이그레이션 Lambda를 부른다(비밀번호는 Lambda 환경변수만 바뀌고 DB 사용자는 이 호출 때 바뀐다). RDS는 밖에서 접속할 수 없다.
 
 ```bash
 aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json

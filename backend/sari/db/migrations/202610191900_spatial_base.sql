@@ -23,8 +23,8 @@ CREATE TABLE adm_dong (
   sgg_cd5         char(5) NOT NULL,
   gu_name         text NOT NULL,
   dong_name       text NOT NULL,
-  geom            geometry(MultiPolygon, 4326) NOT NULL,
-  rep_point       geometry(Point, 4326) NOT NULL,
+  geom            geometry(MultiPolygon, 4326) NOT NULL CHECK (NOT ST_IsEmpty(geom)),
+  rep_point       geometry(Point, 4326) NOT NULL CHECK (NOT ST_IsEmpty(rep_point)),
   -- point_on_surface: ST_PointOnSurface 초기값. S3에서 옮기면 다른 값을 넣고 재적재 때 유지한다.
   rep_point_source text NOT NULL DEFAULT 'point_on_surface',
   code_base_date  date NOT NULL CHECK (code_base_date = DATE '2026-07-01')
@@ -51,7 +51,8 @@ CREATE TABLE load_unit (
   PRIMARY KEY (source, unit)
 );
 
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO sari_read;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO sari_write;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO sari_read;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO sari_write;
+-- 권한은 테이블마다 명시한다. schema_migrations·spatial_ref_sys는 쓰기 그룹도 못 바꾼다.
+-- 이후 마이그레이션도 새 테이블마다 같은 GRANT를 쓴다.
+GRANT SELECT ON adm_dong, adm_beop_map, load_unit TO sari_read;
+GRANT SELECT, INSERT, UPDATE, DELETE ON adm_dong, adm_beop_map, load_unit TO sari_write;
+GRANT SELECT ON spatial_ref_sys TO sari_read, sari_write;
