@@ -37,7 +37,7 @@ export default function DestinationField(props: Props) {
 
 function ErrorText({ id, error }: { id: string; error?: string }) {
   return error ? (
-    <p id={id} className="field-error">
+    <p id={id} className="field-error" role="alert">
       {error}
     </p>
   ) : null
@@ -54,6 +54,7 @@ function PresetSelect({ value, onChange, error, ref, note }: Props & { note?: st
         id={`${id}-select`}
         ref={ref as Ref<HTMLSelectElement>}
         value={selected < 0 ? '' : String(selected)}
+        aria-required="true"
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : undefined}
         onChange={(e) => onChange(e.target.value === '' ? null : PRESET_DESTINATIONS[Number(e.target.value)])}
@@ -116,6 +117,7 @@ function PlaceSearch({ value, onChange, error, ref, sdk }: Props & { sdk: KakaoS
           autoComplete="off"
           placeholder="회사·학교 이름이나 주소"
           value={query}
+          aria-required="true"
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy}
           onChange={(e) => setQuery(e.target.value)}

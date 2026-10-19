@@ -25,7 +25,8 @@ export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTM
     if (!open || !root) return
     const opener = document.activeElement as HTMLElement | null
     const first = initialFocus?.current ?? root.querySelector<HTMLElement>(FOCUSABLE)
-    first?.focus()
+    // 패널 머리(사진·닫기 버튼)가 스크롤로 밀려 올라가지 않게 한다.
+    first?.focus({ preventScroll: true })
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {

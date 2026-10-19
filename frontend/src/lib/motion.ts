@@ -4,14 +4,18 @@
 export const MOTION = {
   fast: 160,
   normal: 240,
+  // 퇴장은 등장보다 짧고 조용하게(make-interfaces-feel-better).
+  exit: 150,
 } as const
+
+export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
 export const easeOut = (t: number) => 1 - (1 - t) ** 3
 
 // matchMedia가 없는 환경(테스트·구형 브라우저)도 움직임 없이 바로 끝낸다.
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  return window.matchMedia(REDUCED_MOTION_QUERY).matches
 }
 
 // from→to를 duration 동안 보간해 onFrame에 넘긴다. 반환값을 부르면 멈춘다.

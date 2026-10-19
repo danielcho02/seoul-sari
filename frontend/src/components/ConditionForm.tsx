@@ -15,7 +15,8 @@ interface Props {
   submitLabel?: string
 }
 
-const STEPS = ['목적지', '예산', '통근시간', '우선순위'] as const
+// 단계 제목은 칸 이름과 겹치지 않게 짧은 질문·묶음 이름으로 둔다.
+const STEPS = ['어디로 다녀요', '예산', '통근', '우선순위'] as const
 const STEP_FIELDS: readonly FieldName[][] = [['destination'], ['maxDeposit', 'maxRent'], ['maxCommute'], ['weights']]
 const FIELD_ORDER = STEP_FIELDS.flat()
 const stepOf = (field: FieldName) => STEP_FIELDS.findIndex((fs) => fs.includes(field))
@@ -94,9 +95,9 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
   const weightsError = `${id}-weights-error`
   const section = (i: number, body: ReactNode) => (
     <section className="step" data-step={i} data-active={!steps || i === step} aria-labelledby={`${id}-s${i}`}>
-      <h2 id={`${id}-s${i}`} className="step-title">
+      <h3 id={`${id}-s${i}`} className="step-title">
         {STEPS[i]}
-      </h2>
+      </h3>
       {body}
     </section>
   )
@@ -128,7 +129,7 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
       )}
       {section(
         2,
-        <NumberField label={<>{sr('최대')} 통근{sr('시간')} {sr('(분)')}</>} unit="분" value={values.maxCommute} error={errors.maxCommute} ref={commuteRef} onChange={(v) => set('maxCommute', v)} />,
+        <NumberField label={<>최대 {sr('통근시간')} {sr('(분)')}</>} unit="분" value={values.maxCommute} error={errors.maxCommute} ref={commuteRef} onChange={(v) => set('maxCommute', v)} />,
       )}
       {section(
         3,
@@ -188,7 +189,7 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
               )
             })}
             {errors.weights && (
-              <p id={weightsError} className="field-error">
+              <p id={weightsError} className="field-error" role="alert">
                 {errors.weights}
               </p>
             )}
@@ -263,6 +264,7 @@ function NumberField({ label, unit, value, error, ref, onChange }: NumberFieldPr
           inputMode="numeric"
           autoComplete="off"
           value={value}
+          aria-required="true"
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-error` : undefined}
           onChange={(e) => onChange(e.target.value)}
@@ -270,7 +272,7 @@ function NumberField({ label, unit, value, error, ref, onChange }: NumberFieldPr
         <span aria-hidden="true">{unit}</span>
       </div>
       {error && (
-        <p id={`${id}-error`} className="field-error">
+        <p id={`${id}-error`} className="field-error" role="alert">
           {error}
         </p>
       )}

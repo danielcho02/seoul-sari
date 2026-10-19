@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { prefersReducedMotion } from '../lib/motion'
+import { useReducedMotion } from '../hooks/useMotion'
 import { guCredit, guPhotoUrl, guWithPhotos, usedCredits, type MediaCredit } from '../media/media'
 
 const SIZE = { hero: [1200, 750], thumb: [240, 150] } as const
@@ -24,6 +24,7 @@ export function GuPhoto({ sgg5, variant, credit }: GuPhotoProps) {
       width={w}
       height={h}
       alt=""
+      aria-hidden="true"
       loading="lazy"
       decoding="async"
       onError={() => setFailed(true)}
@@ -74,7 +75,7 @@ export function GuSlideshow({ photos = guWithPhotos() }: { photos?: { sgg5: stri
   const root = useRef<HTMLDivElement>(null)
   const [index, setIndex] = useState(0)
   const [visible, setVisible] = useState(true)
-  const still = prefersReducedMotion()
+  const still = useReducedMotion()
   const playing = visible && photos.length > 1 && !still
 
   useEffect(() => {
