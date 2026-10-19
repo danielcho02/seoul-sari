@@ -17,7 +17,7 @@ export type Box = [number, number, number, number]
 
 // 단계별 최소 폭(지도 좌표, 전체 폭 1000). 작은 동도 지나치게 확대하지 않는다.
 const MIN_WIDTH = { gu: 220, dong: 110, station: 45, areas: 200 } as const
-const PAD = { gu: 1.15, dong: 1.6, station: 1, areas: 1.3 } as const
+const PAD = { gu: 1.15, dong: 1.6, station: 1, areas: 1.3, route: 1.25 } as const
 
 const sggOf = (code: string) => code.slice(0, 5)
 
@@ -61,6 +61,12 @@ export function focusBox(map: ProjectedMap, focus: MapFocus): Box {
       return fit(map, [x, y, 0, 0], PAD.station, MIN_WIDTH.station)
     }
   }
+}
+
+// 선택한 동과 그 경로(출발점·역·목적지)가 모두 들어오게 맞춘다.
+export function routeFocusBox(map: ProjectedMap, code: string, route: Box): Box {
+  const shape = map.byCode.get(code)
+  return fit(map, shape ? union([shape.box, route]) : route, PAD.route, MIN_WIDTH.dong)
 }
 
 export interface Insets {

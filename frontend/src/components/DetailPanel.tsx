@@ -9,6 +9,7 @@ import { FACTOR_LABELS, FACTORS } from '../lib/weights'
 import { guCredit, hasGuPhoto, sggOf } from '../media/media'
 import { Icon, Num } from './Icon'
 import { Credit, GuPhoto } from './Media'
+import RouteStrip from './RouteStrip'
 import Silhouette from './Silhouette'
 
 interface Props {
@@ -94,6 +95,9 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
         </span>
       </h2>
 
+      {/* 지도 경로의 글 대체: 도보 → 노선 배지와 역 → 환승 → 도보, 합계 */}
+      <RouteStrip commute={a.commute} />
+
       <dl className="big4">
         <div>
           <dt>월세</dt>
@@ -137,11 +141,12 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
         ))}
       </ul>
 
-      <p className="tags">
-        <span className="tag">환승 {a.commute.transfers}</span>
-        {a.rent.fallback !== 'dong' && <span className="tag tag-warn">{FALLBACK_LABELS[a.rent.fallback]}</span>}
-        {isFarFromStation(a) && <span className="tag tag-warn">버스 이용 시 달라질 수 있음</span>}
-      </p>
+      {(a.rent.fallback !== 'dong' || isFarFromStation(a)) && (
+        <p className="tags">
+          {a.rent.fallback !== 'dong' && <span className="tag tag-warn">{FALLBACK_LABELS[a.rent.fallback]}</span>}
+          {isFarFromStation(a) && <span className="tag tag-warn">버스 이용 시 달라질 수 있음</span>}
+        </p>
+      )}
 
       {/* 데이터 품질은 접지 않고 늘 보인다. */}
       <p className="quality">

@@ -8,6 +8,7 @@ import AreaMap from './AreaMap'
 import DetailPanel from './DetailPanel'
 import { Icon } from './Icon'
 import ResultRail from './ResultRail'
+import type { MapDestination } from './SeoulMap'
 
 const EMPTY_TEXT: Record<EmptyReason, string> = {
   NO_AREA_IN_BUDGET: '예산에 맞는 동네가 없어요',
@@ -38,6 +39,7 @@ interface Props {
   focus: MapFocus
   level: FocusLevel
   summary: string
+  destination: MapDestination | null
   suggestions: Suggestion[]
   view: ResultView
   headingRef: Ref<HTMLHeadingElement>
@@ -119,6 +121,7 @@ export default function Stage({ headingRef, ...p }: Props) {
         selectedId={selected?.adm_cd10 ?? null}
         hoveredId={p.hoveredId}
         focus={p.focus}
+        destination={p.destination}
         dimmed={state.status === 'loading'}
         onSelect={p.onSelect}
         onHover={p.onMapHover}

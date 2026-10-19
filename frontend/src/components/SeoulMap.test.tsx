@@ -3,17 +3,47 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
 import guRaw from '../../public/data/gu_20260701.geojson?raw'
+import subwayRaw from '../../public/data/subway_osm.geojson?raw'
 import { recommendNow } from '../api/mockClient'
-import type { Area } from '../api/types'
+import type { Area, CommuteLeg } from '../api/types'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
+import { projectDongs, type DongCollection } from '../lib/geo'
 import SeoulMap from './SeoulMap'
 
 const res = recommendNow(toRequest({ ...INITIAL_FORM, destination: PRESET_DESTINATIONS[2] }))
 if (!res.success) throw new Error('fixture')
 const AREAS: Area[] = res.data.areas // P3 결과 10곳
 
+const SUBWAY = JSON.parse(subwayRaw) as { features: { properties: { kind: string; line?: string; color?: string; transfer?: boolean } }[] }
+const STATIONS = SUBWAY.features.filter((f) => f.properties.kind === 'station')
+const TRANSFERS = STATIONS.filter((f) => f.properties.transfer)
+
+// 낙성대동에서 강남역까지: 도보 → 2호선 → 강남. 지도 핀 순위와 무관하게 경로만 본다.
+const NAKSEONGDAE = '1162058500'
+const GANGNAM = { name: '강남역', lat: 37.4979, lng: 127.0276 }
+function routed(legs: CommuteLeg[], mode: 'subway' | 'walk_only' = 'subway'): Area {
+  const minutes = legs.reduce((s, l) => s + l.minutes, 0)
+  const transfers = legs.filter((l) => l.mode === 'transfer').length
+  return { ...AREAS[0], adm_cd10: NAKSEONGDAE, name: '관악구 낙성대동', commute: { minutes, transfers, mode, legs } }
+}
+const TWO_LINES: CommuteLeg[] = [
+  { mode: 'walk', to_station: '낙성대', minutes: 7 },
+  { mode: 'ride', line: '2', from_station: '낙성대', to_station: '사당', stops: 1, minutes: 3 },
+  { mode: 'transfer', station: '사당', minutes: 4 },
+  { mode: 'ride', line: '4', from_station: '사당', to_station: '동작', stops: 2, minutes: 8 },
+  { mode: 'walk', from_station: '동작', minutes: 5 },
+]
+const TO_GANGNAM: CommuteLeg[] = [
+  { mode: 'walk', to_station: '낙성대', minutes: 7 },
+  { mode: 'ride', line: '2', from_station: '낙성대', to_station: '강남', stops: 5, minutes: 12 },
+  { mode: 'walk', from_station: '강남', minutes: 2 },
+]
+
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(url.includes('/gu_') ? guRaw : geoRaw)))
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => new Response(url.includes('/subway_') ? subwayRaw : url.includes('/gu_') ? guRaw : geoRaw)),
+  )
 })
 
 afterEach(() => {
@@ -39,7 +69,7 @@ describe('SeoulMap', () => {
     const { container, rerender } = setup({ areas: [] })
     await screen.findByRole('img', { name: '서울 행정동 지도' })
     expect(container.querySelectorAll('path.gu')).toHaveLength(25)
-    expect(screen.queryByRole('list', { name: '점수 구간' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: '지도 범례' })).not.toBeInTheDocument()
     const names = Array.from(container.querySelectorAll('text.gu-label')).map((t) => t.textContent)
     expect(names).toContain('관악구')
     expect(names.length).toBeGreaterThan(15)
@@ -97,11 +127,95 @@ describe('SeoulMap', () => {
     expect(onClear).toHaveBeenCalled()
   })
 
-  it('shows a score legend and dims while loading', async () => {
+  it('shows a low-to-high score legend and dims while loading', async () => {
     const { container } = setup({ dimmed: true })
     await screen.findByRole('img', { name: '서울 행정동 지도' })
-    expect(screen.getByRole('list', { name: '점수 구간' })).toHaveTextContent('80')
+    const legend = screen.getByRole('group', { name: '지도 범례' })
+    expect(legend).toHaveTextContent(/점수 낮음.*높음/)
+    expect(legend.querySelectorAll('.ramp > span')).toHaveLength(5)
+    // 경로가 없으면 경로 범례도 없다.
+    expect(legend).not.toHaveTextContent('지하철')
     expect(container.querySelector('.map')).toHaveClass('is-dimmed')
+  })
+
+  it('draws every subway line once, thin and clipped to the Seoul outline', async () => {
+    const { container } = setup({ areas: [] })
+    await waitFor(() => expect(container.querySelectorAll('path.line')).toHaveLength(16))
+    const two = container.querySelector('path.line[data-line="2"]')!
+    expect(two.getAttribute('stroke')?.toLowerCase()).toBe('#00a84d')
+    const context = container.querySelector('g.subway')!
+    const clipId = context.getAttribute('clip-path')!.match(/^url\(#(.+)\)$/)![1]
+    const clip = container.querySelector(`clipPath[id="${clipId}"]`)!
+    expect(clip.querySelectorAll('path')).toHaveLength(25)
+    expect(context).not.toHaveClass('is-muted')
+  })
+
+  it('shows only transfer stations at whole-city zoom and every station once zoomed in', async () => {
+    const { container, rerender } = setup({ areas: [] })
+    await waitFor(() => expect(container.querySelectorAll('circle.station')).toHaveLength(TRANSFERS.length))
+    expect(container.querySelectorAll('circle.station.is-transfer')).toHaveLength(TRANSFERS.length)
+
+    rerender(<SeoulMap areas={AREAS} selectedId={AREAS[0].adm_cd10} hoveredId={null} onSelect={vi.fn()} onHover={vi.fn()} onClear={vi.fn()} />)
+    expect(container.querySelectorAll('circle.station')).toHaveLength(STATIONS.length)
+  })
+
+  it('draws the selected route: dashed walks, ride legs in line colour over a casing with badges, a transfer marker and labels', async () => {
+    const area = routed(TWO_LINES)
+    const { container } = setup({ areas: [area], selectedId: area.adm_cd10, destination: { name: '동작역', lat: 37.5029, lng: 126.9802 } })
+    const route = await waitFor(() => {
+      const el = container.querySelector('g.route')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(route.querySelectorAll('path.route-walk')).toHaveLength(2)
+    const rides = Array.from(route.querySelectorAll('path.route-ride'))
+    expect(rides.map((p) => p.getAttribute('stroke')?.toLowerCase())).toEqual(['#00a84d', '#00a5de'])
+    expect(route.querySelectorAll('path.route-casing')).toHaveLength(2)
+    expect(Array.from(route.querySelectorAll('.route-badge text')).map((t) => t.textContent)).toEqual(['2', '4'])
+    expect(route.querySelectorAll('.route-transfer')).toHaveLength(1)
+    expect(route.querySelector('.route-origin')).not.toBeNull()
+    // 역 이름은 경로의 승차·환승·하차 역에만 단다.
+    const labels = Array.from(container.querySelectorAll('text.station-label')).map((t) => t.textContent)
+    expect(labels.sort()).toEqual(['낙성대', '동작', '사당'])
+    // 경로 밖 노선은 배경으로 물러난다.
+    expect(container.querySelector('g.subway')).toHaveClass('is-muted')
+    expect(screen.getByRole('group', { name: '지도 범례' })).toHaveTextContent(/도보.*지하철/)
+    expect(container.querySelector('.dest')).toHaveTextContent('동작역')
+  })
+
+  it('draws a walk-only route as one dashed walk to the destination', async () => {
+    const area = routed([{ mode: 'walk', minutes: 12 }], 'walk_only')
+    const { container } = setup({ areas: [area], selectedId: area.adm_cd10, destination: GANGNAM })
+    await waitFor(() => expect(container.querySelector('g.route')).not.toBeNull())
+    expect(container.querySelectorAll('g.route path.route-walk')).toHaveLength(1)
+    expect(container.querySelectorAll('g.route path.route-ride')).toHaveLength(0)
+  })
+
+  it('fits the whole route, destination included, when an area is selected', async () => {
+    const map = projectDongs(JSON.parse(geoRaw) as DongCollection)
+    const area = routed(TO_GANGNAM)
+    const { container } = setup({ areas: [area], selectedId: area.adm_cd10, destination: GANGNAM })
+    await waitFor(() => expect(container.querySelector('g.route')).not.toBeNull())
+    const [x, y, w, h] = screen.getByRole('img', { name: '서울 행정동 지도' }).getAttribute('viewBox')!.split(' ').map(Number)
+    for (const [px, py] of [map.project(GANGNAM.lng, GANGNAM.lat), map.byCode.get(NAKSEONGDAE)!.label]) {
+      expect(px).toBeGreaterThan(x)
+      expect(px).toBeLessThan(x + w)
+      expect(py).toBeGreaterThan(y)
+      expect(py).toBeLessThan(y + h)
+    }
+  })
+
+  it('animates the route drawing only when motion is allowed', async () => {
+    const area = routed(TO_GANGNAM)
+    // 테스트 환경에는 matchMedia가 없어 동작 줄이기로 본다: 바로 다 그린다.
+    const { container, unmount } = setup({ areas: [area], selectedId: area.adm_cd10, destination: GANGNAM })
+    await waitFor(() => expect(container.querySelector('g.route')).not.toBeNull())
+    expect(container.querySelector('g.route')).not.toHaveClass('is-drawing')
+    unmount()
+
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const again = setup({ areas: [area], selectedId: area.adm_cd10, destination: GANGNAM })
+    await waitFor(() => expect(again.container.querySelector('g.route')).toHaveClass('is-drawing'))
   })
 
   it('collapses overlapping lower-ranked pins to dots inside the overlay-free area; a tap reveals, a second tap selects', async () => {

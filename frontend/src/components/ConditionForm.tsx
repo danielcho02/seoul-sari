@@ -24,7 +24,7 @@ const FOCUSABLE = 'input:not([disabled]), select:not([disabled]), button:not([di
 
 const AREA_BANDS: readonly { value: AreaBand; label: string }[] = [
   { value: 'le33', label: '33㎡ 이하' },
-  { value: '33_60', label: '33~60㎡' },
+  { value: '33to60', label: '33~60㎡' },
   { value: 'gt60', label: '60㎡ 초과' },
 ]
 
