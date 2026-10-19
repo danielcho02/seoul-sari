@@ -86,6 +86,9 @@ Resources:
           PGUSER: sari_api
           PGPASSWORD: !Ref ApiDbPassword
           PGSSLMODE: require
+          # Lambda가 15초에 끊겨도 DB 쪽 쿼리는 계속 돈다. t3.micro를 지키려고 10초에 끊는다.
+          # 그룹 역할(sari_read)에 걸면 구성원에게 상속되지 않으므로 연결 옵션으로 건다.
+          PGOPTIONS: "-c statement_timeout=10000"
       Events:
         Proxy:
           Type: HttpApi
@@ -284,6 +287,8 @@ Resources:
           TargetOriginId: site
           ViewerProtocolPolicy: redirect-to-https
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+          # HSTS·X-Content-Type-Options·X-Frame-Options·Referrer-Policy (S3 웹사이트 모드에는 없다)
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # Managed-SecurityHeadersPolicy
 
 Outputs:
   ApiUrl:

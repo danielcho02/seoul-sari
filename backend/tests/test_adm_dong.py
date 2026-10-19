@@ -180,10 +180,16 @@ def test_moved_rep_point_outside_new_boundary_fails(migrated_db, tmp_path):
             _load(conn, _snapshot(tmp_path))
 
 
+def test_export_map_refuses_an_empty_table(migrated_db):
+    # 적재 전 실행하면 "features": null 지도가 조용히 써지던 문제
+    with psycopg.connect(migrated_db) as conn, pytest.raises(ValueError, match="행정동 수"):
+        export_map(conn)
+
+
 def test_export_map_has_attribution_and_all_dongs(migrated_db, tmp_path):
     with psycopg.connect(migrated_db) as conn:
         _load(conn, _snapshot(tmp_path))
-        collection = export_map(conn)
+        collection = export_map(conn, expected_dongs=3)
 
     assert collection["type"] == "FeatureCollection"
     assert "CC BY 4.0" in collection["attribution"]
