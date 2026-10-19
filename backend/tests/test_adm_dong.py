@@ -121,6 +121,65 @@ def test_sharp_row_drop_is_held_and_existing_rows_kept(migrated_db, tmp_path):
         assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 3
 
 
+def test_load_unit_records_the_table_checksum(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        result = _load(conn, _snapshot(tmp_path))
+        stored = conn.execute("SELECT row_count, checksum FROM load_unit").fetchone()
+
+    assert stored == (3, result.checksum)
+
+
+def test_rejects_duplicate_dong_codes(migrated_db, tmp_path):
+    dup = _feature("1111000001", "11010009", "11110", "종로구", "라동", _square(126.99, 37.57))
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(ValueError, match="중복"):
+            _load(conn, _snapshot(tmp_path, features=[*FEATURES, dup]), dongs=4)
+
+
+def test_rejects_eight_digit_code_in_ten_digit_field(migrated_db, tmp_path):
+    bad = _feature("11010001", "11010001", "11110", "종로구", "가동", _square(126.97, 37.57))
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(ValueError, match="코드 형식"):
+            _load(conn, _snapshot(tmp_path, features=[bad]), dongs=1)
+
+
+def test_rejects_degenerate_geometry(migrated_db, tmp_path):
+    line = [[[127.0, 37.5], [127.01, 37.5], [127.02, 37.5], [127.0, 37.5]]]
+    flat = _feature("1114000001", "11020001", "11140", "중구", "다동", line)
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(ValueError, match="빈 경계"):
+            _load(conn, _snapshot(tmp_path, features=[*FEATURES[:2], flat]))
+        assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 0
+
+
+def test_removing_a_mapped_dong_fails_with_a_clear_message(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        _load(conn, _snapshot(tmp_path))
+        conn.execute(
+            "INSERT INTO adm_beop_map VALUES ('1111000002', '1111010100', '가법정동', '2026-07-01')"
+        )
+        conn.commit()
+        without_dong2 = [FEATURES[0], FEATURES[2], FEATURES[3]]
+        with pytest.raises(ValueError, match="adm_beop_map"):
+            _load(
+                conn,
+                _snapshot(tmp_path, features=without_dong2, collected=date(2026, 10, 20)),
+                dongs=2,
+            )
+
+
+def test_moved_rep_point_outside_new_boundary_fails(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        _load(conn, _snapshot(tmp_path))
+        conn.execute(
+            "UPDATE adm_dong SET rep_point = 'SRID=4326;POINT(128 36)'::geometry,"
+            " rep_point_source = 'store_median' WHERE adm_cd10 = '1111000001'"
+        )
+        conn.commit()
+        with pytest.raises(ValueError, match="대표점"):
+            _load(conn, _snapshot(tmp_path))
+
+
 def test_export_map_has_attribution_and_all_dongs(migrated_db, tmp_path):
     with psycopg.connect(migrated_db) as conn:
         _load(conn, _snapshot(tmp_path))

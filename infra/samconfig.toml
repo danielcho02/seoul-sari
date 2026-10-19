@@ -1,4 +1,5 @@
-# 비밀값은 여기에 적지 않는다(docs/plan.md 3장). 키는 배포 때 --parameter-overrides로 넘긴다.
+# ASCII only: SAM CLI reads this file with the OS locale (cp949 on Korean Windows).
+# Never put secrets here (docs/plan.md section 3). Pass them with --parameter-overrides.
 version = 0.1
 
 [default.global.parameters]

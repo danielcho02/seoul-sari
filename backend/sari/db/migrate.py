@@ -4,6 +4,7 @@
 AWS: VPC 안 Lambda(handler)로 실행한다. RDS는 밖에서 접속할 수 없다.
 """
 
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from psycopg import sql
 logger = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+_LOCK_KEY = 0x5A_41_52_49  # "SARI", 마이그레이션 동시 실행 방지용 advisory lock 키
 
 # 로그인 사용자 → (권한 그룹, 비밀번호 환경변수). 비밀번호는 로그에 남기지 않는다.
 LOGIN_ROLES = {
@@ -26,19 +28,25 @@ LOGIN_ROLES = {
 def apply_migrations(conn: psycopg.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
     """미적용 파일을 이름순으로 한 트랜잭션에서 적용한다. 하나라도 실패하면 모두 되돌린다."""
     with conn.transaction():
+        # 동시에 두 번 실행되면 두 번째는 첫 번째가 끝날 때까지 기다린다(테이블 생성 전부터).
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations"
-            " (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
+            "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY,"
+            " sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
         )
-        # 동시에 두 번 실행되면 두 번째는 첫 번째가 끝날 때까지 기다린다.
-        conn.execute("LOCK TABLE schema_migrations IN EXCLUSIVE MODE")
-        done = {row[0] for row in conn.execute("SELECT name FROM schema_migrations")}
+        done = dict(conn.execute("SELECT name, sha256 FROM schema_migrations").fetchall())
         applied = []
         for path in sorted(migrations_dir.glob("*.sql")):
+            text = path.read_text(encoding="utf-8")
+            digest = hashlib.sha256(text.encode()).hexdigest()
             if path.name in done:
+                if done[path.name] != digest:
+                    raise RuntimeError(f"이미 적용한 마이그레이션이 바뀌었다: {path.name}")
                 continue
-            conn.execute(path.read_text(encoding="utf-8"))  # type: ignore[arg-type]
-            conn.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (path.name,))
+            conn.execute(text)  # type: ignore[arg-type]
+            conn.execute(
+                "INSERT INTO schema_migrations (name, sha256) VALUES (%s, %s)", (path.name, digest)
+            )
             applied.append(path.name)
     return applied
 

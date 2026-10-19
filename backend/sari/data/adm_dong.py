@@ -26,8 +26,11 @@ logger = logging.getLogger(__name__)
 SOURCE = "admdongkor"
 BASE_DATE = "2026-07-01"  # CLAUDE.md 데이터 규칙 3: 행정동 코드·경계 기준일 고정
 BOUNDARY_FILE = "HangJeongDong_ver20260701.geojson"
+# master는 바뀔 수 있으므로 ver20260701을 마지막으로 바꾼 커밋에 고정한다.
+SOURCE_COMMIT = "7360288277dfd12d74e54b959c59bdd66f852e3a"
 SOURCE_URL = (
-    "https://raw.githubusercontent.com/vuski/admdongkor/master/ver20260701/" + BOUNDARY_FILE
+    f"https://raw.githubusercontent.com/vuski/admdongkor/{SOURCE_COMMIT}/ver20260701/"
+    + BOUNDARY_FILE
 )
 EXPECTED_DONGS = 427
 EXPECTED_GU = 25
@@ -117,6 +120,26 @@ FROM adm_dong
 """
 
 
+_GEOMETRY_CHECK = """
+SELECT count(*) FILTER (WHERE NOT ST_IsValid(g)),
+       count(*) FILTER (WHERE ST_IsEmpty(ST_CollectionExtract(ST_MakeValid(g), 3)))
+FROM (SELECT ST_GeomFromGeoJSON(t) AS g FROM unnest(%s::text[]) AS t) s
+"""
+
+
+def _check_loaded(conn: psycopg.Connection, expected_rows: int) -> None:
+    rows, invalid, outside = conn.execute(
+        "SELECT count(*), count(*) FILTER (WHERE NOT ST_IsValid(geom)),"
+        " count(*) FILTER (WHERE NOT ST_Intersects(geom, rep_point)) FROM adm_dong"
+    ).fetchone()
+    if rows != expected_rows:
+        raise ValueError(f"적재 후 행 수 {rows}가 {expected_rows}와 다르다")
+    if invalid:
+        raise ValueError(f"보정 후에도 유효하지 않은 경계 {invalid}개")
+    if outside:
+        raise ValueError(f"대표점이 경계 밖에 있는 행정동 {outside}개(옮긴 대표점을 다시 확인)")
+
+
 def load_adm_dong(
     conn: psycopg.Connection,
     snapshot_dir: Path,
@@ -128,6 +151,8 @@ def load_adm_dong(
         raise ValueError(f"기준일이 {BASE_DATE}가 아니다: {manifest['base_date']}")
     rows = parse_seoul_dongs(files[BOUNDARY_FILE])
     gu_count = len({r.sgg_cd5 for r in rows})
+    if len({r.adm_cd10 for r in rows}) != len(rows) or len({r.adm_cd8 for r in rows}) != len(rows):
+        raise ValueError("행정동 코드 중복이 있다")
     if len(rows) != expected_dongs or gu_count != expected_gu:
         raise ValueError(
             f"행정동 수 {len(rows)}·구 수 {gu_count}가 "
@@ -146,23 +171,25 @@ def load_adm_dong(
             raise LoadHeldError(f"{SOURCE} {BASE_DATE}: 행 수 {before} → {len(rows)}")
 
         geometries = [r.geometry for r in rows]
-        repaired = conn.execute(
-            "SELECT count(*) FROM unnest(%s::text[]) AS g"
-            " WHERE NOT ST_IsValid(ST_GeomFromGeoJSON(g))",
-            (geometries,),
-        ).fetchone()[0]
+        repaired, empty = conn.execute(_GEOMETRY_CHECK, (geometries,)).fetchone()
+        if empty:
+            raise ValueError(f"보정하면 빈 경계가 되는 행정동 {empty}개")
+
+        codes = [r.adm_cd10 for r in rows]
+        orphans = conn.execute(
+            "SELECT DISTINCT adm_cd10 FROM adm_beop_map WHERE NOT (adm_cd10 = ANY(%s))", (codes,)
+        ).fetchall()
+        if orphans:
+            names = ", ".join(o[0] for o in orphans)
+            raise ValueError(f"사라지는 행정동이 adm_beop_map에 남아 있다: {names}")
+        # 코드가 바뀐 동(같은 adm_cd8)이 UNIQUE에 걸리지 않게 먼저 지운다.
+        conn.execute("DELETE FROM adm_dong WHERE NOT (adm_cd10 = ANY(%s))", (codes,))
         with conn.cursor() as cur:
             cur.executemany(
                 _UPSERT,
                 [(*_row_values(r), BASE_DATE, r.geometry) for r in rows],
             )
-        conn.execute(
-            "DELETE FROM adm_dong WHERE NOT (adm_cd10 = ANY(%s))", ([r.adm_cd10 for r in rows],)
-        )
-        invalid_sql = "SELECT count(*) FROM adm_dong WHERE NOT ST_IsValid(geom)"
-        invalid = conn.execute(invalid_sql).fetchone()[0]
-        if invalid:
-            raise ValueError(f"보정 후에도 유효하지 않은 경계 {invalid}개")
+        _check_loaded(conn, len(rows))
         checksum = conn.execute(_CHECKSUM).fetchone()[0]
         conn.execute(
             "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
