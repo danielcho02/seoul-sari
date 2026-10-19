@@ -9,4 +9,5 @@
 - [PRD](docs/PRD.md)
 - [개발 계획](docs/plan.md) — 단계별 PR, 수락 기준, 결정 대기 항목
 - [사전 조사 보고서 (2026-09-23)](docs/research/2026-09-23-feasibility.md)
-- [CLAUDE.md](CLAUDE.md) — 확정 기술 스택과 데이터 규칙
+- [CLAUDE.md](CLAUDE.md) — 확정 기술 스택, 데이터 규칙, 개발 명령어
+- [배포](docs/deploy.md) · [Learner Lab 환경 점검](docs/env-check.md)

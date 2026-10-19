@@ -1,0 +1,142 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: seoul-sari — API(HTTP API + Lambda)와 정적 사이트(S3, 선택적으로 CloudFront)
+
+Parameters:
+  LabRoleName:
+    Type: String
+    Default: LabRole
+    Description: Learner Lab은 IAM 역할을 만들 수 없으므로 모든 함수에 이 역할을 지정한다.
+  EnableCloudFront:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: Learner Lab에서 CloudFront 생성이 막히면 false로 두고 S3 정적 웹사이트(HTTP)를 쓴다.
+  DevOrigin:
+    Type: String
+    Default: ""
+    Description: 개발 스택에서만 http://localhost:5173 을 넣는다. 시연 스택은 비워 둔다.
+
+Conditions:
+  UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
+  UseWebsite: !Not [!Condition UseCloudFront]
+  HasDevOrigin: !Not [!Equals [!Ref DevOrigin, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [x86_64]
+    MemorySize: 512
+    Timeout: 15
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      CorsConfiguration:
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type]
+        MaxAge: 600
+        AllowOrigins: !If
+          - HasDevOrigin
+          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
+            - !Ref DevOrigin
+          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: sari.api.main.handler
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: !If
+        - UseCloudFront
+        - BlockPublicAcls: true
+          BlockPublicPolicy: true
+          IgnorePublicAcls: true
+          RestrictPublicBuckets: true
+        - BlockPublicAcls: true
+          BlockPublicPolicy: false
+          IgnorePublicAcls: true
+          RestrictPublicBuckets: false
+      WebsiteConfiguration: !If
+        - UseWebsite
+        - IndexDocument: index.html
+        - !Ref AWS::NoValue
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - !If
+            - UseCloudFront
+            - Sid: AllowCloudFrontRead
+              Effect: Allow
+              Principal: { Service: cloudfront.amazonaws.com }
+              Action: s3:GetObject
+              Resource: !Sub "${SiteBucket.Arn}/*"
+              Condition:
+                StringEquals:
+                  AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+            - Sid: AllowPublicWebsiteRead
+              Effect: Allow
+              Principal: "*"
+              Action: s3:GetObject
+              Resource: !Sub "${SiteBucket.Arn}/*"
+
+  SiteOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Condition: UseCloudFront
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-site"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: UseCloudFront
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt SiteOac.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+
+Outputs:
+  ApiUrl:
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  SiteUrl:
+    Value: !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
+  SiteBucketName:
+    Value: !Ref SiteBucket
+  DistributionId:
+    Condition: UseCloudFront
+    Value: !Ref Distribution

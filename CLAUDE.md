@@ -37,4 +37,9 @@
 
 ## 명령어
 
-코드가 생기면 추가한다.
+CI(`.github/workflows/ci.yml`)가 PR마다 아래 검사를 모두 돌린다. 배포는 `docs/deploy.md`.
+
+- 백엔드(`backend/`): `uv sync` · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
+- 의존성을 바꾸면: `uv export --no-dev --no-hashes --no-emit-project -o requirements.txt`(SAM 빌드용, CI가 일치를 검사한다)
+- 프런트(`frontend/`): `npm ci` · `npm run lint` · `npm test` · `npm run coverage` · `npm run build` · 개발 서버 `npm run dev`(`/health`를 8000으로 프록시)
+- 인프라(`infra/`): `sam validate --lint` · `sam build` · `sam deploy`
