@@ -1,6 +1,7 @@
 """S8a 실행기: 합성 DB에서 실제 추천 엔진으로 끝까지 돈다(실제 결과는 보지 않는다)."""
 
 import csv
+import dataclasses
 import json
 from collections import Counter
 
@@ -20,6 +21,7 @@ from sari.eval.protocol import Settings
 
 GRAPH = fx.build_graph()
 COMMUTE = CommuteData(GRAPH, fx.build_dong_walk(GRAPH))
+HELD = 2**40 + 99  # 검증용 시드(합성)
 FIXTURE_DESTINATIONS = ["서울대입구", "강남", "광화문", "교대", "사당"]
 SETTINGS = Settings(
     rate_pct={"le33": 6.0, "33to60": 5.0, "gt60": 4.0},
@@ -66,16 +68,43 @@ def simulated(seeded_dsn, world):
     return personas, results
 
 
-def test_budgets_are_the_new_monthly_rent_contracts_of_the_stats_period(seeded_dsn):
-    with psycopg.connect(seeded_dsn) as conn:
-        budgets = run.load_budgets(conn)
-
-    expected = [
+def _period_budgets():
+    return [
         (c.band, c.deposit_man, c.rent_man)
         for c in fx.CONTRACTS
         if c.rent_man > 0 and fx.date(2025, 9, 1) <= c.contract_date <= fx.date(2026, 8, 31)
     ]
-    assert Counter(tuple(b) for b in budgets) == Counter(expected)
+
+
+def test_budgets_are_the_new_monthly_rent_contracts_of_the_stats_period(seeded_dsn):
+    with psycopg.connect(seeded_dsn) as conn:
+        budgets = run.load_budgets(conn)
+
+    assert Counter(tuple(b) for b in budgets) == Counter(_period_budgets())
+
+
+def test_budgets_stay_inside_the_api_input_range(seeded_dsn, monkeypatch):
+    # 페르소나가 API에서 422가 될 예산을 받지 않게 API 상한 밖 계약은 표본에서 뺀다.
+    monkeypatch.setattr(run, "MAX_RENT_MAN", 60)
+    monkeypatch.setattr(run, "MAX_DEPOSIT_MAN", 1500)
+    with psycopg.connect(seeded_dsn) as conn:
+        budgets = run.load_budgets(conn)
+
+    assert budgets and all(b.max_rent <= 60 and b.max_deposit <= 1500 for b in budgets)
+
+
+def test_missing_engine_conversion_rate_stops_the_run(seeded_dsn, world, monkeypatch):
+    # 전환율이 없으면 엔진의 주거비 점수가 조용히 바뀐다(예산 비율만). 결과를 내지 않고 멈춘다.
+    real = run.fetch_area_facts
+
+    def without_rate(*args, **kwargs):
+        facts, src = real(*args, **kwargs)
+        return facts, dataclasses.replace(src, rate_pct=None, rate_month=None)
+
+    monkeypatch.setattr(run, "fetch_area_facts", without_rate)
+    persona = Persona("tuning-901", "SNU", "서울대입구", 37.4812, 126.9527, 1000, 60, 45, "le33")
+    with psycopg.connect(seeded_dsn) as conn, pytest.raises(ValueError, match="전환율"):
+        run.evaluate(conn, world, [persona], SETTINGS)
 
 
 def test_world_maps_stations_to_dongs_and_gus_to_neighbors(world):
@@ -163,6 +192,17 @@ def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
     assert set(charts) == {"light", "dark"} and set(charts["light"]) >= {"dominance", "kpi1"}
 
 
+def test_a_failed_export_leaves_no_partial_output(simulated, tmp_path, monkeypatch):
+    # 반쯤 쓴 검증용 폴더가 남으면 "한 번만" 검사가 다시 돌리는 것을 막는다. 다 만든 뒤에 쓴다.
+    personas, results = simulated
+    monkeypatch.setattr(run, "chart_specs", lambda *a: 1 / 0)
+
+    with pytest.raises(ZeroDivisionError):
+        run.write_results(tmp_path / "out", personas, results, summarize(results, SETTINGS))
+
+    assert not (tmp_path / "out").exists()
+
+
 # ── 명령행 ──────────────────────────────────────────────────
 
 
@@ -199,7 +239,7 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
         "RONE_RATE_MONTH": "2026-07",
         "BOK_BASE_RATE_PCT": 2.5,
         "MAX_COMMUTE_CHOICES": (30, 45),
-        "HELDOUT_SEED_SHA256": seed_digest(99),
+        "HELDOUT_SEED_SHA256": seed_digest(HELD),
         "KPI1_MARGIN_MAN": 5.0,
         "DESTINATIONS": tuple(FIXTURE_DESTINATIONS),
         "N_PERSONAS": 6,
@@ -210,7 +250,7 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_cli_runs_a_tuning_split(cli):
+def test_cli_runs_a_tuning_split_and_records_the_data_vintage(cli, capsys):
     out = cli / "tuning-1"
 
     assert run.main(["--split", "tuning", "--seed", "1", "--out", str(out)]) == 0
@@ -218,16 +258,29 @@ def test_cli_runs_a_tuning_split(cli):
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert summary["n_personas"] == 6
     assert summary["settings"]["split"] == "tuning" and summary["settings"]["seed"] == 1
+    # 페르소나 예산은 DB 내용에 달려 있어 어떤 데이터로 돌렸는지 함께 남긴다.
+    data = summary["data"]
+    assert data["rent_period"] == ["2025-09-01", "2026-08-31"]
+    assert data["engine_rate"] == {
+        "le33": {"month": "2026-07", "pct": 5.8},
+        "33to60": {"month": "2026-07", "pct": 5.2},
+        "gt60": {"month": "2026-07", "pct": 4.6},
+    }
+    assert data["rent_computed"] and data["scores_computed"]
+    assert data["graph_sha256"] == file_sha256(cli / "commute_graph_v1.json")
+    assert data["budget_pool"] == len(_period_budgets())
+    # 합성 폴리곤에서는 맞닿은 구가 없는 구가 있어 경고가 나온다(실데이터에서는 0개여야 한다).
+    assert "맞닿은 구가 없는 구" in capsys.readouterr().err
 
 
 def test_cli_refuses_the_heldout_seed_on_the_tuning_split(cli):
     with pytest.raises(ValueError, match="검증용 시드"):
-        run.main(["--split", "tuning", "--seed", "99", "--out", str(cli / "peek")])
+        run.main(["--split", "tuning", "--seed", str(HELD), "--out", str(cli / "peek")])
 
 
 def test_cli_runs_the_heldout_split_only_once(cli):
     out = cli / "heldout"
-    args = ["--split", "heldout", "--seed", "99", "--out", str(out)]
+    args = ["--split", "heldout", "--seed", str(HELD), "--out", str(out)]
 
     assert run.main(args) == 0
     with pytest.raises(SystemExit, match="한 번만"):

@@ -188,6 +188,8 @@ def test_decisions_follow_the_preregistered_rules():
     for b in ("B1", "B2", "B3"):
         assert decisions["kpi2_improved"][b] == (rone[b]["kpi2"]["ci"][1] < 0)
         assert decisions["kpi3_improved"][b] == (rone[b]["kpi3"]["ci"][0] > 0)
+    # KPI 1·2 판정은 추천이 나온 페르소나만 보므로 빈 추천 비율을 판정 옆에 함께 싣는다.
+    assert decisions["engine_empty_share"] == 0.25
     assert summary["settings"]["weights"] == protocol.ENGINE_WEIGHTS
 
 
@@ -298,6 +300,15 @@ def test_settings_take_the_legal_cap_as_bok_base_rate_plus_2pp(monkeypatch):
         protocol.FARE,
         protocol.N_PERSONAS,
     )
+
+
+@pytest.mark.parametrize("digest", ["0" * 63, "A" * 64, " " + "0" * 64])
+def test_settings_need_a_lowercase_hex_sha256_commitment(monkeypatch, digest):
+    # 대문자·공백이 섞이면 조정용 거부 비교가 조용히 꺼진다.
+    _fill(monkeypatch, HELDOUT_SEED_SHA256=digest)
+
+    with pytest.raises(ValueError, match="sha256"):
+        protocol.settings()
 
 
 def test_settings_need_a_rate_for_every_area_band(monkeypatch):

@@ -2,6 +2,7 @@
 
 import dataclasses
 import hashlib
+import re
 from collections import Counter
 
 import pytest
@@ -68,12 +69,28 @@ def test_tuning_path_refuses_the_committed_heldout_seed():
         _make("tuning", seed=42, heldout=seed_digest(42))
 
 
+HELD = 2**40 + 12345  # 보관자가 secrets.randbits(64)로 고른 것 같은 큰 시드
+
+
 def test_heldout_runs_only_with_the_committed_seed():
-    assert _make("heldout", seed=42, heldout=seed_digest(42))[0].id.startswith("heldout-")
+    assert _make("heldout", seed=HELD, heldout=seed_digest(HELD))[0].id.startswith("heldout-")
     with pytest.raises(ValueError, match="해시"):
-        _make("heldout", seed=41, heldout=seed_digest(42))
+        _make("heldout", seed=HELD + 1, heldout=seed_digest(HELD))
     with pytest.raises(ValueError, match="해시"):
-        _make("heldout", seed=42, heldout=None)
+        _make("heldout", seed=HELD, heldout=None)
+
+
+def test_heldout_seed_must_be_too_large_to_guess_from_its_hash():
+    # 작은 정수는 해시를 무차별 대입으로 되돌릴 수 있어 사전 등록이 무의미하다.
+    with pytest.raises(ValueError, match="2\\*\\*40"):
+        _make("heldout", seed=42, heldout=seed_digest(42))
+
+
+@pytest.mark.parametrize("split", ["tuning", "heldout"])
+def test_negative_seeds_are_rejected(split):
+    # random.Random(-s)는 Random(s)와 같은 수열이라 음수 시드로 검증용 페르소나를 우회할 수 있다.
+    with pytest.raises(ValueError, match="0 이상"):
+        _make(split, seed=-HELD, heldout=seed_digest(HELD))
 
 
 def test_tuning_runs_while_no_heldout_hash_is_committed():
@@ -91,7 +108,7 @@ def test_seed_digest_is_sha256_of_the_decimal_seed():
 
 def test_committed_hash_is_a_sha256_hex_digest_or_not_yet_set():
     digest = protocol.HELDOUT_SEED_SHA256
-    assert digest is None or (len(digest) == 64 and int(digest, 16) >= 0)
+    assert digest is None or re.fullmatch("[0-9a-f]{64}", digest)
 
 
 # ── 목적지: 공공데이터 역 이름(그래프) ──────────────────────
