@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 
 from sari.data.rent_clean import clean_rows
 
@@ -129,3 +130,50 @@ def test_malformed_rows_are_counted_not_loaded():
     assert len(rows) == 1
     assert report.invalid == 5
     assert report.total == 6
+
+
+def test_non_finite_or_overflowing_numbers_are_invalid_rows():
+    raws = [
+        raw_row(RENT_AREA="NaN"),
+        raw_row(RENT_AREA="abc"),
+        raw_row(RENT_AREA="Infinity"),
+        raw_row(RENT_AREA="1e7"),
+        raw_row(RENT_AREA="10000"),
+        raw_row(RTFE="99999999999"),
+        raw_row(GRFE="2147483648"),
+        raw_row(RENT_AREA="9999.99", RTFE="2147483647"),
+    ]
+
+    rows, report = clean_rows(raws, START, END)
+
+    assert [(r.area_m2, r.rent_man) for r in rows] == [(Decimal("9999.99"), 2147483647)]
+    assert report.invalid == 7
+
+
+def test_floor_and_build_year_parse_leniently():
+    raws = [
+        raw_row(FLR="2.0", ARCH_YR="2015.0"),
+        raw_row(FLR="B1", ARCH_YR="미상"),
+        raw_row(FLR="nan", ARCH_YR="1e20"),
+    ]
+
+    rows, report = clean_rows(raws, START, END)
+
+    assert [(r.floor, r.build_year) for r in rows] == [(2, 2015), (None, None), (None, None)]
+    assert report.invalid == 0
+
+
+def test_unknown_new_flag_is_counted_separately_from_renewal():
+    rows, report = clean_rows([raw_row(NEW_UPDT_YN="기타"), raw_row(FLR="9")], START, END)
+
+    assert len(rows) == 1
+    assert (report.renewal, report.unknown_flag) == (0, 1)
+
+
+def test_dedupe_ignores_non_business_fields_like_receipt_year():
+    raws = [raw_row(RCPT_YR="2026"), raw_row(RCPT_YR="2025", CTRT_PRD="")]
+
+    rows, report = clean_rows(raws, START, END)
+
+    assert len(rows) == 1
+    assert report.duplicate == 1
