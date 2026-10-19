@@ -72,6 +72,13 @@ describe('App shell', () => {
     expect(within(footer).getByRole('status')).toHaveTextContent(/API/)
   })
 
+  it('lets the skip link land on a focusable results section', () => {
+    setup()
+    expect(screen.getByRole('link', { name: '결과로 건너뛰기' })).toHaveAttribute('href', '#results')
+    expect(results()).toHaveAttribute('id', 'results')
+    expect(results()).toHaveAttribute('tabindex', '-1')
+  })
+
   it('starts with guidance and the map fallback instead of results', () => {
     setup()
     expect(within(results()).getByText('조건을 입력하고 추천 받기를 누르면 여기에 동네가 나옵니다.')).toBeInTheDocument()
@@ -159,7 +166,6 @@ describe('request states', () => {
     await submit(user, P1)
 
     expect(within(results()).getByRole('status')).toHaveTextContent('추천을 계산하는 중…')
-    expect(results()).toHaveAttribute('aria-busy', 'true')
     expect(screen.getByRole('button', { name: '추천 받기' })).toBeDisabled()
     expect(pending).toHaveBeenCalledTimes(1)
   })

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -74,6 +74,65 @@ describe('DestinationField with a Kakao JS key', () => {
     expect(onChange).toHaveBeenCalledWith({ label: '강남역 2호선', lat: 37.4979, lng: 127.0276 })
     expect(screen.getByText('선택한 목적지: 강남역 2호선')).toBeInTheDocument()
     expect(kakao.load).toHaveBeenCalledWith('js-key')
+    // 누른 결과 버튼이 사라져도 초점은 검색칸으로 돌아오고, 선택을 알린다.
+    expect(input).toHaveFocus()
+    expect(screen.getByRole('status')).toHaveTextContent('강남역 2호선을(를) 목적지로 골랐습니다.')
+  })
+
+  it('does not search on the Enter that commits Korean IME composition', async () => {
+    const { sdk, keywordSearch } = fakeSdk([[GANGNAM], 'OK'])
+    kakao.load.mockResolvedValue(sdk)
+    render(<Harness onChange={vi.fn()} />)
+
+    const input = await screen.findByRole('searchbox', { name: '목적지 검색' })
+    fireEvent.change(input, { target: { value: '강남' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(keywordSearch).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(keywordSearch).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a place without usable coordinates', async () => {
+    kakao.load.mockResolvedValue(fakeSdk([[{ ...GANGNAM, x: '', y: 'abc' }], 'OK']).sdk)
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness onChange={onChange} />)
+
+    await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '강남역{Enter}')
+    await user.click(await screen.findByRole('button', { name: /강남역 2호선 선택/ }))
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('좌표가 없는 장소입니다. 다른 결과를 고르세요.')
+  })
+
+  it('keeps only the latest search when callbacks arrive out of order', async () => {
+    const callbacks: ((data: unknown[], status: string) => void)[] = []
+    const keywordSearch = vi.fn((_q: string, cb: (data: unknown[], status: string) => void) => callbacks.push(cb))
+    const { sdk } = fakeSdk([[], 'OK'])
+    sdk.maps.services.Places = function Places() {
+      return { keywordSearch }
+    }
+    kakao.load.mockResolvedValue(sdk)
+    render(<Harness onChange={vi.fn()} />)
+
+    const input = await screen.findByRole('searchbox', { name: '목적지 검색' })
+    fireEvent.change(input, { target: { value: '강남' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.change(input, { target: { value: '광화문' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    callbacks[1]([{ ...GANGNAM, id: '2', place_name: '광화문역 5호선' }], 'OK')
+    callbacks[0]([GANGNAM], 'OK')
+
+    expect(await screen.findByRole('button', { name: /광화문역 5호선 선택/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /강남역 2호선 선택/ })).not.toBeInTheDocument()
+  })
+
+  it('offers the preset stations while the SDK is still loading', async () => {
+    kakao.load.mockReturnValue(new Promise(() => {}))
+    render(<Harness onChange={vi.fn()} />)
+
+    expect(screen.getByRole('combobox', { name: '목적지' })).toBeInTheDocument()
+    expect(screen.getByText(/장소 검색을 준비하는 중/)).toBeInTheDocument()
   })
 
   it('tells the user when nothing matches', async () => {

@@ -47,6 +47,21 @@ describe('loadKakao', () => {
     await expect(first).resolves.toBe(kakao)
   })
 
+  it('gives up after a timeout when the SDK never calls back', async () => {
+    vi.useFakeTimers()
+    try {
+      const { loadKakao, KAKAO_LOAD_TIMEOUT_MS } = await freshModule()
+      const first = loadKakao('k')
+      const outcome = expect(first).rejects.toThrow('카카오 지도 SDK를 불러오지 못했습니다.')
+      await vi.advanceTimersByTimeAsync(KAKAO_LOAD_TIMEOUT_MS)
+      await outcome
+      expect(sdkScript()).toBeNull()
+      expect(loadKakao('k')).not.toBe(first)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('rejects and allows a retry when the script fails to load', async () => {
     const { loadKakao } = await freshModule()
     const first = loadKakao('k')
