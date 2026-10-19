@@ -3,7 +3,7 @@
 금액은 만원, 시간은 분, 비율은 0~1이다. 요청은 엄격하게 받는다(모르는 필드·문자열 숫자·NaN 거부).
 """
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -13,6 +13,11 @@ from sari.recommend import EmptyReason, Fallback
 
 AreaBand = Literal["le33", "33to60", "gt60"]  # rent_contract.area_band와 같은 값
 HousingType = Literal["apartment", "officetel", "rowhouse", "detached"]
+# 프런트 노선 id(노선 색·범례 키). sari.commute.sources.FRONTEND_LINE_IDS와 같아야 한다(테스트).
+LineId = Literal[
+    "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "신분당", "경의중앙", "공항철도", "수인분당", "경춘", "우이신설", "신림",
+]  # fmt: skip
 ErrorCode = Literal[
     "VALIDATION_ERROR",  # 422 입력 검증 실패·깨진 JSON
     "NOT_FOUND",  # 404
@@ -102,10 +107,38 @@ class Rent(BaseModel):
     source: Literal["median"] = Field(description="D5: 12개월 중앙값. S7a 모델이 붙으면 늘어난다")
 
 
+class WalkLeg(BaseModel):
+    mode: Literal["walk"]
+    minutes: int
+    to_station: str | None = Field(None, description="첫 도보면 승차역, 아니면 null")
+    from_station: str | None = Field(None, description="마지막 도보면 하차역, 아니면 null")
+
+
+class RideLeg(BaseModel):
+    mode: Literal["ride"]
+    line: LineId
+    from_station: str
+    to_station: str
+    stops: int = Field(description="역 사이 이동 수")
+    minutes: int = Field(description="그 노선 평균 대기(배차 절반) + 차내 시간")
+
+
+class TransferLeg(BaseModel):
+    mode: Literal["transfer"]
+    station: str
+    minutes: int = Field(description="환승 통로 도보 + 체감 페널티(새 노선 대기는 다음 ride)")
+
+
+Leg = Annotated[WalkLeg | RideLeg | TransferLeg, Field(discriminator="mode")]
+
+
 class Commute(BaseModel):
     minutes: int
     transfers: int = Field(description="walk_only면 0")
     mode: Mode = Field(description="subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다")
+    legs: list[Leg] = Field(
+        description="경로. 정수 분의 합 = minutes(최대 나머지 반올림). walk_only면 walk 하나"
+    )
 
 
 class NearestStation(BaseModel):
