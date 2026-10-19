@@ -1,0 +1,67 @@
+# 수집·적재 파이프라인(운영) TDD 근거 (2026-10-19)
+
+브랜치 `feat/ops-load-pipeline`(기준 `origin/feat/s4-area-api`). 실제로 돌린 명령과 결과만 적는다. AWS에는 배포하지 않았다(자격 증명 없음).
+
+## 출처와 범위
+
+- 계획: `docs/plan.md` 3장(수집 위치, NAT 없음, 원본 스냅샷, 운영 장치)과 S1a 산출물 "공통 수집·적재 뼈대"(S1b로 미룸). 이번은 키 없이 되는 부분이다.
+- 코디네이터 지시: 적재 Lambda 크기(메모리 파라미터 기본 3008MB, `/tmp` 2048MB, 900초), D7=A(수집 스케줄은 EventBridge 규칙 `Type: Schedule`, 기본 꺼짐), 리뷰 MEDIUM 6건.
+- 스킬: `ecc:tdd-workflow`, `ecc:python-testing`, `ecc:python-patterns`, `ecc:error-handling`, `ecc:security-review`, `ecc:deployment-patterns`, `ecc:verification-loop`, `ecc:git-workflow`.
+
+## 사용자 여정
+
+1. 데이터 담당은 국내 PC에서 만든 스냅샷을 S3 `raw/`에 올리면 손대지 않아도 RDS에 들어가길 원한다.
+2. 운영자는 적재가 실패하면 알람과 DLQ로 알고, 원인을 본 뒤 다시 돌리길 원한다.
+3. 운영자는 키·수집 코드가 없을 때 스케줄이 아무것도 부르지 않길 원한다.
+
+## RED → GREEN
+
+| 차례 | 커밋 | 명령 | 결과 |
+|---|---|---|---|
+| 1 RED | `57d6755` | `uv run pytest -q tests/test_load_handler.py tests/test_collect_handler.py` | 수집 단계 오류 2개: `ModuleNotFoundError: No module named 'sari.jobs'` (모듈이 없어서 나는 RED. 동작별 런타임 RED는 아니다) |
+| 1 GREEN | `839c0b3` | 같은 명령 | 41 passed |
+| 2 RED(리뷰) | `0bafe3d` | `uv run pytest -q tests/test_load_handler.py tests/test_snapshot.py` | `test_load_handler.py` 4 failed(빠진 S3 객체가 `FileNotFoundError`, JSON 객체가 아닌 manifest 3종이 `AttributeError`), `test_snapshot.py` `ImportError: cannot import name 'FILE_RE'` |
+| 2 GREEN(리뷰) | 이 문서와 같은 커밋 | 같은 명령 + 수집 테스트 | 55 passed |
+
+인코딩된 키 테스트(`test_handler_url_decodes_the_key_before_loading`)는 처음부터 통과했다. 버그 재현이 아니라 URL 디코드를 지우지 못하게 하는 회귀 방지다.
+
+## 보장 표
+
+| # | 보장 | 테스트 | 종류 | 결과 |
+|---|---|---|---|---|
+| 1 | `raw/<출처>/<YYYY-MM-DD>/manifest.json`만 받는다. `..`·절대 경로·하위 폴더·대문자·없는 날짜(2026-02-30)·백슬래시·끝 줄바꿈·`derived/` 거부 | `test_parse_key_*` | 단위 | PASS |
+| 2 | 키를 URL 디코드한 뒤 검사한다. 인코딩된 정상 키는 적재하고 `%2E%2E` 우회는 거부한다 | `test_handler_url_decodes_the_key_before_loading`, `test_handler_rejects_url_encoded_traversal` | 단위 | PASS |
+| 3 | 출처 → 적재기 표(5개)와, DB에 넣지 않는 지하철 그래프 원천 4개 | `test_dispatch_table_maps_each_source_to_its_loader`, `test_graph_sources_are_known_but_not_loaded_into_the_db` | 단위 | PASS |
+| 4 | 그래프 원천은 받지도 연결하지도 않고 건너뛴다. 모르는 출처는 받기 전에 실패한다 | `test_graph_source_is_skipped_without_download_or_db`, `test_unknown_source_fails_before_download` | 단위 | PASS |
+| 5 | manifest가 JSON 객체가 아니거나, 출처·수집일이 키와 다르거나, 파일 목록이 비었거나 목록이 아니거나 이름이 규칙(`FILE_RE`) 밖이면 데이터 파일을 받기 전에 실패한다 | `test_manifest_that_is_not_a_json_object_is_rejected`, `test_manifest_must_match_its_key`, `test_manifest_file_list_is_validated_before_download` | 단위 | PASS |
+| 6 | manifest를 먼저 받고 거기 적힌 파일만 `raw/<출처>/<수집일>/` 모양 폴더로 받는다. 로그에 파일 수·바이트·manifest 행 수·적재 결과가 남는다. 결과는 JSON이다 | `test_downloads_snapshot_calls_loader_and_cleans_tmp`, `test_handler_decodes_key_and_returns_json` | 단위 | PASS |
+| 7 | 적재기 오류(`LoadHeldError`, `RentLoadError`, DB 오류)를 감싸지 않고 그대로 올린다. 연결을 닫고 `/tmp`를 지운다 | `test_loader_errors_propagate_and_tmp_is_cleaned` | 단위 | PASS |
+| 8 | S3 객체가 없으면(manifest를 먼저 올린 경우 등) `s3://버킷/키`를 적은 `RuntimeError`로 실패하고 원래 오류를 원인으로 잇는다. `/tmp`를 지운다 | `test_missing_data_file_fails_and_cleans_tmp` | 단위 | PASS |
+| 9 | 핸들러가 루트 로거를 INFO로 올린다. Records 없는 이벤트는 거부한다 | `test_handler_decodes_key_and_returns_json`, `test_handler_rejects_event_without_records` | 단위 | PASS |
+| 10 | 끝에서 끝: 가짜 S3 → 진짜 `load_amenity` → `sari_loader` 역할로 DB. `load_unit.snapshot`이 `raw/sbiz_store/2026-10-19`다 | `test_end_to_end_amenity_snapshot_loads_as_loader_role` | 통합(PostGIS) | PASS |
+| 11 | 스냅샷 이름 규칙은 공개(`SOURCE_RE`, `FILE_RE`)이고 전체 일치로 검사한다(끝 줄바꿈 거부) | `test_snapshot.py` `test_write_snapshot_rejects_unsafe_names`, `test_name_rules_are_public_for_the_load_handler` | 단위 | PASS |
+| 12 | 수집 뼈대: 키가 없거나 비면 네트워크를 부르지 않는다. 키가 있으면 수집 코드가 생길 때까지 `NotImplementedError`로 실패한다 | `test_collect_handler.py` | 단위 | PASS |
+
+S3는 moto 대신 `download_file`만 흉내 내는 가짜를 쓴다. 핸들러가 쓰는 S3 API가 그것 하나뿐이다.
+
+## 인프라 검증 (테스트 코드 없음)
+
+- `uvx cfn-lint infra/template.yaml`: 종료 코드 0(`--with aws-sam-translator`로도 0).
+- `sam validate --lint --template infra/template.yaml`(`uvx --from aws-sam-cli`): "is a valid SAM Template".
+- `sam build --template infra/template.yaml`: Build Succeeded. 함수 패키지마다 33MB(압축 해제 한도 250MB). `sari/jobs`가 들어 있고, boto3는 런타임 것을 쓰므로 묶이지 않는다.
+- SAM 변환 결과를 직접 확인(스크래치 스크립트, 커밋 안 함):
+  - 처음 쓴 `Enabled: !If [...]`는 변환 뒤 `State: ENABLED`로 고정됐다. 기본값에서 스케줄이 켜지는 버그였다. `State: !If [SchedulesOn, ENABLED, DISABLED]`로 고치고 `Fn::If`가 남는 것을 확인했다.
+  - `DataBucket`의 알림은 prefix `raw/`, suffix `manifest.json`이다. 권한(`SourceAccount`만)에만 의존해 순환 참조가 없다.
+  - `LoadFunctionEventInvokeConfig`: 재시도 0, 실패하면 `LoadDlq`로 간다.
+- 리뷰 반영(MEDIUM 6건): 키 없는 스케줄을 막는 `Rules`(`SchedulesNeedApiKey`), HTTPS가 아니면 막는 `DataBucketPolicy`, 수집 Lambda 재시도 0, 이름 규칙 공개, URL 디코드 주석과 테스트, `download_file` 오류 감싸기와 JSON 객체 검사.
+- 고르지 않은 것: 이벤트 버킷을 `DATA_BUCKET` 환경변수와 비교하는 일(LOW). 버킷 이름을 적재 함수 환경변수에 넣으면 버킷 알림 → 함수 → 버킷의 순환 참조가 생긴다. 같은 계정 버킷만 함수를 부를 수 있다(`SourceAccount`).
+
+## 커버리지와 남은 빈틈
+
+- 커밋 직전(S4 병합 뒤) `uv run pytest -q -rf --cov=sari --cov-fail-under=80`(TEST_DATABASE_URL 설정): 432 passed, 1 skipped, 실패 0. 전체 95.97%, `sari/jobs` 100%, `sari/data/snapshot.py` 97%. `ruff check`, `ruff format --check`, `pyright sari`는 모두 오류 0.
+- 배포하지 않아 확인하지 못한 것:
+  1. LabRole에 `sqs:SendMessage`(실패 목적지) 권한이 있는지.
+  2. 3008MB 메모리가 허용되는지(Learner Lab 안내서에 Lambda 메모리·`/tmp` 한도가 없다).
+  3. `ReservedConcurrentExecutions` 1이 받아들여지는지. 계정 동시 실행 한도가 10이면 예약이 하나도 안 되므로 `LoaderReservedConcurrency=off`로 배포한다(docs/deploy.md).
+  4. 실제 S3 이벤트, DLQ 메시지 형식, 알람 상태 전이.
+- 첫 전체 실행에서 실패 1건이 나왔다가 바로 다시 돌린 `--lf`와 전체 재실행(391 passed)에서는 재현되지 않았다. 어느 테스트였는지 기록하지 못했다.

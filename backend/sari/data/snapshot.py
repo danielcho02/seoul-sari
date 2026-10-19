@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 MANIFEST = "manifest.json"
-_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# fullmatch로 쓴다(`$`는 끝 줄바꿈 앞에서도 맞는다). 적재 Lambda도 같은 규칙으로 S3 키를 검사한다.
+SOURCE_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _sha256(data: bytes) -> str:
@@ -30,10 +31,10 @@ def write_snapshot(
     base_date: str,
     row_count: int,
 ) -> Path:
-    if not _SOURCE_RE.match(source):
+    if not SOURCE_RE.fullmatch(source):
         raise ValueError(f"출처 이름이 규칙에 맞지 않는다: {source!r}")
     for name in files:
-        if not _FILE_RE.match(name) or name == MANIFEST:
+        if not FILE_RE.fullmatch(name) or name == MANIFEST:
             raise ValueError(f"파일 이름이 규칙에 맞지 않는다: {name!r}")
 
     folder = root / "raw" / source / collected.isoformat()
@@ -59,7 +60,7 @@ def read_snapshot(folder: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
     manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     files = {}
     for name, digest in manifest["files"].items():
-        if not _FILE_RE.match(name):
+        if not FILE_RE.fullmatch(name):
             raise ValueError(f"manifest의 파일 이름이 규칙에 맞지 않는다: {name!r}")
         data = (folder / name).read_bytes()
         if _sha256(data) != digest:

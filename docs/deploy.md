@@ -132,7 +132,8 @@ aws cloudwatch describe-alarms --alarm-name-prefix seoul-sari --query "MetricAla
 - D7(A)에 따라 EventBridge Scheduler(`ScheduleV2`) 대신 **EventBridge 규칙**(SAM `Type: Schedule`)을 쓴다. 규칙은 Lambda 리소스 정책으로 함수를 부르므로 역할이 필요 없다. Scheduler는 `scheduler.amazonaws.com`이 맡을 역할이 필요한데, Learner Lab은 역할을 만들 수 없고 LabRole의 신뢰 정책은 확인되지 않았다.
 - 기본값은 꺼짐(`EnableSchedules=false`)이다. 일정은 UTC `cron(0 21 L * ? *)`, 곧 KST 매월 1일 06:00이다.
 - 지금 수집 Lambda(VPC 밖)는 뼈대다. 키가 없으면 아무것도 부르지 않고 `{"status": "skipped"}`로 끝난다. 키만 넣으면 수집 코드가 없다는 오류로 끝난다(알람).
-- 켜는 조건: S1b 수집 코드 병합, `.env`의 `SEOUL_OPEN_API_KEY`, 수동 호출 1회 성공. 키와 스케줄 값은 배포할 때마다 함께 준다.
+- 켜는 조건: S1b 수집 코드 병합, `.env`의 `SEOUL_OPEN_API_KEY`, 수동 호출 1회 성공. 키와 스케줄 값은 배포할 때마다 함께 준다. 키 없이 `EnableSchedules=true`를 주면 템플릿 규칙(`SchedulesNeedApiKey`)이 배포를 막는다.
+- 수집이 실패해도 Lambda가 다시 부르지 않는다(재시도 0, 외부 API 호출 한도 보호). `CollectErrorsAlarm`을 보고 위 `invoke`로 다시 돌린다.
 
 ```bash
 sam deploy --parameter-overrides <2장의 비밀번호 세 개> "SeoulOpenApiKey=$(env_get SEOUL_OPEN_API_KEY)" EnableSchedules=true
