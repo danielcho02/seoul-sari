@@ -7,6 +7,7 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 from sari.data.rent import SOURCE, load_rent, refresh_rent_stats
+from sari.data.rent import main as rent_main
 from sari.data.snapshot import write_snapshot
 from sari.db.migrate import ensure_login_role
 from tests.test_rent_clean import raw_row
@@ -304,3 +305,67 @@ def test_api_role_reads_rent_tables_but_cannot_write(migrated_db):
             assert c.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0  # noqa: S608
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(f"DELETE FROM {table}")  # noqa: S608
+
+
+def test_gu_fallback_uses_dong_code_prefix_not_sgg_column(conn, tmp_path):
+    conn.execute("UPDATE adm_dong SET sgg_cd5 = '11999' WHERE adm_cd10 = '1111051500'")
+    conn.commit()
+    load_rent(conn, _snapshot(tmp_path, _boundary_rows()))
+
+    assert _stats(conn)[("1111051500", "le33")] == ("gu", 30, False)
+
+
+def test_contracts_with_unmapped_beop_are_counted(conn, tmp_path):
+    rows = [
+        contract("1114010300", "20260510", 50),
+        contract("1111099900", "20260510", 50),  # 매핑표에 없는 법정동
+        contract("1111099900", "20260910", 50),  # 통계 기간 밖
+    ]
+
+    result = load_rent(conn, _snapshot(tmp_path, rows), min_n=1)
+
+    assert result.unmapped == 1
+    assert _stats(conn)[("1114052000", "le33")] == ("dong", 1, False)
+
+
+def test_held_month_keeps_previous_stats_and_cli_exits_nonzero(
+    conn, migrated_db, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    may = [contract("1114010300", "20260510", 50) for _ in range(10)]
+    rent_main(["load", str(_snapshot(tmp_path, may))])
+
+    later = date(2026, 11, 19)
+    june = [contract("1114010300", "20260610", 60) for _ in range(3)]
+    folder = _snapshot(tmp_path, may[:4] + june, collected=later)
+    with pytest.raises(SystemExit) as exc:
+        rent_main(["load", str(folder)])
+
+    assert exc.value.code == 1
+    # 5월은 직전 10건 그대로, 6월 3건이 더해져 서울 값 n = 13
+    assert _stats(conn)[("1114052000", "le33")] == ("seoul", 13, False)
+
+
+def test_jeonse_only_contracts_produce_no_stats(conn, tmp_path):
+    rows = [contract("1114010300", "20260510", 0, 30000, RENT_SE="전세") for _ in range(3)]
+
+    load_rent(conn, _snapshot(tmp_path, rows), min_n=1)
+
+    assert conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0] == 3
+    assert conn.execute("SELECT count(*) FROM rent_stats").fetchone()[0] == 0
+
+
+def test_blank_new_flag_rows_load_only_when_included(conn, tmp_path):
+    rows = [contract("1114010300", "20260510", 50), contract("1114010300", "20260510", 60)]
+    rows[1]["NEW_UPDT_YN"] = ""
+    folder = _snapshot(tmp_path, rows)
+
+    default = load_rent(conn, folder)
+    included = load_rent(conn, folder, include_blank_flag=True)
+
+    assert (default.rows, default.report.blank_flag) == (1, 1)
+    assert included.rows == 2
+    assert (
+        conn.execute("SELECT count(*) FROM rent_contract WHERE new_renewal IS NULL").fetchone()[0]
+        == 1
+    )
