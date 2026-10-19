@@ -6,6 +6,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from mangum import Mangum
 
+from sari.db.rows import fetch_one
+
 logger = logging.getLogger(__name__)
 
 # 스키마·Swagger UI는 로컬에서만 연다(SARI_ENABLE_DOCS=1). 배포본은 docs/api/openapi.json을 본다.
@@ -27,15 +29,21 @@ def health() -> dict[str, str]:
 
 
 @app.get("/health/db", response_model=None)
-def health_db() -> dict[str, str] | JSONResponse:
+def health_db() -> dict[str, str | int] | JSONResponse:
     try:
         with psycopg.connect(os.environ.get("DATABASE_URL", ""), connect_timeout=3) as conn:
-            version = conn.execute("SELECT postgis_lib_version()").fetchone()[0]
-    except psycopg.Error:
+            # 마이그레이션 전이면 쓸 수 없는 DB다. 읽기 전용 사용자도 to_regclass는 볼 수 있다.
+            (migrated,) = fetch_one(conn, "SELECT to_regclass('public.adm_dong') IS NOT NULL")
+            if not migrated:
+                return JSONResponse({"status": "not_migrated"}, status_code=503)
+            (version,) = fetch_one(conn, "SELECT postgis_lib_version()")
+            (dongs,) = fetch_one(conn, "SELECT count(*) FROM adm_dong")
+    except (psycopg.Error, LookupError):
         # 접속 정보가 응답에 새지 않게 로그에만 남긴다.
         logger.exception("db health check failed")
         return JSONResponse({"status": "error"}, status_code=503)
-    return {"status": "ok", "postgis": version}
+    # 적재 전(0)에도 200이다. 행정동 수는 판단이 아니라 보고용이다.
+    return {"status": "ok", "postgis": version, "adm_dong": dongs}
 
 
 handler = Mangum(app, lifespan="off")

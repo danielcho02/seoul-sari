@@ -20,6 +20,17 @@ def test_health_db_returns_postgis_version(migrated_db, monkeypatch):
     assert res.status_code == 200
     assert res.json()["status"] == "ok"
     assert res.json()["postgis"].startswith("3.")
+    # 적재 전에도 200이다. 행정동 수는 상태 판단이 아니라 보고용이다.
+    assert res.json()["adm_dong"] == 0
+
+
+def test_health_db_reports_an_unmigrated_database(empty_db, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", empty_db)
+
+    res = client.get("/health/db")
+
+    assert res.status_code == 503
+    assert res.json() == {"status": "not_migrated"}
 
 
 def test_health_db_returns_503_without_leaking_details(monkeypatch):
