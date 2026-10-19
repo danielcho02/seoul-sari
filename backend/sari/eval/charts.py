@@ -60,6 +60,14 @@ def _spec(
     axis: dict[str, Any] = {"title": x_title, "grid": True}
     if x_format:
         axis["format"] = x_format
+    # 행 축은 데이터 층에만 둔다. 위에 두면 기준선 층이 물려받아 행마다 짧게 끊겨 그려진다.
+    y = {
+        "field": "row",
+        "type": "nominal",
+        "sort": None,
+        "title": None,
+        "axis": {"labelLimit": 260},
+    }
     layers: list[dict[str, Any]] = [
         {  # 95% 신뢰구간
             "mark": {"type": "rule", "color": t["series"], "strokeWidth": 2},
@@ -72,6 +80,7 @@ def _spec(
                     "axis": axis,
                 },
                 "x2": {"field": "hi"},
+                "y": y,
             },
         },
         {  # 평균(점 + 2px 바탕색 테두리)
@@ -84,12 +93,13 @@ def _spec(
                 "stroke": t["surface"],
                 "strokeWidth": 2,
             },
-            "encoding": {"x": {"field": "estimate", "type": "quantitative", "axis": None}},
+            "encoding": {"x": {"field": "estimate", "type": "quantitative", "axis": None}, "y": y},
         },
         {  # 직접 라벨(글자색)
             "mark": {"type": "text", "dy": -14, "fontSize": 12, "color": t["ink2"]},
             "encoding": {
                 "x": {"field": "estimate", "type": "quantitative", "axis": None},
+                "y": y,
                 "text": {"field": "label"},
             },
         },
@@ -109,15 +119,6 @@ def _spec(
         "width": 480,
         "height": {"step": 44},
         "data": {"values": [r for r in rows if r is not None]},
-        "encoding": {
-            "y": {
-                "field": "row",
-                "type": "nominal",
-                "sort": None,
-                "title": None,
-                "axis": {"labelLimit": 260},
-            },
-        },
         "layer": layers,
         "config": {
             "font": FONT,

@@ -4,6 +4,7 @@
 정해야 하는 값이고, settings()가 비어 있는 이름을 모두 알리며 실행을 막는다.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -86,6 +87,9 @@ def settings() -> Settings:
         raise ValueError(f"계획서에서 아직 정하지 않은 값: {', '.join(missing)}")
     if set(rates) != set(AREA_BANDS):
         raise ValueError(f"전환율은 면적 구간 {AREA_BANDS} 모두에 있어야 한다: {sorted(rates)}")
+    # 대문자·공백이 섞이면 조정용 경로의 해시 비교가 조용히 꺼진다
+    if not re.fullmatch("[0-9a-f]{64}", HELDOUT_SEED_SHA256 or ""):
+        raise ValueError("HELDOUT_SEED_SHA256은 소문자 16진수 sha256(64자)이어야 한다")
     low, high = COMMUTE_RANGE
     if not choices or any(not low <= c <= high for c in choices):
         raise ValueError(f"최대 통근 후보는 {low}~{high}분이어야 한다: {choices}")

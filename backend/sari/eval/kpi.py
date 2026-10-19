@@ -162,9 +162,13 @@ def _judge(stat: Mapping[str, Any], rule: Callable[[list[float]], bool]) -> bool
     return None if stat["ci"] is None else rule(stat["ci"])
 
 
-def _decisions(rone: Mapping[str, Any], s: Settings) -> dict[str, Any]:
-    """트레이드오프형 성공 기준(D6): KPI 1은 가장 싼 기준선 대비 +X1 이내, KPI 2·3은 개선."""
+def _decisions(rone: Mapping[str, Any], s: Settings, empty_share: float) -> dict[str, Any]:
+    """트레이드오프형 성공 기준(D6): KPI 1은 가장 싼 기준선 대비 +X1 이내, KPI 2·3은 개선.
+
+    KPI 1·2 판정은 추천이 나온 페르소나만 보므로 빈 추천 비율을 판정 옆에 항상 싣는다.
+    """
     return {
+        "engine_empty_share": empty_share,
         "kpi1_within_margin": _judge(
             rone["cheapest"]["kpi1"], lambda ci: ci[1] <= s.kpi1_margin_man
         ),
@@ -197,12 +201,13 @@ def summarize(results: Sequence[PersonaResult], s: Settings) -> dict[str, Any]:
     if not results:
         raise ValueError("요약할 페르소나 결과가 없다")
     rone = _scenario(results, s, cap=False)
+    empty = sum(r.arms["engine"] is None for r in results)
     return {
         "n_personas": len(results),
-        "engine_empty": sum(r.arms["engine"] is None for r in results),
+        "engine_empty": empty,
         "baseline_empty": {b: sum(r.arms[b] is None for r in results) for b in BASELINES},
         "rone": rone,
         "legal_cap": _scenario(results, s, cap=True),
-        "decisions": _decisions(rone, s),
+        "decisions": _decisions(rone, s, empty / len(results)),
         "settings": _settings_echo(s),
     }
