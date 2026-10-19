@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import HealthStatus from './HealthStatus'
 
@@ -39,39 +39,25 @@ describe('HealthStatus', () => {
     expect(await screen.findByText('API 정상')).toBe(region)
   })
 
-  it('shows an error when the body is not {"status":"ok"}', async () => {
-    mockFetch(async () => Response.json({ status: 'down' }))
-
-    render(<HealthStatus />)
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('예상하지 못한 응답')
-  })
-
-  it('shows a timeout message when the API does not answer in time', async () => {
-    mockFetch(async () => {
+  // 화면이 열릴 때마다 저절로 하는 확인이라 경고(alert)로 띄우지 않는다. 회색 점 + "API 오프라인", 자세한 이유는 title에.
+  it.each([
+    ['the body is not {"status":"ok"}', async () => Response.json({ status: 'down' }), '예상하지 못한 응답'],
+    ['the API does not answer in time', async () => {
       throw new DOMException('signal timed out', 'TimeoutError')
-    })
-
-    render(<HealthStatus />)
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('응답 시간 초과')
-  })
-
-  it('shows an error when the API returns a non-2xx status', async () => {
-    mockFetch(async () => new Response('boom', { status: 500 }))
-
-    render(<HealthStatus />)
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 500')
-  })
-
-  it('shows an error when the network request fails', async () => {
-    mockFetch(async () => {
+    }, '응답 시간 초과'],
+    ['the API returns a non-2xx status', async () => new Response('boom', { status: 500 }), 'HTTP 500'],
+    ['the network request fails', async () => {
       throw new TypeError('Failed to fetch')
-    })
+    }, 'Failed to fetch'],
+  ] as const)('shows a neutral offline status when %s', async (_, impl, detail) => {
+    mockFetch(impl)
 
     render(<HealthStatus />)
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch')
+    const status = screen.getByRole('status')
+    await waitFor(() => expect(status).toHaveTextContent('API 오프라인'))
+    expect(status).toHaveAttribute('title', `API 연결 실패: ${detail}`)
+    expect(status).toHaveClass('is-offline')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
