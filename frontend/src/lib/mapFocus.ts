@@ -63,6 +63,23 @@ export function focusBox(map: ProjectedMap, focus: MapFocus): Box {
   }
 }
 
+export interface Insets {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+// 지도 위에 뜬 막대·목록·상세 패널이 덮는 가장자리(px)를 빼고 남은 자리에 box가 들어오도록 viewBox를 잡는다.
+// 결과 viewBox는 컨테이너와 같은 비율이라 meet 여백이 없다. 남는 자리가 없으면 box를 그대로 돌려준다.
+export function fitToSafeArea([x, y, w, h]: Box, size: { w: number; h: number }, inset: Insets): Box {
+  const freeW = size.w - inset.left - inset.right
+  const freeH = size.h - inset.top - inset.bottom
+  if (freeW <= 0 || freeH <= 0 || w <= 0 || h <= 0) return [x, y, w, h]
+  const s = Math.min(freeW / w, freeH / h)
+  return [x - inset.left / s - (freeW / s - w) / 2, y - inset.top / s - (freeH / s - h) / 2, size.w / s, size.h / s]
+}
+
 // 초점 단계에서 진하게 남길 동. 나머지는 흐려진다(서울·역 단계는 흐리지 않는다).
 export function focusCodes(map: ProjectedMap, focus: MapFocus): string[] {
   if (focus.level === 'gu') return map.shapes.filter((s) => sggOf(s.code) === focus.sgg).map((s) => s.code)

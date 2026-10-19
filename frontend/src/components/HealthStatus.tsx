@@ -17,10 +17,18 @@ function errorMessage(error: unknown): string {
 const STATUS_TEXT: Record<Health['state'], string> = {
   loading: 'API 확인 중…',
   ok: 'API 정상',
-  error: '',
+  error: 'API 오프라인',
 }
 
-// S0의 /health 확인. 화면 아래쪽에 작게 둔다.
+const STATUS_CLASS: Record<Health['state'], string> = {
+  loading: 'is-checking',
+  ok: 'is-online',
+  error: 'is-offline',
+}
+
+// S0의 /health 확인. 화면을 열 때마다 저절로 하는 확인이라 경고로 띄우지 않는다:
+// 바닥글에 작은 점과 짧은 이름만, 자세한 이유는 title(마우스)과 스크린 리더용 글자에 둔다.
+// 빨간색은 사용자가 한 일이 실패했을 때(결과 화면의 오류 줄)만 쓴다.
 export default function HealthStatus() {
   const [health, setHealth] = useState<Health>({ state: 'loading' })
 
@@ -46,14 +54,15 @@ export default function HealthStatus() {
   return (
     <div className="health">
       {/* 상태 영역은 계속 두고 글자만 바꿔야 스크린 리더가 변화를 읽는다. */}
-      <p role="status" className={health.state === 'ok' ? 'badge badge-ok' : 'badge'}>
+      <p
+        role="status"
+        className={`health-status ${STATUS_CLASS[health.state]}`}
+        title={health.state === 'error' ? `API 연결 실패: ${health.message}` : undefined}
+      >
+        <span className="health-dot" aria-hidden="true" />
         {STATUS_TEXT[health.state]}
+        {health.state === 'error' && <span className="sr-only"> ({health.message})</span>}
       </p>
-      {health.state === 'error' && (
-        <p role="alert" className="badge badge-error">
-          API 연결 실패: {health.message}
-        </p>
-      )}
     </div>
   )
 }

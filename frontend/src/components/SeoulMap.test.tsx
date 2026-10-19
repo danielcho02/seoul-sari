@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
@@ -116,6 +116,8 @@ describe('SeoulMap', () => {
     const { onSelect } = setup()
     const list = await screen.findByRole('list', { name: '지도 핀' })
     const pins = () => within(list).getAllByRole('button')
+    // 첫 그림은 지도 틀을 재기 전이라 % 자리다. 잰 뒤 px 자리로 바뀔 때까지 기다린다.
+    await waitFor(() => expect(list.querySelector('li')?.style.transform).toMatch(/^translate\(/))
 
     // 지도 위 막대·범례가 덮는 가장자리(좁은 화면: 위 64, 아래 48, 좌우 16px)에는 핀을 두지 않는다.
     for (const li of Array.from(list.querySelectorAll('li'))) {
@@ -128,6 +130,8 @@ describe('SeoulMap', () => {
 
     const dots = pins().filter((b) => b.classList.contains('is-dot'))
     expect(dots.length).toBeGreaterThan(0)
+    // 점은 알약보다 위 층에 그려(li.is-dot) 맨 앞·펼친 알약 밑에 깔려도 누를 수 있다.
+    for (const d of dots) expect(d.closest('li')).toHaveClass('is-dot')
     expect(pins()[0]).not.toHaveClass('is-dot')
     expect(pins()[0]).toHaveTextContent(`1 · ${AREAS[0].rent.median_rent}만`)
 
