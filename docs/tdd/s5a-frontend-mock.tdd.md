@@ -24,9 +24,11 @@
 | RED 4 | `d12dbb4` test(frontend): cover a11y and motion skill gaps | 스킬을 다시 읽고 찾은 빈틈. `npx vitest run …`: 8개 실패(aria-required, role=alert, 사진 aria-hidden, 동작 줄이기 실시간 반영, 스크롤 잠금, 퇴장 애니메이션) |
 | GREEN 4 | `d3d7e7b` fix(frontend): close a11y and motion skill gaps | 같은 묶음 통과, 전체 153개 통과 |
 | 그 밖 | `5c1133a` jsx-a11y-x, `347f25f` OFL 고지(테스트 먼저 실패 확인), `aa2518a` 화면 렌더 점검 수정 | 153개 통과 |
+| 지하철·경로 | `6112336`, `0d0b09a`, `48b0c5e`, `dac4a3b` | 노선도·역·선택한 동의 경로·경로 도식·legs 계약. 도우미 두 명이 lines·RouteStrip, subway 그래프·fixtures를 테스트 먼저 썼다. SeoulMap 경로 테스트 7개는 실패를 먼저 확인했고, App·ResultRail·데이터 안내 테스트는 구현과 같은 커밋이다. 233개 통과 |
+| 로고·탑승 분 | `2428e79` + 이 커밋 | 로고 테스트와 탑승 속도 테스트(정거장당 약 2분 + 대기)는 실패를 먼저 확인했다. react-reviewer HIGH 2건(역 key 중복, 다시 찾는 동안 목적지 핀이 새 입력을 따라감)과 확대 중 매 프레임 다시 그리기를 고쳤다. 269개 통과 |
 | RED 5 / GREEN 5 | `5875591` / `ead6ced` | 렌더 리뷰 5건(실루엣 썸네일·둘째 줄·덮이는 가장자리 밖 핀·핀 겹침 점·회색 API 상태). 점을 덮는 알약 규칙은 옛 구현에서 실패하는 것을 확인했다. 162개 통과(전체 4회 연속) |
 
-마지막 확인(2026-10-19): `npm run coverage` → 23개 파일, 162개 통과. 구문 96.18%, 분기 89.2%, 함수 97.09%, 줄 97.69%(기준 80%). 이어서 `npm run build`, `npm run lint`, `npm run check:bundle`도 모두 통과했다.
+마지막 확인(2026-10-19): `npm run coverage` → 27개 파일, 269개 통과. 구문 96.63%, 분기 88.37%, 함수 97.6%, 줄 98.06%(기준 80%). 번들 JS gzip 100.24kB. 이어서 `npm run build`, `npm run lint`, `npm run check:bundle`도 모두 통과했다.
 
 ## 보장 표
 
@@ -54,6 +56,12 @@
 | 20 | 커버리지 80% 이상 | `vite.config.ts` thresholds, `npm run coverage` | gate | PASS |
 | 21 | 목록 썸네일은 동 실루엣(사진 없음)이고, 둘째 줄에 통근·역 도보, 역 1km 넘으면 표시와 접근 이름에 남긴다 | `ResultRail.test.tsx` | component | PASS |
 | 22 | 핀은 지도 위에 뜬 것들이 덮는 가장자리 밖에만 놓고, 겹치면 순위 낮은 쪽을 점으로 접되 알약이 점을 덮지 않는다. 점은 누르면 펼치고 다시 누르면 고른다 | `mapFocus.test.ts: fitToSafeArea`, `pins.test.ts`, `SeoulMap.test.tsx: collapses overlapping…` | unit/component | PASS |
+| 24 | 지하철: 16개 노선을 서울 경계로 잘라 얇게, 서울 전체는 환승역만·확대하면 모든 역 | `SeoulMap.test.tsx: draws every subway line…`, `shows only transfer stations…` | component | PASS |
+| 25 | 선택한 동 경로: 점선 도보·노선색 탑승(테두리·배지)·환승·역 이름·목적지 핀, 걷기만 경로, 경로 전체 맞춤, 동작 줄이기면 그리기 애니메이션 없음 | `SeoulMap.test.tsx: draws the selected route…`, `walk-only…`, `fits the whole route…`, `animates…` | component | PASS |
+| 26 | 노선 그래프: 역 인접(2호선 순환 짧은 쪽·지선), 탑승 좌표가 선로를 따라감 | `subway.test.ts` | unit | PASS |
+| 27 | 목업 경로: 구간 합 = 통근 분, 환승 수·연결·실제 역/노선, 탑승 속도 그럴듯함 | `fixtures.test.ts`, `mockClient.test.ts` | unit | PASS |
+| 28 | 경로 도식(상세)·짧은 도식(목록 hover), 배지는 글자+색, walk_only는 "걸어서 N분" | `RouteStrip.test.tsx`, `lines.test.ts`, `ResultRail.test.tsx`, `App.test.tsx: shows the subway route…` | component/integration | PASS |
+| 29 | 로고 A는 aria-hidden, 이름은 sr-only 한 번. 데이터 안내에 OSM(ODbL) 출처 | `App.test.tsx` | integration | PASS |
 | 23 | API 상태는 회색 점과 "API 오프라인", HTTP 내용은 툴팁·화면 낭독기용 글자에만 두고 경고 역할을 쓰지 않는다 | `HealthStatus.test.tsx` | component | PASS |
 
 ## 빈틈
