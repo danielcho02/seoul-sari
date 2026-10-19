@@ -10,8 +10,9 @@ import s4_fixtures as fx
 from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 
-from sari.api import main
-from sari.api.main import CommuteData, app, get_commute_data
+from sari.api import areas
+from sari.api.areas import CommuteData, get_commute_data
+from sari.api.main import app
 from sari.api.openapi import OPENAPI_PATH, render
 from sari.commute.build import write_dong_walk
 from sari.commute.calc import commute_minutes
@@ -331,7 +332,7 @@ def test_unexpected_error_returns_500_envelope_without_details(api, monkeypatch)
     def boom(*args, **kwargs):
         raise RuntimeError("internal detail /srv/secret")
 
-    monkeypatch.setattr(main, "fetch_area_facts", boom)
+    monkeypatch.setattr(areas, "fetch_area_facts", boom)
 
     res = _post(api, fx.P1)
 
@@ -437,10 +438,12 @@ def test_logs_never_contain_destination(api, caplog, monkeypatch):
 
     _post(api, body)
     _post(api, {**body, "limit": 99})  # 422
-    monkeypatch.setattr(main, "fetch_area_facts", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(areas, "fetch_area_facts", lambda *a, **k: 1 / 0)
     _post(api, body)  # 500
 
     text = "\n".join(f"{r.getMessage()} {r.exc_text or ''} {r.args!r}" for r in caplog.records)
     assert "37.48" not in text and "126.95" not in text
-    ok = [r for r in caplog.records if r.name == "sari.api.main" and "latency_ms" in r.getMessage()]
+    ok = [
+        r for r in caplog.records if r.name == "sari.api.areas" and "latency_ms" in r.getMessage()
+    ]
     assert ok and "results=" in ok[0].getMessage()
