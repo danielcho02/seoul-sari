@@ -1,0 +1,74 @@
+# S8a KPI 실험 계획서·분석 뼈대 — TDD 기록
+
+## 1. 근거와 범위
+
+- 계획: [개발 계획](../plan.md) S8a·S8b. 결정 D6(C 혼합과 순환 평가를 막는 조건)이 S8a 절보다 우선한다. D6 본문은 `docs/decisions-d1-d3-d6`·`docs/contract-commute-legs` 브랜치의 plan.md에 있다.
+- 기반: `feat/s4-area-api`(`e5b5674`). 엔진(`sari.recommend`)과 API(`sari.api.areas`)는 바꾸지 않았다.
+- 계획서: [KPI 실험 계획서](../eval/kpi-protocol.md). 사전 등록 값은 `backend/sari/eval/protocol.py`다.
+- 범위 밖:
+  - 참가자 원자료 분석 코드(S8b): 공식은 계획서 3.3에 고정했다.
+  - 차트 그리기(S8b).
+  - plan.md S8a 절 고치기: D6 기록 브랜치가 main에 병합된 뒤 계획서를 가리키게 한다. 지금 고치면 그 브랜치와 충돌한다.
+
+## 2. 사용자 여정
+
+1. 팀원으로서 결과를 보기 전에 KPI 정의, 기준선, 판정 기준을 고정하고 싶다. 그래야 결과에 맞춰 기준을 바꿨다는 의심을 받지 않는다.
+2. 분석 담당으로서 명령 한 번으로 페르소나 100명의 엔진 1위·기준선 3개 결과와 신뢰구간을 다시 만들고 싶다(시드 고정).
+3. 검토자로서 검증용 페르소나가 조정에 쓰이지 않았고 빈 추천이 분모에서 빠지지 않았음을 확인하고 싶다.
+
+## 3. 산출물
+
+| 파일 | 내용 |
+|---|---|
+| `backend/sari/eval/fare.py` | 수도권 전철 거리비례 운임(공식 값, 출처 URL·확인일). 운임 거리 = 그래프 최단거리(km) |
+| `backend/sari/eval/protocol.py` | 사전 등록 값과 TODO 6개. 빈 값이 있으면 `settings()`가 이름을 모두 알리고 멈춘다 |
+| `backend/sari/eval/personas.py` | 하드 조건만 있는 `Persona`, 목적지 역 이름 풀기, 시드 생성기, 검증용 시드 커밋-공개 검사 |
+| `backend/sari/eval/baselines.py` | 기준선 ①②③(사람이 쓰는 정보만) |
+| `backend/sari/eval/kpi.py` | KPI 1~3, 지배 비율, 부트스트랩 95% 신뢰구간, 판정, R-ONE·법정 상한 두 시나리오 요약 |
+| `backend/sari/eval/charts.py` | Vega-Lite 명세 4개(그리지 않는다) |
+| `backend/sari/eval/run.py` | 역↔행정동·구 인접(PostGIS), 예산 표본, 엔진(API와 같은 함수), CSV/JSON 내보내기, 명령행 |
+| `backend/tests/test_eval_*.py` | 5개 파일, 87개 테스트 |
+| `docs/eval/kpi-protocol.md` | 사전 등록 계획서(D6 조건, 판정 기준, 위협 요인, 참가자 절차·동의, 서명표) |
+
+## 4. 작업별 RED → GREEN 기록
+
+| 커밋 | 단계 | 실행한 명령 | 결과 |
+|---|---|---|---|
+| `9e36d49` | RED | `uv run pytest tests/test_eval_fare.py … tests/test_eval_run.py` | 수집 오류 5건, 모두 `ModuleNotFoundError: No module named 'sari.eval'` |
+| `2b58609` | GREEN(일부) | `uv run pytest tests/test_eval_fare.py tests/test_eval_personas.py` | 39 통과. kpi·charts·run 테스트는 아직 RED |
+| `12d9326` | GREEN | `uv run pytest tests/test_eval_*.py` → `uv run pytest --cov=sari --cov-fail-under=80` | 87 통과 → 전체 437 통과, 커버리지 96.24% |
+
+## 5. 보장 목록
+
+| # | 보장 | 테스트 | 종류 | 결과 |
+|---|---|---|---|---|
+| 1 | 어른 교통카드 운임이 공식 이용거리별 운임표 13칸과 같다(경계 "N km까지" 포함) | `test_adult_card_fare_matches_the_official_distance_table` | 단위 | PASS |
+| 2 | 운임 구조가 설정값(가짜 파라미터)을 그대로 따르고, 간선 합의 부동소수 오차로 한 단위를 더 받지 않으며, 음수·NaN·무한대는 거부한다 | `test_fare_structure_…`, `test_floating_point_…`, `test_invalid_distance_…` | 단위 | PASS |
+| 3 | 운임 거리는 가장 빠른 경로가 아니라 최단거리(km)다. 닿지 않는 역은 결과에 없다 | `test_fare_distance_is_the_shortest_km_…`, `test_unreachable_…`, `test_shortest_km_…` | 단위 | PASS |
+| 4 | `Persona`에는 하드 조건만 있고 가중치 필드가 없다 | `test_persona_has_only_hard_conditions_…` | 단위 | PASS |
+| 5 | 같은 시드면 같은 페르소나, 값은 주어진 목적지·예산·통근 후보에서만 나오고 목적지는 고르게 나뉜다 | `test_same_seed_…`, `test_values_come_only_…`, `test_destinations_are_spread_evenly` | 단위 | PASS |
+| 6 | 조정용 경로는 검증용 시드를 거부하고, 검증용은 사전 등록 해시와 맞는 시드로만 돈다(해시가 없으면 거부) | `test_tuning_path_refuses_…`, `test_heldout_runs_only_…`, `test_cli_refuses_the_heldout_seed_on_the_tuning_split` | 단위·통합 | PASS |
+| 7 | 검증용은 한 번만 돈다(출력 폴더가 있으면 멈춤) | `test_cli_runs_the_heldout_split_only_once` | 통합 | PASS |
+| 8 | 목적지 역 이름이 없거나 둘 이상이거나 서울 밖이면 멈춘다. 사전 등록 목적지는 서로 다른 30개다 | `test_unknown_ambiguous_or_outside_seoul_…`, `test_protocol_lists_30_…` | 단위 | PASS |
+| 9 | KPI 1 = 월세 + 보증금 × 전환율 ÷ 12 + 왕복 운임 × 22일. 걷는 동은 운임 0, 닿지 않는 역은 오류 | `test_monthly_cost_…`, `test_outcome_…`, `test_walk_only_…`, `test_unreachable_boarding_…` | 단위 | PASS |
+| 10 | KPI 3 조건 4개의 경계값과 면적 조건(동 단위 표본) | `test_conditions_are_judged_…`(5가지) | 단위 | PASS |
+| 11 | 지배 비율: 엔진이 비면 실패, 기준선만 비면 엔진이 지지 않음, 같으면 나쁘지 않음, 민감도는 법정 상한 비용으로 판정 | `test_dominance_rules_…`, `test_dominance_uses_the_sensitivity_…` | 단위 | PASS |
+| 12 | 부트스트랩: 두 점 [0, 1]의 구간은 (0, 1), 상수는 그 값, 같은 시드면 같은 구간, 값이 없으면 None | `test_bootstrap_ci_…` 4개 | 단위 | PASS |
+| 13 | 빈 추천이 분모에 남는다. 손계산 4명의 지배 비율(0.5·0.75·0.5·모두 0.25)과 차이 평균이 맞다 | `test_summary_counts_empty_…`, `test_summary_differences_…`, `test_empty_recommendation_is_a_failure_in_the_denominator`(DB) | 단위·통합 | PASS |
+| 14 | 판정이 사전 등록 규칙(KPI 1 ≤ X1, KPI 2·3 개선)과 같고, 짝이 없으면 판정하지 않는다 | `test_decisions_…`, `test_no_pairs_…` | 단위 | PASS |
+| 15 | 기준선 ①②③의 규칙(예산 안 정의, 인접 구, 같은 노선, 동률) | `test_in_budget_…`, `test_b1_…`, `test_b2_…`, `test_b3_…` | 단위 | PASS |
+| 16 | 사전 등록 값이 비면 실행을 막고, 전환율은 면적 구간 3개 모두가 있어야 하며, 법정 상한 = 기준금리 + 2%p다 | `test_settings_…` 3개, `test_cli_refuses_to_run_with_empty_placeholders` | 단위·통합 | PASS |
+| 17 | 차트마다 수치 축 하나·행 축 하나, 색은 검증된 테마에서만, 추정값마다 직접 라벨, 짝 없는 행은 0으로 그리지 않음, JSON으로 직렬화된다 | `test_eval_charts.py` 8개 | 단위 | PASS |
+| 18 | 예산 표본 = 통계 기간의 신규 월세 계약. 역↔폴리곤과 구 인접이 합성 폴리곤에서 손으로 센 값과 같다 | `test_budgets_are_…`, `test_world_maps_…` | 통합(DB) | PASS |
+| 19 | 합성 DB에서 실제 엔진으로 끝까지 돌고, 엔진 1위가 API 1위와 같다(12명) | `test_simulation_runs_…`, `test_engine_arm_equals_the_api_top_result`, `test_engine_picks_meet_…` | 통합(DB) | PASS |
+| 20 | CSV(Excel용 BOM)·JSON·차트 명세 내보내기와 명령행 조정용 실행 | `test_results_are_exported_…`, `test_cli_runs_a_tuning_split` | 통합(DB) | PASS |
+
+E2E(Playwright)는 해당 없다. 화면 없는 배치 분석이다.
+
+## 6. 커버리지와 남은 일
+
+- `uv run pytest --cov=sari --cov-fail-under=80`: 437 통과, 전체 96.24%. `sari/eval`은 kpi·fare·charts·baselines 100%, personas 99%, protocol 98%, run 96%다. run의 미커버 줄은 빈 DB 오류 3곳과 명령행 진입점이다.
+- `uv run ruff check .`, `uv run ruff format --check .`: 통과. `uv run pyright sari`: 0 errors.
+- 차트 색: dataviz `validate_palette.js`로 `#2a78d6`(라이트, 바탕 `#fcfcfb`)와 `#3987e5`(다크, 바탕 `#1a1a19`)를 검사해 ALL CHECKS PASS를 받았다(계열 하나라 CVD 쌍 검사는 해당 없음).
+- 남은 일(팀): 계획서 7장 TODO 채우기, 팀 밖 기준선 검토, 서명표, 참가자 과제 문구, 실데이터에서 30개 역·25개 구 인접 확인.
+- 남은 일(S8b): 검증용 1회 실행, 차트 그리기, 참가자 원자료 분석 코드(KPI 4, SUS, 통근 외부 정답).
