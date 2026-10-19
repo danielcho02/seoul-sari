@@ -5,10 +5,10 @@ import { AMENITY_LABELS, dongName, FALLBACK_LABELS, guName, isFarFromStation } f
 import type { FocusLevel } from '../lib/mapFocus'
 import { prefersReducedMotion } from '../lib/motion'
 import { FACTOR_LABELS, FACTORS } from '../lib/weights'
-import { guSlot, mediaCredit } from '../media/media'
+import { guCredit, hasGuPhoto, sggOf } from '../media/media'
 import { Icon, Num } from './Icon'
-import { GuMedia } from './Media'
-import { Thumb } from './ResultRail'
+import { Credit, GuPhoto } from './Media'
+import Silhouette from './Silhouette'
 
 interface Props {
   area: Area
@@ -32,7 +32,9 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
     initialFocus: heading,
     onEscape: (e) => ((e.target as HTMLElement).dataset.level && level !== 'seoul' ? onLock('seoul') : onClose()),
   })
-  const photo = usePhotoReveal(a.adm_cd10, level === 'dong')
+  const sgg = sggOf(a.adm_cd10)
+  const credit = guCredit(sgg)
+  const photo = usePhotoReveal(sgg, level === 'dong')
   // 가장 높은 항목 하나만 강조색으로 칠한다.
   const topFactor = FACTORS.reduce((best, k) => (a.breakdown[k] > a.breakdown[best] ? k : best))
 
@@ -45,10 +47,16 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
 
   return (
     <section ref={root} className="detail" aria-label={`${a.name} 상세`}>
-      <div className={photo ? 'detail-media show-photo' : 'detail-media'}>
-        <Thumb area={a} size="hero" />
-        <GuMedia admCd10={a.adm_cd10} size="hero" />
-      </div>
+      {/* 동 실루엣에서 구 대표 사진으로 넘어간다. 사진은 그 동이 아니라 구를 대표한다고 밝힌다. */}
+      <figure className={photo ? 'detail-media show-photo' : 'detail-media'}>
+        <Silhouette admCd10={a.adm_cd10} className="media media-hero hero-ph" />
+        <GuPhoto sgg5={sgg} variant="hero" />
+        {hasGuPhoto(sgg) && credit && (
+          <figcaption>
+            {guName(a.name)} 대표 사진 · <Credit credit={credit} />
+          </figcaption>
+        )}
+      </figure>
       <button type="button" className="icon-button detail-close" aria-label="닫기" onClick={onClose}>
         <Icon name="close" />
       </button>
@@ -131,30 +139,37 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
         {isFarFromStation(a) && <span className="tag tag-warn">버스 이용 시 달라질 수 있음</span>}
       </p>
 
+      {/* 데이터 품질은 접지 않고 늘 보인다. */}
+      <p className="quality">
+        표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
+      </p>
+
       <details className="basis">
         <summary>근거</summary>
         <p>{a.reason.text}</p>
-        <p className="muted">
-          표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
-        </p>
         <p className="muted">
           {Object.entries(a.amenity)
             .map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v}`)
             .join(' · ')}
         </p>
       </details>
+
+      <section className="buildings" aria-label="건물 후보">
+        <h3>건물 후보</h3>
+        <span className="tag">준비 중</span>
+      </section>
     </section>
   )
 }
 
 // 동 단계에 0.6초 머물면 실루엣에서 구 사진으로 바꾼다. 사진이 없으면 실루엣을 그대로 둔다.
-function usePhotoReveal(admCd10: string, atDong: boolean): boolean {
-  const hasPhoto = !!mediaCredit(guSlot(admCd10))?.downloaded
+function usePhotoReveal(sgg5: string, atDong: boolean): boolean {
+  const hasPhoto = hasGuPhoto(sgg5)
   const [shown, setShown] = useState(false)
   useEffect(() => {
     if (!hasPhoto || !atDong || prefersReducedMotion()) return
     const timer = setTimeout(() => setShown(true), PHOTO_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [hasPhoto, atDong, admCd10])
+  }, [hasPhoto, atDong, sgg5])
   return hasPhoto && (shown || prefersReducedMotion())
 }

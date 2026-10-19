@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { Area } from '../api/types'
-import { useDongMap } from '../hooks/useDongMap'
 import { dongName } from '../lib/format'
 import { MOTION, prefersReducedMotion } from '../lib/motion'
+import { hasGuPhoto, sggOf } from '../media/media'
 import { Num } from './Icon'
-import { GuMedia } from './Media'
-import { guSlot, mediaCredit } from '../media/media'
+import { GuPhoto } from './Media'
+import Silhouette from './Silhouette'
 
 interface Props {
   areas: Area[]
@@ -14,26 +14,28 @@ interface Props {
   onHover: (admCd10: string | null) => void
 }
 
-// 지도 아래에 붙는 결과 띠. 순서가 바뀌면 FLIP으로 제자리까지 미끄러진다.
+// 순위 목록. 데스크톱은 지도 아래 가장자리에 붙은 가로 띠, 모바일은 세로 목록(CSS).
+// 순서가 바뀌면 FLIP으로 제자리까지 미끄러진다.
 export default function ResultRail({ areas, selectedId, onSelect, onHover }: Props) {
   const list = useRef<HTMLOListElement>(null)
-  const before = useRef(new Map<string, number>())
+  const before = useRef(new Map<string, [number, number]>())
   const order = areas.map((a) => a.adm_cd10).join()
 
   useLayoutEffect(() => {
     const items = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-code]') ?? [])
     const animate = !prefersReducedMotion()
     for (const el of items) {
-      // offsetLeft는 띠의 가로 스크롤과 무관하다.
+      // offsetLeft/Top은 목록 스크롤과 무관하다.
       const prev = before.current.get(el.dataset.code!)
-      const dx = prev === undefined ? 0 : prev - el.offsetLeft
-      if (animate && dx && typeof el.animate === 'function')
-        el.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], {
+      const dx = prev ? prev[0] - el.offsetLeft : 0
+      const dy = prev ? prev[1] - el.offsetTop : 0
+      if (animate && (dx || dy) && typeof el.animate === 'function')
+        el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], {
           duration: MOTION.normal,
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
         })
     }
-    before.current = new Map(items.map((el) => [el.dataset.code!, el.offsetLeft]))
+    before.current = new Map(items.map((el) => [el.dataset.code!, [el.offsetLeft, el.offsetTop]]))
   }, [order])
 
   return (
@@ -50,10 +52,10 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
             onPointerEnter={() => onHover(a.adm_cd10)}
             onPointerLeave={() => onHover(null)}
           >
+            <span className="rail-rank num">{a.rank}</span>
             <Thumb area={a} />
-            <span className="rail-rank">{a.rank}</span>
             <span className="rail-name">{dongName(a.name)}</span>
-            <span className="rail-price">
+            <span className="rail-price num">
               <Num value={a.rent.median_rent} />만
             </span>
             {a.rent.fallback !== 'dong' && <span className="tag">구 단위</span>}
@@ -64,18 +66,9 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
   )
 }
 
-// 사진이 없으면 회색 판 위에 그 동의 실제 경계 실루엣을 그린다.
-export function Thumb({ area, size = 'thumb' }: { area: Area; size?: 'thumb' | 'hero' }) {
-  const map = useDongMap()
-  if (mediaCredit(guSlot(area.adm_cd10))?.downloaded) return <GuMedia admCd10={area.adm_cd10} size={size} />
-  const shape = map.status === 'ready' ? map.map.byCode.get(area.adm_cd10) : undefined
-  return (
-    <span className={`media media-${size} media-ph`} aria-hidden="true">
-      {shape && (
-        <svg className="silhouette" viewBox={shape.box.join(' ')} preserveAspectRatio="xMidYMid meet">
-          <path d={shape.d} />
-        </svg>
-      )}
-    </span>
-  )
+// 40×40 썸네일: 구 대표 사진, 없으면 옅은 원 위의 동 실루엣.
+function Thumb({ area }: { area: Area }) {
+  const sgg = sggOf(area.adm_cd10)
+  if (hasGuPhoto(sgg)) return <GuPhoto sgg5={sgg} variant="thumb" />
+  return <Silhouette admCd10={area.adm_cd10} className="thumb-ph" />
 }

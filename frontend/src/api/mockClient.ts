@@ -123,3 +123,9 @@ export function createMockRecommend(delayMs: number): RecommendAreas {
 }
 
 export const recommendAreas: RecommendAreas = createMockRecommend(MOCK_DELAY_MS)
+
+// 조건 완화 제안에 쓰는 후보 수(목업 즉시 계산). S5b에서는 API로 세는 함수로 바꾼다.
+export function countCandidates(req: AreaRequest): number {
+  const res = recommendNow(req)
+  return res.success ? res.meta.candidates : 0
+}

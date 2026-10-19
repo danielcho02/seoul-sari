@@ -1,53 +1,72 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { recommendAreas } from './api/mockClient'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { countCandidates, recommendAreas } from './api/mockClient'
 import type { AreaRequest, RecommendAreas } from './api/types'
 import ConditionForm from './components/ConditionForm'
+import DataGuide from './components/DataGuide'
 import HealthStatus from './components/HealthStatus'
-import { Icon } from './components/Icon'
-import Stage from './components/Stage'
-import { useDialog } from './hooks/useDialog'
+import InputScreen from './components/InputScreen'
+import { PhotoCredits } from './components/Media'
+import Sheet from './components/Sheet'
+import Stage, { type ResultView } from './components/Stage'
 import { useRecommendation } from './hooks/useRecommendation'
-import { INITIAL_FORM, toRequest, type FormValues } from './lib/form'
+import { INITIAL_FORM, toRequest, validateForm, type FormValues } from './lib/form'
 import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
+import { priorityLabel } from './lib/presets'
 import { rerank, sortAreas, type SortKey } from './lib/rank'
+import { suggestRelaxations, type Suggestion } from './lib/relax'
 import { normalizeWeights } from './lib/weights'
-import { usedCredits } from './media/media'
 
-// public/data/adm_dong_20260701.geojson의 attribution과 같아야 한다(App.test가 확인).
-const GEO_ATTRIBUTION =
-  '행정동 경계: vuski/admdongkor ver20260701 (CC BY 4.0), 원자료 통계청 SGIS 행정구역 경계(공공누리 제1유형)'
+// 화면 전환은 URL이 아니라 메모리 상태다. 브라우저 뒤로 가기만 history 상태로 받는데,
+// 상태에는 단계 이름 하나만 넣는다. 목적지(좌표·역 이름)는 URL·history·저장소 어디에도 두지 않는다.
+const HISTORY_KEY = 'seoulSari'
+type Step = 'input' | 'results' | 'detail'
+const stepOf = (state: unknown): Step | null =>
+  typeof state === 'object' && state !== null && HISTORY_KEY in state ? (state as Record<string, Step>)[HISTORY_KEY] : null
+const pushStep = (step: Step) => window.history.pushState({ [HISTORY_KEY]: step }, '')
 
-const RELAX_STEP = 10
-const LIMITS = { maxRent: 500, maxCommute: 90 }
+// 조건 시트에서 고치면 잠깐 기다렸다가 다시 찾는다(타자 칠 때마다 부르지 않게).
+const RERUN_MS = 300
+// 결과가 이 수 이하이면 목록 아래에도 조건 넓히기를 보여 준다.
+const PARTIAL_MAX = 2
 
 interface Props {
   // S5b에서 실제 API 클라이언트를 넘긴다. 기본값은 목업이다.
   recommend?: RecommendAreas
+  // 조건 넓히기 제안의 후보 수. 기본값은 목업 즉시 계산.
+  count?: (request: AreaRequest) => number
 }
 
-// 모바일 요약 칩: "서울대입구역 · 1000/60 · 40분"
+// "서울대입구역 · 1000/60 · 40분 · 가격 우선"
 function summary(v: FormValues): string {
   const place = v.destination ? v.destination.label.replace(/\s*\(.*\)$/, '') : '목적지'
-  return `${place} · ${v.maxDeposit}/${v.maxRent} · ${v.maxCommute}분`
+  return `${place} · ${v.maxDeposit}/${v.maxRent} · ${v.maxCommute}분 · ${priorityLabel(v.weights)}`
 }
 
-export default function App({ recommend = recommendAreas }: Props) {
+// 다시 찾을지 비교하는 열쇠. 중요도는 받은 결과를 화면에서 다시 매기므로 뺀다.
+const filterKey = (r: AreaRequest) => JSON.stringify({ ...r, weights: null })
+
+export default function App({ recommend = recommendAreas, count = countCandidates }: Props) {
   const { state, submit, retry } = useRecommendation(recommend)
   const [values, setValues] = useState<FormValues>(INITIAL_FORM)
+  const [screen, setScreen] = useState<'input' | 'results'>('input')
+  // 결과·상세에서 새로고침했으면 입력부터 다시 한다는 것을 한 번 알려 준다.
+  const [reloadNote, setReloadNote] = useState(() => {
+    const step = stepOf(window.history.state)
+    return step === 'results' || step === 'detail'
+  })
+  const [sheet, setSheet] = useState<'conditions' | 'guide' | null>(null)
+  const [view, setView] = useState<ResultView>('list')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [railHover, setRailHover] = useState<string | null>(null)
   const [mapHover, setMapHover] = useState<string | null>(null)
   const [level, setLevel] = useState<FocusLevel>('dong')
   const [preview, setPreview] = useState<FocusLevel | null>(null)
   const [sort, setSort] = useState<SortKey>('score')
-  const [filterOpen, setFilterOpen] = useState(false)
   // 선택 없이 "전체 보기"를 누르면 결과 범위 대신 서울 전체를 보여 준다.
   const [cityView, setCityView] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
-  const filters = useRef<HTMLElement>(null)
-  useDialog(filterOpen, () => setFilterOpen(false), filters, { trap: true })
+  const lastSent = useRef('')
 
-  // 중요도를 움직이면 받은 결과를 바로 다시 매긴다(API는 제출 때만).
   // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
   const areas = useMemo(() => {
     const base = state.status === 'success' ? state.areas : []
@@ -56,65 +75,99 @@ export default function App({ recommend = recommendAreas }: Props) {
   }, [state, values.weights])
   const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
-  // 우선순위: 상세 패널에서 미리 보는 단계 > 결과 띠 hover > 선택한 동의 고정 단계 > 결과 범위.
-  const focus: MapFocus = selected && preview
-    ? focusOf(selected, preview)
-    : railHover
-      ? { level: 'dong', code: railHover }
-      : selected
-        ? focusOf(selected, level)
-      : areas.length && !cityView
-        ? { level: 'areas', codes: areas.map((a) => a.adm_cd10) }
-        : { level: 'seoul' }
+  const suggestions = useMemo(
+    () => (state.status === 'success' && state.areas.length <= PARTIAL_MAX ? suggestRelaxations(values, state.areas.length, count) : []),
+    [state, values, count],
+  )
+  // 우선순위: 상세 패널에서 미리 보는 단계 > 결과 목록 hover > 선택한 동의 고정 단계 > 결과 범위.
+  const focus: MapFocus =
+    selected && preview
+      ? focusOf(selected, preview)
+      : railHover
+        ? { level: 'dong', code: railHover }
+        : selected
+          ? focusOf(selected, level)
+          : areas.length && !cityView
+            ? { level: 'areas', codes: areas.map((a) => a.adm_cd10) }
+            : { level: 'seoul' }
 
-  // 시트가 열린 채 화면이 넓어지면(데스크톱 배치) 시트를 닫는다.
   useEffect(() => {
-    if (!filterOpen || typeof window.matchMedia !== 'function') return
-    const wide = window.matchMedia('(min-width: 1024px)')
-    const close = () => wide.matches && setFilterOpen(false)
-    wide.addEventListener('change', close)
-    return () => wide.removeEventListener('change', close)
-  }, [filterOpen])
+    window.history.replaceState({ [HISTORY_KEY]: 'input' }, '')
+    const onPop = (e: PopStateEvent) => {
+      const step = stepOf(e.state)
+      setSelectedId(null)
+      setPreview(null)
+      setSheet(null)
+      setScreen(step === 'results' || step === 'detail' ? 'results' : 'input')
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
 
   // 요청이 끝나면 결과 제목으로 초점을 옮긴다.
   useEffect(() => {
     if (state.status === 'success' || state.status === 'error') heading.current?.focus()
   }, [state])
 
-  function handleSubmit(request: AreaRequest) {
-    setSelectedId(null)
-    setFilterOpen(false)
-    setCityView(false)
-    submit(request)
+  const run = useCallback(
+    (request: AreaRequest) => {
+      lastSent.current = filterKey(request)
+      setSelectedId(null)
+      setCityView(false)
+      if (stepOf(window.history.state) === 'detail') window.history.replaceState({ [HISTORY_KEY]: 'results' }, '')
+      submit(request)
+    },
+    [submit],
+  )
+
+  // 결과 화면에서 조건을 고치면(시트) 곧바로 다시 찾는다.
+  useEffect(() => {
+    if (screen !== 'results' || Object.keys(validateForm(values)).length) return
+    const request = toRequest(values)
+    if (filterKey(request) === lastSent.current) return
+    const timer = setTimeout(() => run(request), RERUN_MS)
+    return () => clearTimeout(timer)
+  }, [values, screen, run])
+
+  function start(request: AreaRequest) {
+    run(request)
+    setReloadNote(false)
+    setSheet(null)
+    if (screen === 'input') {
+      setScreen('results')
+      pushStep('results')
+    }
+  }
+
+  function backToInput() {
+    const step = stepOf(window.history.state)
+    if (step === 'detail') window.history.go(-2)
+    else if (step === 'results') window.history.back()
+    else setScreen('input')
   }
 
   function select(admCd10: string) {
     setSelectedId(admCd10)
     setLevel('dong')
     setPreview(null)
+    if (stepOf(window.history.state) !== 'detail') pushStep('detail')
   }
 
   function closeDetail() {
-    setSelectedId(null)
     setPreview(null)
+    if (stepOf(window.history.state) === 'detail') window.history.back()
+    else setSelectedId(null)
   }
 
-  // 빈 결과의 한 번 누르기 완화: 사유에 맞춰 월세·통근을 10씩 올려 다시 찾는다.
-  function relax() {
-    const reason = state.status === 'success' ? state.meta.empty_reason : null
-    const next = { ...values }
-    if (reason !== 'NO_AREA_IN_COMMUTE')
-      next.maxRent = String(Math.min(LIMITS.maxRent, Number(values.maxRent) + RELAX_STEP))
-    if (reason !== 'NO_AREA_IN_BUDGET')
-      next.maxCommute = String(Math.min(LIMITS.maxCommute, Number(values.maxCommute) + RELAX_STEP))
-    setValues(next)
-    handleSubmit(toRequest(next))
+  function apply(suggestion: Suggestion) {
+    setValues(suggestion.values)
+    run(toRequest(suggestion.values))
   }
 
   return (
-    <div className="app">
-      <a className="skip-link" href="#results">
-        결과로 건너뛰기
+    <div className={`app on-${screen}`}>
+      <a className="skip-link" href="#main">
+        본문으로 건너뛰기
       </a>
       <header className="topbar">
         <h1 className="wordmark">
@@ -130,38 +183,9 @@ export default function App({ recommend = recommendAreas }: Props) {
         </div>
       </header>
 
-      <div className="mobile-summary">
-        <span className="summary-chip">{summary(values)}</span>
-        <button
-          type="button"
-          className="button-secondary filter-open"
-          aria-expanded={filterOpen}
-          aria-controls="filters"
-          onClick={() => setFilterOpen(true)}
-        >
-          <Icon name="filter" />
-          필터
-        </button>
-      </div>
-
-      <div className="workspace">
-        <aside
-          id="filters"
-          ref={filters}
-          className={filterOpen ? 'filters is-open' : 'filters'}
-          aria-label="필터"
-          role={filterOpen ? 'dialog' : undefined}
-          aria-modal={filterOpen || undefined}
-        >
-          <div className="filters-head">
-            <h2>필터</h2>
-            <button type="button" className="icon-button filter-close" aria-label="필터 닫기" onClick={() => setFilterOpen(false)}>
-              <Icon name="close" />
-            </button>
-          </div>
-          <ConditionForm values={values} onChange={setValues} onSubmit={handleSubmit} busy={state.status === 'loading'} />
-        </aside>
-
+      {screen === 'input' ? (
+        <InputScreen values={values} onChange={setValues} onSubmit={start} busy={state.status === 'loading'} reloadNote={reloadNote} />
+      ) : (
         <Stage
           state={state}
           areas={areas}
@@ -171,7 +195,14 @@ export default function App({ recommend = recommendAreas }: Props) {
           hoveredId={railHover ?? mapHover}
           focus={focus}
           level={preview ?? level}
+          summary={summary(values)}
+          suggestions={suggestions}
+          view={view}
           headingRef={heading}
+          onBack={backToInput}
+          onEditConditions={() => setSheet('conditions')}
+          onOpenGuide={() => setSheet('guide')}
+          onView={setView}
           onSort={setSort}
           onSelect={select}
           onRailHover={setRailHover}
@@ -184,39 +215,41 @@ export default function App({ recommend = recommendAreas }: Props) {
             setPreview(null)
           }}
           onRetry={retry}
-          onRelax={relax}
+          onApply={apply}
         />
-      </div>
+      )}
 
       <footer className="foot">
-        <p>
+        <p className="legal">
           <span>과거 실거래 기반 추정 시세(관리비 별도)</span> · <span>통근시간은 지하철 기준</span>
         </p>
-        <details>
-          <summary>출처</summary>
-          <p>시세: 서울 열린데이터광장·국토교통부 전월세 실거래(공공누리 제1유형). 역·시간표: 서울교통공사·서울 열린데이터광장(공공누리 제1유형).</p>
-          <p>{GEO_ATTRIBUTION}</p>
+        <details className="photo-credits">
+          <summary>사진 출처</summary>
           <PhotoCredits />
         </details>
+        <button type="button" className="text-button" onClick={() => setSheet('guide')}>
+          데이터 안내
+        </button>
         <HealthStatus />
       </footer>
-    </div>
-  )
-}
 
-function PhotoCredits() {
-  const credits = usedCredits()
-  if (!credits.length) return <p>사진 출처: 아직 사진을 쓰지 않습니다.</p>
-  return (
-    <ul className="credits" aria-label="사진 출처">
-      {credits.map(([slot, c]) => (
-        <li key={slot}>
-          <a href={c.source_page!} target="_blank" rel="noopener noreferrer">
-            {c.label}
-          </a>{' '}
-          · {c.author} · {c.license}
-        </li>
-      ))}
-    </ul>
+      {sheet === 'conditions' && (
+        <Sheet title="조건" onClose={() => setSheet(null)}>
+          <ConditionForm
+            values={values}
+            onChange={setValues}
+            onSubmit={start}
+            busy={state.status === 'loading'}
+            mode="sheet"
+            submitLabel="결과 보기"
+          />
+        </Sheet>
+      )}
+      {sheet === 'guide' && (
+        <Sheet title="데이터 안내" onClose={() => setSheet(null)} className="sheet-wide">
+          <DataGuide meta={state.status === 'success' ? state.meta : null} />
+        </Sheet>
+      )}
+    </div>
   )
 }
