@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Area, AreaMeta } from '../api/types'
 import { useDialog } from '../hooks/useDialog'
+import { useExit } from '../hooks/useMotion'
 import { AMENITY_LABELS, dongName, FALLBACK_LABELS, guName, isFarFromStation } from '../lib/format'
 import type { FocusLevel } from '../lib/mapFocus'
 import { prefersReducedMotion } from '../lib/motion'
@@ -28,9 +29,10 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
   const root = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   // 위치 줄에서 Esc는 서울 전체로(이미 서울이면 닫기), 그 밖에서는 패널을 닫는다.
-  useDialog(true, onClose, root, {
+  const [closing, close] = useExit(onClose)
+  useDialog(true, close, root, {
     initialFocus: heading,
-    onEscape: (e) => ((e.target as HTMLElement).dataset.level && level !== 'seoul' ? onLock('seoul') : onClose()),
+    onEscape: (e) => ((e.target as HTMLElement).dataset.level && level !== 'seoul' ? onLock('seoul') : close()),
   })
   const sgg = sggOf(a.adm_cd10)
   const credit = guCredit(sgg)
@@ -46,18 +48,20 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
   ]
 
   return (
-    <section ref={root} className="detail" aria-label={`${a.name} 상세`}>
+    <section ref={root} className={closing ? 'detail is-closing' : 'detail'} aria-label={`${a.name} 상세`}>
       {/* 동 실루엣에서 구 대표 사진으로 넘어간다. 사진은 그 동이 아니라 구를 대표한다고 밝힌다. */}
       <figure className={photo ? 'detail-media show-photo' : 'detail-media'}>
         <Silhouette admCd10={a.adm_cd10} className="media media-hero hero-ph" />
-        <GuPhoto sgg5={sgg} variant="hero" />
+        <span className="photo-layer">
+          <GuPhoto sgg5={sgg} variant="hero" />
+        </span>
         {hasGuPhoto(sgg) && credit && (
           <figcaption>
             {guName(a.name)} 대표 사진 · <Credit credit={credit} />
           </figcaption>
         )}
       </figure>
-      <button type="button" className="icon-button detail-close" aria-label="닫기" onClick={onClose}>
+      <button type="button" className="icon-button detail-close" aria-label="닫기" onClick={close}>
         <Icon name="close" />
       </button>
 
