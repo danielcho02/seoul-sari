@@ -86,7 +86,7 @@ def test_station_master_rows_are_parsed_from_the_api_payload():
     rows = parse_station_master(json.dumps(MASTER_SAMPLE, ensure_ascii=False).encode())
     assert [r.code for r in rows] == ["0150", "0151"]
     first = rows[0]
-    assert (first.name, first.line) == ("서울역", "1호선")
+    assert (first.name, first.line) == ("서울역", "1")
     assert (first.lat, first.lng) == (37.556228, 126.972135)
 
 
@@ -141,7 +141,7 @@ def test_metro_coords_csv_in_cp949_is_parsed_with_normalized_line():
     rows = parse_metro_coords(_csv(header, [["1", "서울역", "37.5546", "126.9706"]]))
     assert len(rows) == 1
     assert (rows[0].line, rows[0].name, rows[0].lat, rows[0].lng) == (
-        "1호선",
+        "1",
         "서울역",
         37.5546,
         126.9706,
@@ -158,9 +158,9 @@ def test_intervals_csv_parses_minutes_seconds_and_km():
     )
     rows = parse_intervals(raw)
     assert [(r.line, r.name, r.minutes, r.km) for r in rows] == [
-        ("1호선", "서울역", None, None),  # 빈 칸 = 값 없음(노선 첫 역), 0분이 아니다
-        ("1호선", "시청", 1.5, 1.1),
-        ("2호선", "a", 2.0, 1.0),
+        ("1", "서울역", None, None),  # 빈 칸 = 값 없음(노선 첫 역), 0분이 아니다
+        ("1", "시청", 1.5, 1.1),
+        ("2", "a", 2.0, 1.0),
     ]
 
 
@@ -188,9 +188,43 @@ def test_normalize_name(raw, expected):
     assert normalize_name(raw) == expected
 
 
+# 프런트 노선 id(노선 색·범례 키). 이 집합이 계약이다.
+FRONTEND_IDS = {
+    *map(str, range(1, 10)),
+    *("신분당", "경의중앙", "공항철도", "수인분당", "경춘", "우이신설", "신림"),
+}
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [("01호선", "1호선"), ("1", "1호선"), ("9호선", "9호선"), ("경의중앙선", "경의중앙선")],
+    [
+        ("01호선", "1"),  # 시간표 LINE_NUM(확인함)
+        ("1호선", "1"),  # 역사마스터 ROUTE(확인함)
+        ("1", "1"),
+        ("09호선", "9"),
+        (" 9호선 ", "9"),
+        ("신분당선", "신분당"),
+        ("경의중앙선", "경의중앙"),
+        ("경의선", "경의중앙"),
+        ("중앙선", "경의중앙"),
+        ("공항철도", "공항철도"),
+        ("공항철도1호선", "공항철도"),
+        ("수인분당선", "수인분당"),
+        ("분당선", "수인분당"),
+        ("수인선", "수인분당"),
+        ("경춘선", "경춘"),
+        ("우이신설선", "우이신설"),
+        ("우이신설경전철", "우이신설"),
+        ("신림선", "신림"),
+        ("신림경전철", "신림"),
+        ("서해선", "서해선"),  # 프런트에 없는 노선은 그대로 두고 빌드 보고에 남긴다
+    ],
 )
-def test_normalize_line(raw, expected):
+def test_normalize_line_returns_frontend_line_ids(raw, expected):
     assert normalize_line(raw) == expected
+
+
+def test_frontend_line_ids_are_the_agreed_set_and_normalizing_is_idempotent():
+    assert sources.FRONTEND_LINE_IDS == FRONTEND_IDS
+    assert set(sources.LINE_ALIASES.values()) <= FRONTEND_IDS
+    assert all(normalize_line(lid) == lid for lid in FRONTEND_IDS)
