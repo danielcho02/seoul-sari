@@ -46,7 +46,7 @@ COORD_LAT = "위도"
 COORD_LNG = "경도"
 
 # 서울교통공사 역간 소요시간 15057802(미확인). 행 순서가 노선 순서이고, 소요시간(분:초)과
-# 역간거리는 앞 행 역에서 이 역까지라고 가정한다. 0/0 행은 노선·지선의 첫 역이다.
+# 역간거리는 앞 행 역에서 이 역까지라고 가정한다. 0/0 또는 둘 다 빈 칸인 행은 노선·지선의 첫 역이다.
 INTERVAL_LINE = "호선"
 INTERVAL_NAME = "역명"
 INTERVAL_TIME = "소요시간"
@@ -79,8 +79,8 @@ class CoordRow:
 class IntervalRow:
     line: str
     name: str
-    minutes: float  # 앞 행 역 → 이 역
-    km: float
+    minutes: float | None  # 앞 행 역 → 이 역. None = 빈 칸(첫 역)
+    km: float | None
 
 
 @dataclass(frozen=True)
@@ -194,11 +194,11 @@ def parse_metro_coords(raw: bytes) -> list[CoordRow]:
     return rows
 
 
-def _non_negative(value: str, what: str) -> float:
-    """빈 칸은 0(노선 첫 역), "분:초" 또는 숫자. 음수·숫자 아님은 거부."""
+def _non_negative(value: str, what: str) -> float | None:
+    """빈 칸은 None(0분으로 바꾸면 0분 간선이 생긴다), "분:초" 또는 숫자. 음수·숫자 아님은 거부."""
     value = value.strip()
     if not value:
-        return 0.0
+        return None
     m = _MMSS.match(value)
     try:
         number = int(m.group(1)) + int(m.group(2)) / 60 if m else float(value)
@@ -216,6 +216,8 @@ def parse_intervals(raw: bytes) -> list[IntervalRow]:
             name = row[INTERVAL_NAME].strip()
             minutes = _non_negative(row[INTERVAL_TIME], f"소요시간({name})")
             km = _non_negative(row[INTERVAL_KM], f"역간거리({name})")
+            if (minutes is None) != (km is None):
+                raise ValueError(f"역간 소요시간 {name}: 소요시간과 역간거리 중 하나만 비어 있다")
             rows.append(IntervalRow(normalize_line(row[INTERVAL_LINE]), name, minutes, km))
         except KeyError as e:
             raise ValueError(f"역간 소요시간 열 누락: {e}") from e

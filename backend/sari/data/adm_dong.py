@@ -20,6 +20,7 @@ import psycopg
 
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot, write_snapshot
+from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
 
@@ -128,10 +129,11 @@ FROM (SELECT ST_GeomFromGeoJSON(t) AS g FROM unnest(%s::text[]) AS t) s
 
 
 def _check_loaded(conn: psycopg.Connection, expected_rows: int) -> None:
-    rows, invalid, outside = conn.execute(
+    rows, invalid, outside = fetch_one(
+        conn,
         "SELECT count(*), count(*) FILTER (WHERE NOT ST_IsValid(geom)),"
-        " count(*) FILTER (WHERE NOT ST_Intersects(geom, rep_point)) FROM adm_dong"
-    ).fetchone()
+        " count(*) FILTER (WHERE NOT ST_Intersects(geom, rep_point)) FROM adm_dong",
+    )
     if rows != expected_rows:
         raise ValueError(f"적재 후 행 수 {rows}가 {expected_rows}와 다르다")
     if invalid:
@@ -171,7 +173,7 @@ def load_adm_dong(
             raise LoadHeldError(f"{SOURCE} {BASE_DATE}: 행 수 {before} → {len(rows)}")
 
         geometries = [r.geometry for r in rows]
-        repaired, empty = conn.execute(_GEOMETRY_CHECK, (geometries,)).fetchone()
+        repaired, empty = fetch_one(conn, _GEOMETRY_CHECK, (geometries,))
         if empty:
             raise ValueError(f"보정하면 빈 경계가 되는 행정동 {empty}개")
 
@@ -190,7 +192,7 @@ def load_adm_dong(
                 [(*_row_values(r), BASE_DATE, r.geometry) for r in rows],
             )
         _check_loaded(conn, len(rows))
-        checksum = conn.execute(_CHECKSUM).fetchone()[0]
+        (checksum,) = fetch_one(conn, _CHECKSUM)
         conn.execute(
             "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
             " VALUES (%s, %s, %s, %s, %s)"
@@ -203,8 +205,17 @@ def load_adm_dong(
     return result
 
 
-def export_map(conn: psycopg.Connection, tolerance: float = MAP_TOLERANCE_DEG) -> dict[str, Any]:
-    return conn.execute(
+def export_map(
+    conn: psycopg.Connection,
+    tolerance: float = MAP_TOLERANCE_DEG,
+    expected_dongs: int = EXPECTED_DONGS,
+) -> dict[str, Any]:
+    # 적재 전에 내보내면 "features": null 지도가 조용히 써진다.
+    (count,) = fetch_one(conn, "SELECT count(*) FROM adm_dong")
+    if count != expected_dongs:
+        raise ValueError(f"행정동 수 {count}가 기대값 {expected_dongs}와 다르다")
+    (collection,) = fetch_one(
+        conn,
         """
         SELECT json_build_object(
           'type', 'FeatureCollection',
@@ -219,7 +230,8 @@ def export_map(conn: psycopg.Connection, tolerance: float = MAP_TOLERANCE_DEG) -
         FROM adm_dong
         """,
         (ATTRIBUTION, BASE_DATE, tolerance),
-    ).fetchone()[0]
+    )
+    return collection
 
 
 def fetch(root: Path, today: date) -> Path:

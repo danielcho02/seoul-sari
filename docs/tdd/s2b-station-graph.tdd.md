@@ -11,6 +11,26 @@
 | 리뷰 | `fix: address S2b review findings` | `ecc:python-reviewer` HIGH 3·MEDIUM 2를 회귀 테스트로 먼저 실패시킨 뒤 고쳤다(아래). 새 테스트 34개, 전체 107 통과. 커버리지 build 95%·sources 96% |
 | 후속 | `feat: group differently named transfer complexes` | 이름이 다른 환승역 묶기(별칭·100m 근접)와 보고 3종(`merges`, `near_unmerged`, `uncovered_lines`). 새 테스트 3개를 먼저 실패시킨 뒤 구현. 전체 110 통과, 커버리지 build 96%·sources 96% |
 
+| 후속 RED | `test: add reproducers for stale dong walk and silent build failures (RED)` | 30개 실패(의도한 이유: `StaleDongWalkError`·`Minimums`·`CommuteBatch.dongs`·CLI 최소 개수 플래그 없음, 빈 칸이 0으로 읽힘, 빈 역사마스터가 종료 코드 0, 0분 간선 통과) |
+| 후속 GREEN | `fix: reject stale dong walks and silent build failures` | 전체 124 통과(DB 포함). 커버리지 build 98%·calc 99%·graph 99%·sources 96% |
+
+후속 2(무음 실패 제거) 보장:
+
+| 보장 | 테스트 | 결과 |
+|---|---|---|
+| `load_dong_walk`는 지금 그래프 파일의 sha256(`file_sha256`)이 만들 때와 다르거나 없으면 `StaleDongWalkError`(ValueError 하위, 다시 만드는 명령 안내) | `test_dong_walk_built_for_another_graph_is_rejected[other-graph, no-graph-hash]` | 통과 |
+| 대표점을 옮기거나(1e-7도 초과) 동이 생기거나 없어지면 `StaleDongWalkError` | `test_dong_walk_built_from_other_rep_points_is_rejected[moved, added, removed]` | 통과 |
+| 같은 그래프·대표점이면 그대로 읽는다, 깨진 파일은 `형식 오류` ValueError | `test_dong_walk_json_round_trip_with_matching_graph_and_rep_points`, `test_malformed_dong_walk_is_a_clear_value_error` | 통과 |
+| CLI `--dong-walk`가 쓴 파일은 같은 그래프로만 읽히고, 그래프를 다시 만들면 거부된다(DB) | `test_cli_dong_walk_only_loads_with_the_graph_it_was_built_from` | 통과 |
+| 역간 소요시간 빈 칸 = None(0분이 아님), 소요시간·역간거리 중 하나만 비면 거부 | `test_intervals_csv_parses_minutes_seconds_and_km`, `test_intervals_reject_a_row_with_only_one_of_time_and_km[no-time, no-km]` | 통과 |
+| 0/0과 빈 칸 행 모두 새 구간 | `test_interval_edges_follow_row_order_and_restart_at_zero_rows[zero, blank]` | 통과 |
+| 0분 간선은 graph.py가 거부하고 조립이 멈춘다(시간표 값을 덮지 않는다) | `test_invalid_graph_is_rejected[zero-minutes]`, `test_zero_minute_interval_edge_fails_instead_of_hiding_the_timetable_value` | 통과 |
+| 보고 `failures`: 역·노선·간선 최소 개수(기본 500·9·250, CLI `--min-*`) 미달, 고립 역, 맞지 않는 역간 소요시간 행. 비어야 `ok` | `test_report_fails_below_minimum_counts_and_on_unmatched_interval_rows` | 통과 |
+| 빈(INFO-200) 역사마스터는 종료 코드 1, 파일을 쓰지 않는다 | `test_cli_fails_on_an_empty_station_master` | 통과 |
+| 통근 결과 `mode`(subway·walk_only), 목적지 1km 안에 역이 없으면 `CommuteBatch.dest_far_from_station`(API meta) | `test_shortest_route_wins`, `test_unreachable_destination_falls_back_to_walking`, `test_no_station_within_radius_of_destination_walks_only`, `test_walking_beats_subway`, `test_same_origin_and_destination_station_has_no_wait_or_ride` | 통과 |
+
+`commute_minutes`의 반환형이 `dict`에서 `CommuteBatch(dongs, dest_far_from_station)`로 바뀌었다(S4 API는 `.dongs`를 쓴다). 대표점은 해시 대신 walk 파일에 이미 있는 동별 좌표와 비교한다(어느 동이 바뀌었는지 오류에 나온다).
+
 후속 보장: `test_alias_and_100m_proximity_merge_differently_named_stations`(총신대입구(이수)↔이수는 별칭으로 묶음, 다른 노선 56m는 근접으로 묶음, 167m·같은 노선·같은 이름 800m는 따로), `test_every_alias_names_two_different_normalized_stations`, `test_report_lists_merges_uncovered_lines_and_near_unmerged_pairs`(묶은 규칙, 간선 없는 노선별 역, 300m 안 미병합 후보).
 
 ## 열 이름 확인 상태
@@ -22,7 +42,7 @@
 | 역사마스터 OA-21232 | `subwayStationMaster` | `BLDN_ID`, `BLDN_NM`, `ROUTE`(예: `1호선`), `LAT`, `LOT` | 확인. 1~5행만 받을 수 있어 1호선 밖 `ROUTE` 표기는 미확인 |
 | 열차시간표 OA-22750 | `SearchSTNTimeTableByIDService`(인자 `STATION_CD/WEEK_TAG/INOUT_TAG`) | `LINE_NUM`(`01호선`), `STATION_CD`(= `BLDN_ID`), `TRAIN_NO`, `ARRIVETIME`, `LEFTTIME`, `WEEK_TAG`, `INOUT_TAG`, `EXPRESS_YN` | 확인. 시각 `00:00:00` = 값 없음. `EXPRESS_YN` D = 급행(9호선 E열차), G = 일반 |
 | 서울교통공사 역 좌표 15099316 | data.go.kr 파일 | `호선`, `역명`, `위도`, `경도` | 미확인(가정) |
-| 역간 소요시간 15057802 | data.go.kr 파일 | `호선`, `역명`, `소요시간`(분:초), `역간거리(km)`, 행 순서 = 노선 순서, 0/0 행 = 구간 시작 | 미확인(가정) |
+| 역간 소요시간 15057802 | data.go.kr 파일 | `호선`, `역명`, `소요시간`(분:초), `역간거리(km)`, 행 순서 = 노선 순서, 0/0 또는 둘 다 빈 칸인 행 = 구간 시작 | 미확인(가정) |
 
 시간표 적용 범위(샘플키로 본 것): 코레일 1호선 구간(구로 1701, 영등포 1006)과 9호선(여의도 4115)은 행이 있다. 추측한 코드·외부코드로 부른 경의중앙·신분당·공항철도·수인분당·우이신설·경춘은 `INFO-200`(데이터 없음)이었다. 코드를 몰라서인지 자료가 없어서인지는 키 수집 때 역사마스터 전체 코드로 확인한다(plan S2 위험 항목).
 
@@ -47,7 +67,7 @@
 | CLI: 스냅샷 → 그래프 JSON + 보고 출력 | `test_cli_builds_graph_json_from_snapshots` | 통과 |
 | CLI: 고립 역이 있으면 종료 코드 1, 파일을 쓰지 않는다 | `test_cli_fails_and_writes_nothing_when_a_station_is_isolated` | 통과 |
 | CLI: 빠진 출처 거부 | `test_cli_rejects_missing_source` | 통과 |
-| `dong_station_walk` JSON 쓰기·읽기, 그래프 sha256 기록 | `test_dong_walk_json_round_trip` | 통과 |
+| `dong_station_walk` JSON 쓰기·읽기, 그래프 sha256·대표점 확인 | 아래 후속 2 표 | 통과 |
 | adm_dong 대표점 읽기(DB) | `test_rep_points_are_read_from_adm_dong` | 통과 |
 | (리뷰) 양 끝이 역간 소요시간에 있는 역이면 시간표의 건너뛴 쌍을 쓰지 않는다. 역간 소요시간 밖 역과의 구간은 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped` | 통과 |
 | (리뷰) 시간표·역간 소요시간이 모두 없는 역 보고 | `test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul` | 통과 |

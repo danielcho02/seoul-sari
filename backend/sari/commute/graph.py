@@ -132,6 +132,8 @@ def _parse_edges(
             if line not in stations[sid].lines:
                 raise ValueError(f"{where}: 역 {sid}에 노선 {line}이 없다")
         minutes = _non_negative(raw["minutes"], f"{where} 분")
+        if minutes == 0:  # 0분 간선은 경로를 공짜로 만들고 다른 원천 값을 덮는다
+            raise ValueError(f"{where}: 분은 0보다 커야 한다")
         km = _non_negative(raw["km"], f"{where} km")
         edges.append(Edge(src, dst, line, minutes, km))
         oneway = raw.get("oneway", False)
