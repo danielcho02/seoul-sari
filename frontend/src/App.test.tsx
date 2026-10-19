@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
@@ -167,7 +167,7 @@ describe('interaction', () => {
     const { user } = setup()
     await submit(user, P1)
 
-    await user.click(within(screen.getByRole('list', { name: '지도 핀' })).getByRole('button', { name: '2위 관악구 청룡동' }))
+    await user.click(within(screen.getByRole('list', { name: '지도 핀' })).getByRole('button', { name: /^2위 관악구 청룡동,/ }))
     expect(screen.getByRole('region', { name: '관악구 청룡동 상세' })).toBeInTheDocument()
     expect((await railItems())[1]).toHaveAttribute('aria-pressed', 'true')
     expect(viewBox()).toBe(boxString(focusBox(MAP, { level: 'dong', code: '1162059500' })))
@@ -231,6 +231,38 @@ describe('interaction', () => {
     await user.keyboard('{Escape}')
     expect(viewBox()).toBe(boxString([0, 0, MAP.width, MAP.height]))
     expect(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).toBeInTheDocument()
+  })
+
+  it('keeps focus on the newly chosen area when switching panels, and returns there on close', async () => {
+    const { user } = setup()
+    await submit(user, P1)
+    const [a, b] = await railItems()
+    await user.click(a)
+    await user.click(b)
+    expect(screen.getByRole('region', { name: '관악구 청룡동 상세' })).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(b).toHaveFocus()
+  })
+
+  it('does not zoom the map when a rail item only receives keyboard focus', async () => {
+    const { user } = setup()
+    await submit(user, P1)
+    const before = viewBox()
+    const first = (await railItems())[0]
+    act(() => first.focus())
+    expect(viewBox()).toBe(before)
+    await user.hover((await railItems())[0])
+    expect(viewBox()).toBe(boxString(focusBox(MAP, { level: 'dong', code: '1162058500' })))
+  })
+
+  it('closes the panel when Escape is pressed on the 서울 segment', async () => {
+    const { user } = setup()
+    await submit(user, P1)
+    await user.click((await railItems())[0])
+    await user.click(screen.getByRole('button', { name: '서울특별시' }))
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('region', { name: /상세/ })).not.toBeInTheDocument()
   })
 
   it('closes the detail with Escape outside the location line and returns focus', async () => {
@@ -342,7 +374,7 @@ describe('keyboard flow', () => {
     await user.tab()
     expect(screen.getByRole('combobox', { name: '정렬' })).toHaveFocus()
     await user.tab()
-    const pin = screen.getByRole('button', { name: '1위 관악구 낙성대동' })
+    const pin = screen.getByRole('button', { name: '1위 관악구 낙성대동, 48만원' })
     expect(pin).toHaveFocus()
     await user.keyboard('{Enter}')
     expect(within(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).getByRole('heading', { name: /낙성대동/ })).toHaveFocus()
