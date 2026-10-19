@@ -276,12 +276,13 @@ function GuLabels({ gus, scale }: { gus: GuShape[]; scale: number }) {
   )
 }
 
-// 지도 위에 뜬 것들이 덮는 가장자리(px). 데스크톱: 위 요약 줄·제목·정렬(136), 아래 순위 띠(124), 열린 상세 패널(오른쪽 420).
+// 지도 위에 뜬 것들이 덮는 가장자리(px). 데스크톱: 위 요약 줄·제목·정렬(136), 아래 순위 띠와 범례(200), 열린 상세 패널(오른쪽 420).
 // 모바일: 지도 칸 안에는 위의 "전체 보기"와 아래 범례만 뜬다.
 const WIDE_QUERY = '(min-width: 1024px)'
 function overlayInsets(panelOpen: boolean): Insets {
   const wide = typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
-  return wide ? { top: 136, right: panelOpen ? 420 : 24, bottom: 124, left: 24 } : { top: 64, right: 16, bottom: 48, left: 16 }
+  // 아래 가장자리는 범례(점수·경로 두 줄, 약 56px)까지 덮인 것으로 본다: 핀 알약이 범례를 가리지 않게.
+  return wide ? { top: 136, right: panelOpen ? 420 : 24, bottom: 200, left: 24 } : { top: 64, right: 16, bottom: 76, left: 16 }
 }
 
 // 핀은 SVG 밖 HTML 버튼이라 viewBox 변환을 직접 계산한다(meet: 짧은 쪽에 맞추고 가운데 정렬).

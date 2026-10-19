@@ -1,6 +1,6 @@
 import { memo } from 'react'
 import { placeLabels } from '../lib/geo'
-import { badgeInk, LINE_STYLES } from '../lib/lines'
+import { badgeInk, lineStyle } from '../lib/lines'
 import type { RouteDrawing, SubwayLayer } from '../lib/subwayLayer'
 
 // 지도 위 지하철 층. 크기는 화면 px로 정하고 unit(지도 좌표 1px 크기)을 곱해 확대와 무관하게 같은 굵기로 그린다.
@@ -60,7 +60,7 @@ export function RouteLayer({ route, unit, drawing }: { route: RouteDrawing; unit
       ))}
       <circle className="route-origin" cx={route.origin[0]} cy={route.origin[1]} r={4.5 * unit} strokeWidth={2 * unit} />
       {route.rides.map((r, i) => {
-        const short = LINE_STYLES[r.line].short
+        const short = lineStyle(r.line).short
         const w = Math.max(BADGE_H, 8 + [...short].length * BADGE_CHAR) * unit
         const h = BADGE_H * unit
         return (

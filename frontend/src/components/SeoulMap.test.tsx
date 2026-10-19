@@ -183,6 +183,16 @@ describe('SeoulMap', () => {
     expect(container.querySelector('.dest')).toHaveTextContent('동작역')
   })
 
+  it('draws a ride on a line id it does not know in neutral grey instead of failing', async () => {
+    const area = routed([
+      { mode: 'walk', to_station: '낙성대', minutes: 7 },
+      { mode: 'ride', line: '김포골드' as never, from_station: '낙성대', to_station: '서울대입구', stops: 1, minutes: 3 },
+    ])
+    const { container } = setup({ areas: [area], selectedId: area.adm_cd10, destination: GANGNAM })
+    await waitFor(() => expect(container.querySelector('g.route')).not.toBeNull())
+    expect(container.querySelector('.route-badge text')).toHaveTextContent('김포골드')
+  })
+
   it('draws a walk-only route as one dashed walk to the destination', async () => {
     const area = routed([{ mode: 'walk', minutes: 12 }], 'walk_only')
     const { container } = setup({ areas: [area], selectedId: area.adm_cd10, destination: GANGNAM })
@@ -233,13 +243,13 @@ describe('SeoulMap', () => {
     // 첫 그림은 지도 틀을 재기 전이라 % 자리다. 잰 뒤 px 자리로 바뀔 때까지 기다린다.
     await waitFor(() => expect(list.querySelector('li')?.style.transform).toMatch(/^translate\(/))
 
-    // 지도 위 막대·범례가 덮는 가장자리(좁은 화면: 위 64, 아래 48, 좌우 16px)에는 핀을 두지 않는다.
+    // 지도 위 막대·범례가 덮는 가장자리(좁은 화면: 위 64, 아래는 두 줄 범례 76, 좌우 16px)에는 핀을 두지 않는다.
     for (const li of Array.from(list.querySelectorAll('li'))) {
       const [, x, y] = (li as HTMLElement).style.transform.match(/translate\(([\d.]+)px, ([\d.]+)px\)/)!.map(Number)
       expect(x).toBeGreaterThanOrEqual(16)
       expect(x).toBeLessThanOrEqual(W - 16)
       expect(y).toBeGreaterThanOrEqual(64)
-      expect(y).toBeLessThanOrEqual(H - 48)
+      expect(y).toBeLessThanOrEqual(H - 76)
     }
 
     const dots = pins().filter((b) => b.classList.contains('is-dot'))

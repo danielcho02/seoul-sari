@@ -67,7 +67,8 @@ export function projectSubway(geo: SubwayCollection, map: ProjectedMap): SubwayL
   return {
     lines,
     stations,
-    stationAt: (line, name) => byLine.get(`${line}|${name}`),
+    // 모르는 노선이면 이름만으로 찾는다(그래프 밖 노선은 두 역을 곧게 잇는다).
+    stationAt: (line, name) => byLine.get(`${line}|${name}`) ?? stations.find((s) => s.name === name)?.at,
     colorOf: (line) => colors.get(line) ?? '#6b7280',
   }
 }
