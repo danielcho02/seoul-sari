@@ -5,6 +5,7 @@
 
 # Data
 **/data/raw/
+**/data/derived/
 
 # AWS SAM
 .aws-sam/
