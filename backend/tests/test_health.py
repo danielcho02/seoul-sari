@@ -12,6 +12,11 @@ def test_health_returns_ok():
     assert res.json() == {"status": "ok"}
 
 
+def test_api_docs_are_not_public_by_default():
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+
+
 def test_lambda_handler_serves_health():
     event = {
         "version": "2.0",
