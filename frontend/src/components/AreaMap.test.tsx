@@ -1,7 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Area } from '../api/types'
-import AreaMap, { NEUTRAL_FILL, scoreFill } from './AreaMap'
+import { NEUTRAL_FILL, scoreFill } from '../lib/format'
+import AreaMap from './AreaMap'
 
 const kakao = vi.hoisted(() => ({ key: 'js-key', load: vi.fn() }))
 
@@ -91,9 +92,10 @@ describe('AreaMap', () => {
     kakao.load.mockResolvedValue(sdk)
     render(<AreaMap areas={[AREA]} selectedId={null} onSelect={vi.fn()} />)
 
-    await waitFor(() => expect(polygons).toHaveLength(3))
+    // 폴리곤을 그린 뒤 다음 렌더에서 점수 색을 입힌다.
+    await waitFor(() => expect(polygons[0]?.options.fillColor).toBe(scoreFill(82.4)))
+    expect(polygons).toHaveLength(3)
     expect(fetch).toHaveBeenCalledWith('/data/adm_dong_20260701.geojson', expect.anything())
-    expect(polygons[0].options.fillColor).toBe(scoreFill(82.4))
     expect(polygons[1].options.fillColor).toBe(NEUTRAL_FILL)
     expect(polygons[2].options.fillColor).toBe(NEUTRAL_FILL)
     expect(screen.getByRole('region', { name: '추천 동 지도' })).toBeInTheDocument()
@@ -108,7 +110,9 @@ describe('AreaMap', () => {
     await waitFor(() => expect(polygons).toHaveLength(3))
     polygons[0].click!()
     expect(onSelect).toHaveBeenCalledWith('1162059500')
-    expect(polygons[1].click).toBeUndefined()
+    // 추천 밖 동을 눌러도 선택되지 않는다.
+    polygons[1].click!()
+    expect(onSelect).toHaveBeenCalledTimes(1)
 
     rerender(<AreaMap areas={[AREA]} selectedId="1162059500" onSelect={onSelect} />)
     await waitFor(() => expect(polygons[0].options.strokeWeight).toBe(3))

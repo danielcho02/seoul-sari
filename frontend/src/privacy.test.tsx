@@ -1,6 +1,3 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,15 +5,11 @@ import App from './App'
 import { createMockRecommend } from './api/mockClient'
 
 // 데이터 규칙 1: 목적지 좌표·주소는 요청 본문에만 쓰고 저장·기록하지 않는다.
-const SRC = fileURLToPath(new URL('.', import.meta.url))
-
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name)
-    if (statSync(path).isDirectory()) return sourceFiles(path)
-    return /\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== 'test-setup.ts' ? [path] : []
-  })
-}
+const SOURCES = import.meta.glob<string>(['./**/*.{ts,tsx}', '!./**/*.test.*', '!./test-setup.ts'], {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -52,10 +45,11 @@ describe('destination privacy', () => {
   })
 
   it('keeps storage, history, console and raw HTML APIs out of the app source', () => {
-    const files = sourceFiles(SRC)
-    expect(files.length).toBeGreaterThan(5)
+    const files = Object.keys(SOURCES)
+    expect(files).toContain('./App.tsx')
+    expect(files.some((f) => f.includes('.test.'))).toBe(false)
     const banned = /\bconsole\.|localStorage|sessionStorage|indexedDB|document\.cookie|pushState|replaceState|dangerouslySetInnerHTML|innerHTML/
-    const offenders = files.filter((f) => banned.test(readFileSync(f, 'utf8')))
+    const offenders = files.filter((f) => banned.test(SOURCES[f]))
     expect(offenders).toEqual([])
   })
 })
