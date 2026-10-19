@@ -29,14 +29,14 @@
 ## 4. 계산
 
 1. **통근**: S2 `commute_minutes`가 동마다 분·환승·`mode`(`subway`·`walk_only`)와 목적지 단위 `dest_far_from_station`을 낸다. 그래프 JSON과 대표점 도보 JSON은 검증을 통과한 첫 요청이 읽는다. 지금 그래프 파일의 sha256과 지금 `adm_dong` 대표점을 `load_dong_walk`에 넘기고, 어긋나면 503이다. 목적지 좌표는 DB로 보내지 않는다.
-2. **예산 안 비율**: 요청의 면적 구간·주거유형에 맞는 12개월 월세 계약(`rent_kind = wolse`, 기간은 `rent_stats` 기간, 양 끝 포함) 중 `보증금 ≤ 최대 보증금`이면서 `월세 ≤ 최대 월세`인 비율이다. S1b와 같은 대체 규칙(표본 30건 미만이면 구 → 서울)을 쓰고, 중앙값(월세·보증금·환산월세)도 같은 수준에서 낸다. 주거유형 4종 전체일 때 S1b `rent_stats`의 `all` 값과 같음을 테스트로 묶었다.
+2. **예산 안 비율**: 요청의 면적 구간·주거유형에 맞는 12개월 월세 계약(`rent_kind = wolse`, 기간은 `rent_stats` 기간, 양 끝 포함) 중 `보증금 ≤ 최대 보증금`이면서 `월세 ≤ 최대 월세`인 비율이다. 중앙값·표본 수·대체 수준(표본 30건 미만이면 구 → 서울)은 S1b가 미리 계산한 `rent_stats`에서 주거유형 비트마스크(`type_mask`, 15 = 전체)로 읽는다. 요청마다 세는 것은 같은 대체 수준 모집단의 예산 안 계약 수(커버링 부분 인덱스)뿐이고 분모는 `rent_stats.n`이다. 마스크 15·2·9와 세 구간에서 `rent_stats`와 값이 같음을 테스트로 묶었다.
 3. **하드 필터**: 예산 안 비율 ≥ 0.2(`MIN_BUDGET_SHARE`)이고 통근 ≤ 최대 통근시간이다. 경계값은 통과한다.
 4. **점수**: 후보 안 백분위(자기 이하인 후보 비율 × 100, S3 `percentile`과 같은 정의)다.
    - 주거비 = (예산 안 비율 백분위 + 환산월세 중앙값이 낮을수록 높은 백분위) / 2. 전환율이 없으면 예산 안 비율만 쓴다.
    - 통근 = 통근시간이 짧을수록 높은 백분위.
    - 역 접근성 = `dong_score.transit_score`, 생활편의 = `dong_score.amenity_score`. 값이 없으면(행 없음·NULL) 0으로 보고 가장 낮게 둔다.
    - 총점 = 중요도를 합 1로 정규화한 가중합. 같은 점수는 행정동 코드 순이다.
-5. **환산월세** = 월세 + 보증금 × 전환율 / 1200(만원)이다. 전환율은 `conversion_rate`의 최신 월(서울)이고 면적 구간을 R-ONE 규모 구간에 가장 가깝게 맞춘다(≤33→≤30, 33~60→30~60, >60→>60). 월세 기간 끝보다 3개월 넘게 오래되면 `stale: true`다.
+5. **환산월세** = 월세 중앙값 + 보증금 중앙값 × 전환율 / 1200(만원)이다(전환율로 환산한 중앙값, 계약별 환산값의 중앙값이 아니다). 전환율은 `conversion_rate`의 최신 월(서울)이고 면적 구간을 R-ONE 규모 구간에 가장 가깝게 맞춘다(≤33→≤30, 33~60→30~60, >60→>60). 월세 기간 끝보다 3개월 넘게 오래되면 `stale: true`다.
 6. **이유 문장**: 계산된 수치(중앙값, 예산 안 비율, 가까운 역·도보 분, 통근 분·환승 수)와 대체 수준·D4 표시만 넣는다. 지하철 경로면 "지하철로 N분(환승 t회)", 도보가 이기면 "걸어서 N분"이다. `reason.source = "template"`, `rent.source = "median"`(D5).
 7. **데이터 없음**: `rent_stats`가 비면 빈 결과(`NO_AREA_IN_BUDGET`)로 속이지 않고 503 `RENT_DATA_UNAVAILABLE`이다.
 
@@ -98,6 +98,9 @@
 | `bcbc03c` | 벤치(기준선) | `uv run python -m sari.api.bench --rows 1000000 --repeats 50` | 전체 경로 p50 358ms / p95 1016ms, 월세 SQL(접속 포함) p50 430ms / p95 840ms → p95 800ms 초과 |
 | `3e32c00` | RED(본문 크기, security-reviewer MEDIUM) | `uv run pytest -q tests/test_areas_api.py` | 수집 오류(`MAX_BODY_BYTES` 없음) |
 | `a977ffe` | GREEN | 전체 테스트, `uvx --from cfn-lint cfn-lint infra/template.yaml` | 384 통과(1 건너뜀), 커버리지 95.82%, cfn-lint 통과 |
+| `242bcf5` | S1b 병합(사전 계산 부분집합 시세) | `uv run pytest -q tests/test_areas_api.py` | `rent_stats.housing_type` 제거로 S4 대조 테스트 3개 실패 |
+| `8f3b033` | RED(사전 계산 중앙값 읽기) | 같음 | 4 실패(페르소나 3개 환산월세, 표 값 변조 테스트) / 91 통과 |
+| (이 커밋) | GREEN | 전체 테스트(`--cov-fail-under=80`), `SARI_BENCH=1 uv run pytest tests/test_api_bench.py`, `uv run python -m sari.api.bench --rows 1000000` | 396 통과(1 건너뜀), 커버리지 95.97%, pyright 0. 100만 건 전체 경로 p50 202ms / p95 473ms(이전 p95 1016ms, 목표 800ms) |
 
 최초 구현은 테스트와 구현을 한 커밋에 넣었다(체크포인트 분리 누락). 그 뒤 주기부터 RED 커밋과 GREEN 커밋을 나눴다.
 
@@ -130,7 +133,9 @@ E2E(Playwright)는 해당 없다. 화면이 없는 API이고, 사용자 흐름 E
 ## 9. 커버리지와 남은 일
 
 - `uv run pytest --cov=sari --cov-fail-under=80`: 327 통과, 전체 95.43%. `recommend.py` 100%, `api/schemas.py` 100%, `api/main.py` 100%, `api/areas.py` 99%, `api/errors.py` 97%. `api/openapi.py`의 미커버 2줄은 파일 쓰기 진입점이다.
-- 로컬 벤치 `uv run python -m sari.api.bench`(행정동 427개, 계약 100만 건, Mangum 경로, 웜 50회): 전체 경로 p50 358ms / p95 1016ms. 월세 SQL이 대부분이라 S1b 사전 계산 중앙값으로 바꾼 뒤 다시 잰다. 100만 건 예산 테스트는 `SARI_BENCH=1`일 때만 돈다. 배포본 기준(웜 p95 ≤ 800ms, 콜드 ≤ 5초)은 사람이 잰다.
+- 로컬 벤치 `uv run python -m sari.api.bench`(행정동 427개, 계약 100만 건, Mangum 경로, 웜 50회)
+  - 요청마다 백분위를 다시 셀 때: 전체 경로 p50 358ms / p95 1016ms, 월세 SQL(접속 포함) p95 840ms.
+  - S1b 사전 계산 `rent_stats`(주거유형 부분집합 `type_mask`)에서 중앙값을 읽고 예산 안 계약 수만 셀 때: 전체 경로 p50 202ms / p95 473ms, 월세 SQL p95 196ms. 목표(p95 800ms) 안이다. 100만 건 예산 테스트는 `SARI_BENCH=1`일 때만 돈다. 배포본 기준(웜 p95 ≤ 800ms, 콜드 ≤ 5초)은 사람이 잰다.
 - 인프라: 추천 POST는 따로 2 rps(버스트 4)로 묶고, 그 밖의 경로는 기본 10 rps다. 등록하지 않은 경로는 API Gateway가 봉투 없는 404로 답한다.
 - 실데이터에서 할 일: 페르소나 결과(동 목록과 순위)의 상식 점검, 서울 1년치 계약에서 예산 비율 SQL 지연 측정(느리면 인덱스 → 2차원 히스토그램), S3 실점수 통합 뒤 수락 기준 재측정.
 - 배포에서 할 일: 통근 그래프 파일을 Lambda가 읽는 방법(S3 `derived/`), API Gateway 라우트별 스로틀·CORS.
