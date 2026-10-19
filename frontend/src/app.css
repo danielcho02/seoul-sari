@@ -518,6 +518,27 @@ fieldset {
   stroke-width: 1.5;
 }
 
+/* 구 경계: 동 경계보다 진한 1px, 클릭은 아래 동이 받는다. */
+.gu {
+  fill: none;
+  stroke: var(--gu-line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.gu-label {
+  fill: var(--muted);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
 /* 점수가 없는 강조 경로는 바탕색. 아래 .sN이 뒤에 와서 점수 색이 이긴다. */
 .dong-focus {
   fill: var(--map-base);

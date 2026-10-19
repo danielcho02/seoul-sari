@@ -20,6 +20,7 @@
 
   --map-base: #dfe2e7;
   --map-border: #ffffff;
+  --gu-line: #9aa1ad;
   --scale-0: #cde9e5;
   --scale-1: #9ed5cd;
   --scale-2: #62bbb0;
@@ -63,6 +64,7 @@
 
     --map-base: #2a303a;
     --map-border: #0e1116;
+    --gu-line: #4b5361;
     --scale-0: #134e4a;
     --scale-1: #115e59;
     --scale-2: #0f766e;
