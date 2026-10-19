@@ -3,8 +3,8 @@
 키 없이 만들 수 있는 부분(정제·적재·통계)만 다룬다. 수집 Lambda(서울 열린데이터·R-ONE 호출)는 키가 생기면 붙인다.
 
 - 코드: `backend/sari/data/rent_clean.py`(정제, 순수 함수), `backend/sari/data/rent.py`(적재·통계)
-- 마이그레이션: `backend/sari/db/migrations/202610192000_rent.sql`(`rent_contract`, `rent_stats`, `conversion_rate`), `202610192030_load_unit_high_water.sql`(`load_unit.max_row_count`)
-- 테스트: `backend/tests/test_rent_clean.py`(단위), `backend/tests/test_rent_load.py`(PostGIS 통합)
+- 마이그레이션: `backend/sari/db/migrations/202610192000_rent.sql`(`rent_contract`, `rent_stats`, `conversion_rate`), `202610192030_load_unit_high_water.sql`(`load_unit.max_row_count`), `202610192040_rent_subsets.sql`(`rent_stats`를 유형 부분집합 비트마스크 키로 다시 만들고, 예산 비율용 커버링 부분 인덱스)
+- 테스트: `backend/tests/test_rent_clean.py`(단위), `backend/tests/test_rent_load.py`(PostGIS 통합), `backend/tests/test_snapshot.py`(파일 하나씩 읽기)
 
 ## 보장표
 
@@ -24,10 +24,14 @@
 | 층·건축년도는 "2.0"을 받고, 못 읽으면 None으로 두고 계약은 살린다 | DB 리뷰 2 | `test_floor_and_build_year_parse_leniently` |
 | 신규·갱신·빈 값이 아닌 구분값은 `unknown_flag`로 따로 세고 뺀다 | DB 리뷰 6 | `test_unknown_new_flag_is_counted_separately_from_renewal` |
 | 읽는 필드의 키가 없으면(필드 이름 변경) 빈 값이 아니라 형식 오류다 | 실패 감추기 리뷰 H2 | `test_missing_field_is_invalid_not_blank` |
-| 형식 오류가 1%(설정값)를 넘으면 쓰기 전에 `RentLoadError(invalid_share)`. 필드 이름이 바뀐 응답은 0행으로 "성공"하지 않는다 | H2 | `test_snapshot_over_invalid_share_is_rejected_without_partial_load`, `test_invalid_share_at_threshold_loads`, `test_invalid_share_threshold_is_configurable`, `test_renamed_api_field_fails_instead_of_loading_zero_rows` |
-| 정제 후 0행인 계약월(빈 페이지·갱신만)이 있으면 쓰기 전에 `RentLoadError(empty_month)` | H2 | `test_month_that_cleans_to_zero_rows_is_rejected` |
+| 형식 오류가 1%(설정값)를 넘으면 롤백하고 `RentLoadError(invalid_share)`(부분 적재 없음). 필드 이름이 바뀐 응답은 0행으로 "성공"하지 않는다 | H2 | `test_snapshot_over_invalid_share_is_rejected_without_partial_load`, `test_invalid_share_at_threshold_loads`, `test_invalid_share_threshold_is_configurable`, `test_renamed_api_field_fails_instead_of_loading_zero_rows` |
+| 정제 후 0행인 계약월(빈 페이지·갱신만)이 있으면 롤백하고 `RentLoadError(empty_month)` | H2 | `test_month_that_cleans_to_zero_rows_is_rejected` |
 | 달마다 받은 행 수가 API `list_total_count`와 같아야 한다(빠진 페이지·수집 중 바뀐 총건수·총건수 없음은 `total_mismatch`) | H3 | `test_rows_must_match_api_total_per_month` (3가지) |
-| 427 동 × 3 구간의 `all` 값이 모두 있다(대체 포함). 하나라도 없거나 행정동 수가 기대값(기본 427)과 다르면 롤백하고 `RentLoadError(stats_coverage)` | 수락 기준 3, H2 | `test_every_dong_and_band_has_all_type_value_with_fallback_at_n30`, `test_missing_dong_band_stats_roll_back_the_load` |
+| 427 동 × 3 구간의 `all`(`type_mask` 15) 값이 모두 있다(대체 포함). 하나라도 없거나 행정동 수가 기대값(기본 427)과 다르면 롤백하고 `RentLoadError(stats_coverage)` | 수락 기준 3, H2 | `test_every_dong_and_band_has_all_type_value_with_fallback_at_n30`, `test_missing_dong_band_stats_roll_back_the_load` |
+| 주거유형 부분집합 15개(비트마스크: 아파트 1, 오피스텔 2, 연립다세대 4, 단독다가구 8) × 구간 × 동·구·서울 대체를 미리 계산한다. 부분집합 값은 합집합 계약의 분위수다 | 성능 리뷰 1 | `test_stats_cover_every_type_subset_by_bitmask` |
+| `type_mask(유형 목록)`은 비었거나 모르는 유형이면 `ValueError`(S4 요청 검증) | 성능 리뷰 1 | `test_type_mask_rejects_empty_or_unknown_types` |
+| 예산 안 거래 비율 쿼리 모양(월세·구간·유형·계약일 범위, 법정동·보증금·월세만 읽음)은 `rent_contract_wolse_budget_idx`만 읽는다(인덱스 전용 스캔). 쓰는 쿼리가 없는 `rent_contract_beop_date_idx`는 지웠다 | 성능 리뷰 2 | `test_budget_query_reads_only_the_covering_partial_index` |
+| 적재는 계약월씩 읽고 정제·가드·교체한 뒤 다음 달 페이지를 읽는다(메모리에 한 달 치만) | 성능 리뷰 4 | `test_loader_streams_one_contract_month_at_a_time`, `test_files_are_read_one_at_a_time_only_by_manifest_name` |
 | n=30 경계: 30건은 동 값, 29건은 구, 구도 모자라면 서울 | 대체 규칙 | 같은 테스트, `test_fallback_threshold_is_configurable` |
 | 여러 행정동에 걸친 법정동 거래는 각 동에 들어가고 `shared_beop`로 표시 | 법정동 → 행정동 | 같은 테스트(나동) |
 | 구 대체는 `adm_dong.sgg_cd5`가 아니라 행정동코드 앞 5자리로 붙인다 | DB 리뷰 3 | `test_gu_fallback_uses_dong_code_prefix_not_sgg_column` |
@@ -56,10 +60,28 @@
    - 주기 A RED(`81865ec`): `uv run pytest -q tests/test_rent_clean.py tests/test_rent_load.py` → 23개 실패, 15개 통과. `test_missing_field_is_invalid_not_blank`는 `assert (0, 1) == (1, 0)`. 적재 테스트 22개 중 21개는 `TypeError: load_rent() got an unexpected keyword argument 'expected_dongs'`였고, CLI 테스트는 당시 파서에 없던 `--expected-dongs`를 넘긴다.
    - 이 TypeError가 동작 RED를 가려서, 테스트 도우미 `_load`만 잠시 `expected_dongs` 없이 돌렸다(커밋 전에 되돌림). 거부 테스트 5개(0행인 달·매핑 누락·통계 누락·형식 오류 초과·필드 이름 변경)가 모두 `DID NOT RAISE ValueError`였고, 경계 통과 테스트 1개는 예상대로 통과했다. 상한이 5%에서 1%로 바뀌기 전에도 같은 테스트들이 `DID NOT RAISE`와 `max_invalid_share` TypeError로 RED였다.
    - 주기 A GREEN(`1e91738`): 같은 명령으로 38개 통과.
-   - pyright: `uv run --with pyright pyright sari`가 고치기 전에는 6개 오류(`rent.py:268` `reportOptionalSubscript`와 S1a 파일 5개)였고, 고친 뒤에는 S1a 파일(`api/main.py`, `adm_dong.py`) 5개만 남았다. `fetchone()`이 None이면 `RuntimeError`를 낸다(assert·ignore 없음).
+   - pyright: `uv run --with pyright pyright sari`가 고치기 전에는 6개 오류(`rent.py:268` `reportOptionalSubscript`와 S1a 파일 5개)였고, 고친 뒤에는 S1a 파일(`api/main.py`, `adm_dong.py`) 5개만 남았다. `fetchone()`이 None이면 `RuntimeError`를 냈다(assert·ignore 없음). S1a 병합 뒤에는 공용 `sari.db.rows.fetch_one`(`LookupError`)으로 바꿨고 `uv run pyright sari`는 0개다.
    - 주기 B RED(`cde513e`): `uv run pytest -q tests/test_rent_load.py` → 6개 실패, 21개 통과. `DID NOT RAISE LoadHeldError` 2개(막힌 달, 10→6→4 래칫), `DID NOT RAISE ValueError` 3개(페이지 총건수), CLI는 `SystemExit: 1`이었다.
    - 주기 B GREEN(`2de9223`): 전체 78개 통과.
    - 커버리지: `uv run pytest --cov=sari.data.rent --cov=sari.data.rent_clean` → `rent.py` 98%, `rent_clean.py` 100%. 덮지 않은 줄은 INFO-200 총건수 분기, 닿을 수 없는 `fetchone()` None 검사, `__main__`이다.
+4. 성능 리뷰(부분집합 통계·예산 인덱스·`COLLATE "C"`·달별 적재)
+   - 기준선을 먼저 쟀다(아래 "성능 측정"의 "전").
+   - RED(`ddce882`): `uv run pytest -q tests/test_rent_load.py` → 12개 실패, 19개 통과. `rent_stats`를 읽는 테스트는 `UndefinedColumn: column "type_mask" does not exist`, `type_mask`·`iter_month_pages`가 없어 `AttributeError`, 예산 쿼리 실행 계획에 커버링 인덱스가 없어 단언 실패.
+   - GREEN(`805f5dc`): 전체 99개 통과, 커버리지 91.39%, pyright 0개. `test_files_are_read_one_at_a_time_only_by_manifest_name`(`snapshot.read_file` 이름 검사)은 리팩터와 함께 쓴 검사라 처음부터 통과했다(RED 없음).
+   - `work_mem`을 4MB·32MB·64MB·128MB로 바꿔 새로 고침을 3번씩 돌렸지만 9.8~13.1초 안에서 차이가 측정 잡음보다 작아 설정을 넣지 않았다.
+
+## 성능 측정
+
+로컬 PostgreSQL 16.9(Docker, `work_mem` 4MB), 합성 데이터: 행정동 427개·법정동 467개(40개는 두 동이 공유)·계약 100만 건(24개월, 통계 기간 안 월세 300,125건). 같은 Postgres를 다른 에이전트 테스트가 함께 써서 클라이언트 시간은 흔들린다. 쿼리는 `EXPLAIN ANALYZE`의 서버 실행 시간(7회 중 최솟값)이다. 벤치마크 스크립트는 저장소에 넣지 않았다.
+
+| 항목 | 전 | 후 |
+|---|---|---|
+| 예산 안 거래 비율 쿼리(le33, 유형 3종, 12개월) | 76.7ms(병렬 순차 스캔) | 17.4ms(`rent_contract_wolse_budget_idx` 인덱스 전용 스캔, heap fetch 0) |
+| S4 요청마다 분위수 계산(유형 2종, le33) | 97.1ms(순차 스캔) | `rent_stats` 조회 1.4ms(같은 계산을 요청 때 하면 인덱스로 33.6ms) |
+| `rent_stats` 새로 고침 | 6.3~7.0초(유형 4종 + all, 텍스트 키) | 9.7~13.3초(부분집합 15개, 정수 마스크, `COLLATE "C"`). `COLLATE "C"`를 빼면 13.7~14.9초 |
+| 96만 행 스냅샷 적재 최대 메모리(peak working set) | 2.84GiB(119.7초) | 0.17GiB(123.5초) |
+
+새로 고침은 부분집합 때문에 정렬할 행이 계약당 2행에서 8행으로 늘어 전보다 길다. 월 1회 배치라 Lambda 15분 제한 안이다. 큰 정렬 3개(260만·240만·240만 행)가 `work_mem` 4MB에서 디스크로 넘친다.
 
 ## 가정
 
@@ -76,6 +98,8 @@
   - 한 달의 페이지는 한 번에 모두 받고 응답을 그대로 저장한다. 총건수가 수집 중 바뀌면 그 달을 다시 받는다(적재가 `total_mismatch`로 거부한다).
   - 0건일 수 있는 달(예: 월초의 이번 달)은 넣지 않는다. 적재가 `empty_month`로 거부한다.
   - 적재 Lambda는 `LoadHeldError`·`RentLoadError`를 실패로 올려 알람·DLQ로 보낸다.
+- `202610192040_rent_subsets.sql`은 파생 테이블 `rent_stats`를 다시 만들어 비운다. 적용 뒤 적재를 한 번 돌린다.
+- S4는 예산 비율 쿼리를 `test_budget_query_reads_only_the_covering_partial_index`의 모양으로 쓰고, 시세는 `type_mask()`로 키를 만들어 `rent_stats`에서 읽는다.
 - R-ONE 전월세전환율 수집·`conversion_rate` 적재(테이블만 있다).
 - 상식 범위 검사: 관악·광진·동대문구 ≤33㎡ 신규 월세 중앙값 40~75만원. 실데이터 적재 뒤 확인한다.
 - `docs/eval/rent-drop-check.md`(2025-09-30 전후 구별 중앙값 비교).

@@ -5,13 +5,15 @@
 가까운 역 k개(dong_station_walk)만 본다. 출발역 = 도착역이면 타지 않으므로 대기도 없다.
 도보가 이긴 동은 mode="walk_only"로, 목적지 반경 안에 역이 아예 없으면 결과 전체에
 dest_far_from_station을 붙여 도보 대체값이 지하철 값처럼 보이지 않게 한다(API meta).
+다익스트라는 노드마다 목적지 쪽 다음 노드를 남기고, route_legs가 API가 돌려줄 동(상위 N개)만
+그 포인터로 경로(legs)를 복원한다. 427개 동 계산에는 복원 비용이 들지 않는다.
 """
 
 import heapq
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import Literal, NotRequired, TypedDict
 
 from sari.commute.graph import Graph, Station, check_point
 from sari.commute.params import DETOUR_FACTOR, MAX_WALK_KM, NEAREST_K, WALK_SPEED_KMH
@@ -19,6 +21,46 @@ from sari.commute.params import DETOUR_FACTOR, MAX_WALK_KM, NEAREST_K, WALK_SPEE
 EARTH_RADIUS_KM = 6371.0088  # IUGG 평균 반지름
 
 Mode = Literal["subway", "walk_only"]
+
+
+# 경로 legs: API 응답(commute.legs)에 그대로 싣는 JSON 모양이다. 역은 표시 이름, 노선은 프런트
+# 노선 id(sources.FRONTEND_LINE_IDS), 분은 실수이고 합 = 그 동의 통근 분이다.
+class WalkLeg(TypedDict):
+    mode: Literal["walk"]
+    minutes: float
+    to_station: NotRequired[str]  # 첫 도보: 승차역
+    from_station: NotRequired[str]  # 마지막 도보: 하차역. 도보만이면 둘 다 없다
+
+
+class RideLeg(TypedDict):
+    mode: Literal["ride"]
+    line: str
+    from_station: str
+    to_station: str
+    stops: int  # 역 사이 이동 수
+    minutes: float  # 그 노선 평균 대기(배차 절반) + 차내 시간
+
+
+class TransferLeg(TypedDict):
+    mode: Literal["transfer"]
+    station: str
+    minutes: float  # 환승 통로 도보 + 체감 페널티(새 노선 대기는 다음 ride에 들어간다)
+
+
+Leg = WalkLeg | RideLeg | TransferLeg
+
+
+@dataclass(frozen=True)
+class _Search:
+    """역방향 다익스트라 결과.
+
+    nxt[u] = 목적지 쪽 다음 노드(-1이면 내려서 걷는다), step[u] = 그 간선의 분.
+    """
+
+    dist: list[float]
+    hops: list[int]
+    nxt: list[int]
+    step: list[float]
 
 
 @dataclass(frozen=True)
@@ -49,6 +91,9 @@ class CommuteBatch:
     dongs: dict[str, CommuteResult]
     # 목적지 반경(MAX_WALK_KM) 안에 역이 없어 모든 동이 도보만으로 계산됐다. API meta에 싣는다.
     dest_far_from_station: bool
+    # route_legs용 내부 상태: 다익스트라 포인터, 지하철을 탄 동 → (승차 노드, 승차역까지 도보 분)
+    _search: _Search = field(repr=False, compare=False)
+    _boarding: dict[str, tuple[int, float]] = field(repr=False, compare=False)
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -79,12 +124,10 @@ def dong_station_walk(
     return out
 
 
-def _reverse_dijkstra(
-    graph: Graph, exit_walk: Mapping[str, float]
-) -> tuple[list[float], list[int]]:
-    """노드(승강장에서 열차에 탄 상태)마다 목적지까지 최소 (분, 환승 수)."""
-    dist = [math.inf] * len(graph.reverse_adj)
-    hops = [0] * len(graph.reverse_adj)
+def _reverse_dijkstra(graph: Graph, exit_walk: Mapping[str, float]) -> _Search:
+    """노드(승강장에서 열차에 탄 상태)마다 목적지까지 최소 (분, 환승 수)와 다음 노드."""
+    n = len(graph.reverse_adj)
+    dist, hops, nxt, step = [math.inf] * n, [0] * n, [-1] * n, [0.0] * n
     heap = []
     for sid, minutes in exit_walk.items():
         for line in graph.stations[sid].lines:
@@ -100,8 +143,9 @@ def _reverse_dijkstra(
             cand = (d + cost, k + transfers)
             if cand < (dist[u], hops[u]):
                 dist[u], hops[u] = cand
+                nxt[u], step[u] = v, cost
                 heapq.heappush(heap, (cand[0], cand[1], u))
-    return dist, hops
+    return _Search(dist, hops, nxt, step)
 
 
 def commute_minutes(
@@ -116,21 +160,26 @@ def commute_minutes(
         km = haversine_km(s.lat, s.lng, dest_lat, dest_lng)
         if km <= MAX_WALK_KM:
             exit_walk[s.id] = walk_minutes(km)
-    dist, hops = _reverse_dijkstra(graph, exit_walk)
+    search = _reverse_dijkstra(graph, exit_walk)
+    dist, hops = search.dist, search.hops
 
     results = {}
+    boarding: dict[str, tuple[int, float]] = {}
     for code, dong in dongs.items():
         best = (walk_minutes(haversine_km(dong.lat, dong.lng, dest_lat, dest_lng)), 0)
         mode: Mode = "walk_only"
+        board: tuple[int, float] | None = None
         for sid, walk in dong.stations:
             # 출발역 = 도착역: 타지 않으므로 대기도 없고 도보로 본다
             if sid in exit_walk and (cand := (walk + exit_walk[sid], 0)) < best:
-                best, mode = cand, "walk_only"
+                best, mode, board = cand, "walk_only", None
             for line in graph.stations[sid].lines:
                 v = graph.platform[(sid, line)]
                 cand = (walk + graph.lines[line].wait_min + dist[v], hops[v])
                 if cand < best:
-                    best, mode = cand, "subway"
+                    best, mode, board = cand, "subway", (v, walk)
+        if board is not None:
+            boarding[code] = board
         nearest_sid, nearest_walk = dong.stations[0]
         results[code] = CommuteResult(
             minutes=best[0],
@@ -140,4 +189,60 @@ def commute_minutes(
             far_from_station=dong.nearest_km > MAX_WALK_KM,
             mode=mode,
         )
-    return CommuteBatch(results, dest_far_from_station=not exit_walk)
+    return CommuteBatch(results, not exit_walk, search, boarding)
+
+
+def route_legs(graph: Graph, batch: CommuteBatch, codes: Iterable[str]) -> dict[str, list[Leg]]:
+    """API가 돌려줄 동(상위 N개)만 경로를 복원한다. minutes 합 = 그 동의 통근 분.
+
+    도보만이면 [{"mode": "walk", "minutes": N}]. batch는 같은 graph로 만든 것이어야 한다.
+    """
+    out: dict[str, list[Leg]] = {}
+    for code in codes:
+        if code not in batch.dongs:
+            raise ValueError(f"commute_minutes로 계산하지 않은 동 코드: {code}")
+        board = batch._boarding.get(code)
+        if board is None:
+            out[code] = [{"mode": "walk", "minutes": batch.dongs[code].minutes}]
+        else:
+            out[code] = _legs(graph, batch._search, *board)
+    return out
+
+
+def _legs(graph: Graph, search: _Search, node: int, walk: float) -> list[Leg]:
+    def name(v: int) -> str:
+        return graph.stations[graph.nodes[v][0]].name
+
+    legs: list[Leg] = [{"mode": "walk", "to_station": name(node), "minutes": walk}]
+    pending = graph.lines[graph.nodes[node][1]].wait_min  # 아직 ride에 넣지 않은 대기
+    ride: RideLeg | None = None
+    u = node
+    while (v := search.nxt[u]) >= 0:
+        line, next_line = graph.nodes[u][1], graph.nodes[v][1]
+        if line == next_line:  # 같은 노선으로 다음 역
+            if ride is None:
+                ride = {
+                    "mode": "ride",
+                    "line": line,
+                    "from_station": name(u),
+                    "to_station": name(v),
+                    "stops": 0,
+                    "minutes": pending,
+                }
+                pending = 0.0
+            ride["to_station"] = name(v)
+            ride["stops"] += 1
+            ride["minutes"] += search.step[u]
+        else:  # 같은 역 안 환승. 간선 분에 든 새 노선 대기는 다음 ride로 옮긴다.
+            if ride is not None:
+                legs.append(ride)
+                ride = None
+            wait = graph.lines[next_line].wait_min
+            transfer = search.step[u] - wait + pending
+            legs.append({"mode": "transfer", "station": name(u), "minutes": transfer})
+            pending = wait
+        u = v
+    if ride is not None:
+        legs.append(ride)
+    legs.append({"mode": "walk", "from_station": name(u), "minutes": search.dist[u] + pending})
+    return legs

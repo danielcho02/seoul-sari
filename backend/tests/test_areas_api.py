@@ -4,6 +4,8 @@ import copy
 import json
 import logging
 import statistics
+import time
+from typing import get_args
 
 import psycopg
 import pytest
@@ -12,12 +14,14 @@ from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 
 from sari.api import areas
-from sari.api.areas import CommuteData, CommuteStore, get_commute_store
+from sari.api.areas import CommuteData, CommuteStore, get_commute_store, split_minutes
+from sari.api.errors import MAX_BODY_BYTES
 from sari.api.main import app, handler
 from sari.api.openapi import OPENAPI_PATH, render
-from sari.api.schemas import AreaEnvelope, ErrorEnvelope
+from sari.api.schemas import AreaEnvelope, ErrorEnvelope, LineId
 from sari.commute.build import file_sha256, write_dong_walk
 from sari.commute.calc import commute_minutes
+from sari.commute.sources import FRONTEND_LINE_IDS
 from sari.db.migrate import ensure_login_role
 from sari.recommend import FACTORS, connect_read_only, fetch_area_facts
 
@@ -97,6 +101,45 @@ def test_contract_spells_out_error_codes_and_non_null_fields():
         "walk_only",
     }
     assert schemas["Commute"]["properties"]["mode"]["enum"] == ["subway", "walk_only"]
+    assert "legs" in schemas["Commute"]["required"]
+    assert {"WalkLeg", "RideLeg", "TransferLeg"} <= set(schemas)
+    assert set(schemas["RideLeg"]["properties"]["line"]["enum"]) == FRONTEND_LINE_IDS
+
+
+def test_line_id_enum_is_the_s2b_frontend_line_id_set():
+    # 계약의 노선 열거값과 그래프 빌드가 쓰는 프런트 노선 id가 어긋나지 않게 묶는다.
+    assert set(get_args(LineId)) == FRONTEND_LINE_IDS
+
+
+@pytest.mark.parametrize(
+    ("parts", "total", "expected"),
+    [
+        ([3.4, 1.4, 1.4, 2.8], 9, [4, 1, 1, 3]),  # 각자 반올림하면 합이 8이다
+        ([12.4], 12, [12]),
+        ([0.3, 0.3, 0.3], 1, [1, 0, 0]),
+        ([5.5, 5.5], 11, [6, 5]),
+    ],
+)
+def test_split_minutes_keeps_the_displayed_total(parts, total, expected):
+    assert split_minutes(parts, total) == expected
+
+
+def _check_legs(area):
+    """경로 legs: 정수 분의 합 = commute.minutes, 노선은 프런트 id, 환승 leg 수 = transfers."""
+    commute = area["commute"]
+    legs = commute["legs"]
+    assert sum(leg["minutes"] for leg in legs) == commute["minutes"]
+    assert {leg["line"] for leg in legs if leg["mode"] == "ride"} <= FRONTEND_LINE_IDS
+    if commute["mode"] == "walk_only":
+        assert legs == [
+            {"mode": "walk", "minutes": commute["minutes"], "to_station": None,
+             "from_station": None}
+        ]  # fmt: skip
+        return
+    assert legs[0]["mode"] == "walk" and legs[0]["to_station"]
+    assert legs[-1]["mode"] == "walk" and legs[-1]["from_station"]
+    assert any(leg["mode"] == "ride" for leg in legs)
+    assert sum(leg["mode"] == "transfer" for leg in legs) == commute["transfers"]
 
 
 def test_success_envelope_shape(api):
@@ -111,7 +154,7 @@ def test_success_envelope_shape(api):
                          "nearest_station", "amenity", "reason"}  # fmt: skip
     assert set(area["breakdown"]) == set(FACTORS)
     assert area["rent"]["source"] == "median"
-    assert set(area["commute"]) == {"minutes", "transfers", "mode"}
+    assert set(area["commute"]) == {"minutes", "transfers", "mode", "legs"}
     assert set(area["nearest_station"]) == {"id", "name", "lines", "walk_min", "far_from_station"}
     assert area["reason"]["source"] == "template" and area["reason"]["text"]
     meta = body["meta"]
@@ -152,15 +195,16 @@ def _expected_rent(adm_cd10, req):
     fit = [c for c in rows if c.deposit_man <= req["budget"]["max_deposit"]
            and c.rent_man <= req["budget"]["max_rent"]]  # fmt: skip
     rate = RATE[req["area_band"]]
+    median_rent = statistics.median(c.rent_man for c in rows)
+    median_deposit = statistics.median(c.deposit_man for c in rows)
     return {
         "fallback": level,
         "n": len(rows),
         "budget_fit_share": len(fit) / len(rows),
-        "median_rent": statistics.median(c.rent_man for c in rows),
-        "median_deposit": statistics.median(c.deposit_man for c in rows),
-        "median_converted_rent": statistics.median(
-            c.rent_man + c.deposit_man * rate / 1200 for c in rows
-        ),
+        "median_rent": median_rent,
+        "median_deposit": median_deposit,
+        # 전환율로 환산한 중앙값: 월세 중앙값 + 보증금 중앙값 × 전환율 / 1200(사전 계산 표 기준)
+        "median_converted_rent": median_rent + median_deposit * rate / 1200,
     }
 
 
@@ -185,6 +229,8 @@ def test_persona_results_all_satisfy_hard_filters(api, name):
         assert expected["budget_fit_share"] >= 0.2
         assert commutes[a["adm_cd10"]].minutes <= req["max_commute_min"]
         assert a["commute"]["mode"] == commutes[a["adm_cd10"]].mode
+        _check_legs(a)
+    assert any(a["commute"]["mode"] == "subway" for a in areas)  # 지하철 경로 legs도 검사된다
     # 걸러진 동이 정말 조건을 못 맞추는지(빠뜨리지 않았는지)도 본다.
     returned = {a["adm_cd10"] for a in areas}
     passing = {
@@ -232,6 +278,9 @@ def test_destination_without_nearby_station_is_visible(api):
         "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas)
     }  # fmt: skip
     assert all("목적지까지 걸어서" in a["reason"]["text"] for a in areas)
+    for a in areas:  # 도보만이면 walk leg 하나
+        _check_legs(a)
+        assert len(a["commute"]["legs"]) == 1
 
 
 def test_housing_type_subset_counts_only_those_contracts(api):
@@ -281,17 +330,21 @@ def test_min_sample_boundary_keeps_30_at_dong_and_moves_29_to_gu(seeded_dsn):
 
 
 @pytest.mark.parametrize("band", ["le33", "33to60", "gt60"])
-def test_all_types_match_s1b_rent_stats(seeded_dsn, band):
+@pytest.mark.parametrize(
+    ("types", "mask"),
+    [(list(HOUSING.values()), 15), (["오피스텔"], 2), (["아파트", "단독다가구"], 9)],
+)
+def test_medians_match_s1b_rent_stats_for_the_type_subset(seeded_dsn, band, types, mask):
     with psycopg.connect(seeded_dsn) as conn:
         stats = {
             code: (fallback, n, float(rent), float(deposit))
             for code, fallback, n, rent, deposit in conn.execute(
                 "SELECT adm_cd10, fallback, n, rent_p50, deposit_p50 FROM rent_stats"
-                " WHERE housing_type = 'all' AND area_band = %s",
-                (band,),
+                " WHERE type_mask = %s AND area_band = %s",
+                (mask, band),
             )
         }
-        facts, _ = fetch_area_facts(conn, band, list(HOUSING.values()), 1000, 60)
+        facts, _ = fetch_area_facts(conn, band, types, 1000, 60)
 
     got = {
         code: (f.rent.fallback, f.rent.n, f.rent.median_rent, f.rent.median_deposit)
@@ -299,6 +352,22 @@ def test_all_types_match_s1b_rent_stats(seeded_dsn, band):
         if f.rent is not None
     }
     assert got == stats
+
+
+def test_medians_come_from_the_precomputed_table(migrated_db):
+    # 요청마다 계약을 다시 집계하지 않는다(1M건에서 p95 800ms 초과). 표 값을 바꾸면 응답도 바뀐다.
+    with psycopg.connect(migrated_db) as conn:
+        fx.seed(conn)
+        conn.execute(
+            "UPDATE rent_stats SET rent_p50 = 999, deposit_p50 = 9999"
+            " WHERE adm_cd10 = '1162059500' AND type_mask = 15 AND area_band = 'le33'"
+        )
+        facts, _ = fetch_area_facts(conn, "le33", list(HOUSING.values()), 1000, 60)
+
+    rent = facts["1162059500"].rent
+    assert rent is not None
+    assert (rent.median_rent, rent.median_deposit) == (999, 9999)
+    assert rent.median_converted_rent == pytest.approx(999 + 9999 * 5.8 / 1200)
 
 
 # ── 빈 결과·데이터 없음 ─────────────────────────────────────
@@ -446,6 +515,45 @@ def test_unknown_route_and_method_are_enveloped(client):
     assert wrong.headers["allow"] == "POST"
 
 
+OVERSIZED = b'{"pad": "' + b"x" * 6_000_000 + b'"}'  # 6MB: 모르는 키 수만 개로 메모리를 태우는 본문
+
+
+def test_oversized_body_gets_413_before_parsing(client):
+    start = time.perf_counter()
+    res = _contract(
+        client.post(URL, content=OVERSIZED, headers={"content-type": "application/json"})
+    )
+
+    assert res.status_code == 413
+    assert res.json()["error"]["code"] == "HTTP_ERROR"
+    assert time.perf_counter() - start < 1.0
+
+
+def test_oversized_body_through_the_lambda_handler_gets_413():
+    event = {**_lambda_event({}), "body": OVERSIZED.decode()}
+
+    res = handler(event, None)
+
+    assert res["statusCode"] == 413
+    assert ErrorEnvelope.model_validate(json.loads(res["body"])).error.code == "HTTP_ERROR"
+
+
+def test_body_at_the_cap_is_still_parsed(client):
+    prefix = json.dumps({**fx.P1, "pad": ""})[:-2].encode()  # ..."pad": "  다음에 채운다
+    body = prefix + b"x" * (MAX_BODY_BYTES - len(prefix) - 2) + b'"}'
+    assert len(body) == MAX_BODY_BYTES
+
+    res = _contract(client.post(URL, content=body, headers={"content-type": "application/json"}))
+
+    assert res.status_code == 422  # 크기는 통과하고, 모르는 필드 pad로 검증에서 걸린다
+    assert res.json()["error"]["fields"] == ["pad"]
+
+
+def test_contract_documents_413(client):
+    responses = json.loads(OPENAPI_PATH.read_text(encoding="utf-8"))["paths"][URL]["post"]
+    assert "413" in responses["responses"]
+
+
 def test_trailing_slash_is_not_redirected(client):
     res = _contract(client.post(URL + "/", json=fx.P1, follow_redirects=False))
 
@@ -532,17 +640,22 @@ def test_error_outside_the_route_is_enveloped_and_not_logged_with_details(caplog
 # ── 콜드 스타트 통근 데이터 로드 ─────────────────────────────
 
 
-def _write_commute_files(tmp_path, *, points=None, sha=None):
+def _write_commute_files(tmp_path, *, points=None, sha=None, line_ids=None):
+    """line_ids: 그래프 파일에서 노선 id를 바꿔 쓴다(예: 프런트 id가 아닌 "5호선")."""
+    line_ids = line_ids or {}
     graph_path = tmp_path / "commute_graph_v1.json"
     graph = {
         "version": 1,
-        "lines": [{"id": k, "name": k, "headway_min": v} for k, v in fx.HEADWAYS.items()],
+        "lines": [
+            {"id": line_ids.get(k, k), "name": k, "headway_min": v} for k, v in fx.HEADWAYS.items()
+        ],
         "stations": [
-            {"id": i, "name": n, "lat": la, "lng": lo, "lines": ls}
+            {"id": i, "name": n, "lat": la, "lng": lo, "lines": [line_ids.get(x, x) for x in ls]}
             for i, n, la, lo, ls in fx.STATIONS
         ],  # fmt: skip
         "edges": [
-            {"from": a, "to": b, "line": ln, "minutes": m, "km": km} for a, b, ln, m, km in fx.EDGES
+            {"from": a, "to": b, "line": line_ids.get(ln, ln), "minutes": m, "km": km}
+            for a, b, ln, m, km in fx.EDGES
         ],  # fmt: skip
     }
     graph_path.write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
@@ -593,6 +706,14 @@ def test_walk_file_built_for_moved_rep_points_is_rejected(cold, tmp_path):
     points["1162059500"] = (37.4800, 126.9500)  # 청룡동 대표점을 옮긴 뒤의 파일
 
     res = cold(*_write_commute_files(tmp_path, points=points))
+
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
+
+
+def test_graph_with_a_non_frontend_line_id_is_rejected(cold, tmp_path):
+    # 빌드는 매핑 안 된 노선을 보고만 한다. 계약상 ride.line은 열거값이라 콜드 스타트에서 막는다.
+    res = cold(*_write_commute_files(tmp_path, line_ids={"5": "5호선"}))
 
     assert res.status_code == 503
     assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
