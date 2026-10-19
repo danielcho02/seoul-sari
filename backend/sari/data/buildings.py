@@ -1,0 +1,600 @@
+"""건물·단지 후보 (S6a, docs/plan.md 6장 D1·D2·D3 결정).
+
+uv run python -m sari.data.buildings load --apt <OA-15818 스냅샷> --rent-raw <data 루트>
+    [--graph <commute_graph_v1.json>]   # 1·2·3을 차례로 하고, 보류가 있으면 끝에 실패로 끝난다
+uv run python -m sari.data.buildings report   # 후보 수·아파트 좌표 매칭률·실패 사유(JSON)
+
+1. load_apartments: OA-15818 단지 목록(아파트 좌표 원천, sari.data.apartments).
+2. load_buildings: rent_stats와 같은 기간의 월세 신규 계약을 건물 키(sari.data.jibun)로 묶어
+   월세 3건 이상(설정값)만 후보로 둔다. 유형이 적재 단위이고 후보 수 급감 가드를 단위마다 건다.
+   아파트는 같은 지번의 OA-15818 단지 좌표를 붙인다(D1). 행정동은 법정동 매핑이 하나면 그 동,
+   여러 동이면 좌표가 든 동, 좌표가 없으면 판정하지 않고 후보 동을 모두 남긴다(shared_beop).
+3. compute_building_points: 좌표가 있는 건물만 가까운 역 k개 도보(S2)와 생활편의·교통 점수(S3
+   score_points)를 MAX_POINT_CHUNK 이하 묶음마다 한 트랜잭션으로 계산해 저장한다(점당 약 4ms).
+   S6b API는 저장된 값만 읽는다.
+
+지번구분(산 여부)은 rent_contract에 열이 없어(S1b) 그 계약월을 적재한 원본 스냅샷
+(load_unit.snapshot)을 --rent-raw 아래에서 다시 읽고 S1b의 natural_key로 찾는다.
+못 찾으면 실패한다(산을 추측하지 않는다).
+shortcut: 원본을 다시 읽는다. S1b가 rent_contract에 LOTNO_SE를 담으면 그 열로 바꾼다.
+"""
+
+import argparse
+import itertools
+import json
+import logging
+import os
+import re
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any, LiteralString
+
+import psycopg
+
+from sari.commute.build import DEFAULT_OUT, file_sha256
+from sari.commute.calc import dong_station_walk, haversine_km
+from sari.commute.graph import Graph, load_graph
+from sari.data.adm_dong import LoadHeldError
+from sari.data.amenity import CATEGORIES
+from sari.data.apartments import MAX_BAD_SHARE, load_apartments
+from sari.data.guard import UnitPlan, plan_unit_replacements
+from sari.data.jibun import (
+    TYPE_CODES,
+    Jibun,
+    JibunError,
+    building_key,
+    display_name,
+    normalize_jibun,
+    parse_lot_kind,
+)
+from sari.data.rent import SOURCE as RENT_SOURCE
+from sari.data.rent import read_pages
+from sari.data.rent_clean import F_LOT_KIND, natural_key
+from sari.data.snapshot import read_snapshot
+from sari.db.rows import fetch_one
+from sari.scores import StationPoint, TransitInputs, score_points, walk_minutes
+
+logger = logging.getLogger(__name__)
+
+SOURCE = "building"
+TYPES = tuple(TYPE_CODES)  # 아파트·오피스텔·연립다세대(D2-B)
+MIN_CONTRACTS = 3  # D2: 12개월 월세 신규 계약 3건 이상만 후보
+# 지번을 못 쓰거나 매핑표에 없는 법정동인 계약이 이 비율을 넘으면 형식이 바뀐 것으로 보고 멈춘다.
+MAX_DROP_SHARE = 0.05
+# 같은 지번 단지 여럿(분양·임대 따로 등록 등)이 이 거리 안이면 가운데 점을 쓴다. 넘으면 모호하다.
+MULTI_COMPLEX_MAX_M = 200
+MAX_POINT_CHUNK = 5000  # 한 트랜잭션에서 점수를 낼 좌표 수 상한(점당 약 4ms → 20초)
+_RENT_SNAPSHOT = re.compile(rf"^raw/{RENT_SOURCE}/\d{{4}}-\d{{2}}-\d{{2}}$")
+
+
+class BuildingLoadError(ValueError):
+    """입력이나 결과를 믿을 수 없어 아무것도 바꾸지 않았다(트랜잭션 롤백).
+
+    code: no_rent_stats | rent_raw_missing | lot_kind_missing | jibun_share | empty_type
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"[{code}] {message}")
+        self.code = code
+
+
+@dataclass(frozen=True)
+class BuildingLoadResult:
+    period_start: date
+    period_end: date
+    contracts: int  # 기간 안 세 유형 월세 신규 계약 수
+    excluded: dict[str, int]  # 사유 → 뺀 계약 수(unmapped_beop·no_jibun·bad_jibun·lot_kind)
+    candidates: dict[str, int]  # 유형 → 후보 건물 수(교체 여부와 상관없이 이번 계산 값)
+    below_threshold: dict[str, int]  # 유형 → 계약이 기준 미만이라 뺀 건물 수
+    replaced: list[str]
+    held: list[str]
+
+
+class BuildingHeldError(LoadHeldError):
+    """후보 수가 최고 기록의 절반 밑으로 줄어 교체하지 않은 유형이 있다. 나머지는 커밋됐다."""
+
+    def __init__(self, result: BuildingLoadResult) -> None:
+        super().__init__(
+            f"{SOURCE} 유형 {', '.join(result.held)}: 후보 수 급감으로 교체하지 않았다"
+        )
+        self.result = result
+
+
+@dataclass
+class _Group:
+    beop_cd10: str
+    jibun: Jibun
+    housing_type: str
+    names: list[str | None] = field(default_factory=list)
+    contracts: list[str] = field(default_factory=list)  # natural_key
+
+
+# ── 지번구분: 원본 스냅샷 다시 읽기 ───────────────────────────
+
+
+def _lot_kinds(conn: psycopg.Connection, rent_raw: Path, months: set[str]) -> dict[str, str]:
+    """계약월을 적재한 원본 스냅샷(load_unit)에서 natural_key → 지번구분(LOTNO_SE)."""
+    units = conn.execute(
+        "SELECT unit, snapshot FROM load_unit WHERE source = %s AND unit = ANY(%s)",
+        (RENT_SOURCE, sorted(months)),
+    ).fetchall()
+    by_snapshot: dict[str, set[str]] = defaultdict(set)
+    for unit, snapshot in units:
+        by_snapshot[snapshot].add(unit)
+    kinds: dict[str, str] = {}
+    for snapshot, wanted in sorted(by_snapshot.items()):
+        if not _RENT_SNAPSHOT.match(snapshot):  # DB 값으로 경로를 만들므로 모양을 확인한다
+            raise BuildingLoadError(
+                "rent_raw_missing", f"원본 스냅샷 경로가 이상하다: {snapshot!r}"
+            )
+        try:
+            _, files = read_snapshot(rent_raw / snapshot)
+        except FileNotFoundError as e:
+            raise BuildingLoadError(
+                "rent_raw_missing",
+                f"월세 원본 스냅샷이 없다: {rent_raw / snapshot}. --rent-raw에 raw/가 있는"
+                " 폴더를 넘긴다(S3 raw/에서 내려받기).",
+            ) from e
+        pages = read_pages({name: data for name, data in files.items() if name[:7] in wanted})
+        for raws in pages.values():
+            for raw in raws:
+                kinds[natural_key(raw)] = str(raw.get(F_LOT_KIND) or "")
+    return kinds
+
+
+# ── 계약 → 건물 ─────────────────────────────────────────────
+
+_CONTRACTS = """
+SELECT natural_key, contract_month, beop_cd10, housing_type, jibun_main, jibun_sub, building_name
+FROM rent_contract
+WHERE rent_kind = 'wolse' AND contract_date BETWEEN %(start)s AND %(end)s
+  AND housing_type = ANY(%(types)s)
+ORDER BY natural_key
+"""
+
+
+def _group_contracts(
+    conn: psycopg.Connection, rent_raw: Path, start: date, end: date
+) -> tuple[int, dict[str, _Group], Counter[str], dict[str, str]]:
+    """기간 안 월세 계약을 건물 키로 묶는다. (계약 수, 건물, 뺀 사유, 법정동 이름)."""
+    rows = conn.execute(_CONTRACTS, {"start": start, "end": end, "types": list(TYPES)}).fetchall()
+    beop_names = dict(
+        conn.execute("SELECT beop_cd10, min(beop_name) FROM adm_beop_map GROUP BY 1").fetchall()
+    )
+    mapped = [r for r in rows if r[2] in beop_names]
+    excluded: Counter[str] = Counter(unmapped_beop=len(rows) - len(mapped))
+    kinds = _lot_kinds(conn, rent_raw, {r[1] for r in mapped})
+    missing = [r[0] for r in mapped if r[0] not in kinds]
+    if missing:
+        raise BuildingLoadError(
+            "lot_kind_missing",
+            f"원본 스냅샷에서 지번구분을 찾지 못한 계약 {len(missing)}건(예: {missing[:3]})."
+            " rent_contract와 원본이 어긋났다. 월세(S1b)를 다시 적재한다.",
+        )
+    groups: dict[str, _Group] = {}
+    for key, _, beop, htype, main, sub, name in mapped:
+        try:
+            jibun = normalize_jibun(main, sub, san=parse_lot_kind(kinds[key]))
+        except JibunError as e:
+            excluded[e.reason] += 1
+            continue
+        group = groups.setdefault(building_key(beop, jibun, htype), _Group(beop, jibun, htype))
+        group.names.append(name)
+        group.contracts.append(key)
+    return len(rows), groups, +excluded, beop_names
+
+
+# ── 쓰기 ────────────────────────────────────────────────────
+
+_STAGE_BUILDINGS = """
+INSERT INTO s6a_building
+SELECT * FROM unnest(%s::text[], %s::text[], %s::bool[], %s::int[], %s::int[], %s::text[],
+                     %s::text[])
+"""
+_STAGE_CONTRACTS = (
+    "INSERT INTO s6a_contract SELECT * FROM unnest(%s::text[], %s::text[])"  # (natural_key, 건물)
+)
+# 아파트 좌표: 같은 지번의 ok 단지. 여럿이면 서로 MULTI_COMPLEX_MAX_M 안일 때만 가운데 점을 쓴다.
+# 그 점이 이 법정동의 행정동 폴리곤 안에 있어야 좌표를 붙인다(틀린 좌표·지번을 막는다).
+_INSERT_BUILDINGS = """
+WITH m AS (
+  SELECT b.building_key, count(*) AS complexes, ST_Centroid(ST_Collect(a.geom)) AS pt,
+         ST_MaxDistance(ST_Transform(ST_Collect(a.geom), 5186),
+                        ST_Transform(ST_Collect(a.geom), 5186)) AS spread_m
+  FROM s6a_building b
+  JOIN apt_complex a ON a.status = 'ok' AND a.beop_cd10 = b.beop_cd10 AND a.san = b.san
+   AND a.main_no = b.main_no AND a.sub_no = b.sub_no
+  WHERE b.housing_type = '아파트'
+  GROUP BY b.building_key
+), j AS (
+  SELECT b.*, d.dongs, m.complexes,
+         CASE WHEN m.complexes = 1 OR m.spread_m <= %(multi_m)s THEN m.pt END AS pt
+  FROM s6a_building b
+  CROSS JOIN LATERAL (SELECT array_agg(bm.adm_cd10::text ORDER BY bm.adm_cd10) AS dongs
+                      FROM adm_beop_map bm WHERE bm.beop_cd10 = b.beop_cd10) d
+  LEFT JOIN m USING (building_key)
+), k AS (
+  SELECT j.*, (SELECT min(bm.adm_cd10)::text FROM adm_beop_map bm JOIN adm_dong ad USING (adm_cd10)
+               WHERE bm.beop_cd10 = j.beop_cd10 AND ST_Intersects(ad.geom, j.pt)) AS pt_dong
+  FROM j
+)
+INSERT INTO building (building_key, beop_cd10, san, main_no, sub_no, housing_type, display_name,
+                      adm_cd10, adm_source, geom, match_method, match_confidence, match_miss)
+SELECT building_key, beop_cd10, san, main_no, sub_no, housing_type, display_name,
+  CASE WHEN cardinality(dongs) = 1 THEN dongs[1] ELSE pt_dong END,
+  CASE WHEN cardinality(dongs) = 1 THEN 'beop_map_unique'
+       WHEN pt_dong IS NOT NULL THEN 'point_in_polygon' ELSE 'shared_beop' END,
+  CASE WHEN pt_dong IS NOT NULL THEN pt END,
+  CASE WHEN pt_dong IS NULL THEN NULL
+       WHEN complexes = 1 THEN 'oa15818_jibun' ELSE 'oa15818_jibun_multi' END,
+  CASE WHEN pt_dong IS NULL THEN NULL WHEN complexes = 1 THEN 'high' ELSE 'medium' END,
+  CASE WHEN housing_type <> '아파트' OR pt_dong IS NOT NULL THEN NULL
+       WHEN complexes IS NULL THEN 'no_complex'
+       WHEN pt IS NULL THEN 'ambiguous_jibun' ELSE 'point_outside_beop' END
+FROM k
+"""
+_INSERT_DONGS = """
+INSERT INTO building_dong (building_key, adm_cd10)
+SELECT building_key, adm_cd10 FROM building
+WHERE adm_cd10 IS NOT NULL AND housing_type = ANY(%(types)s)
+UNION ALL
+SELECT b.building_key, m.adm_cd10 FROM building b JOIN adm_beop_map m USING (beop_cd10)
+WHERE b.adm_cd10 IS NULL AND b.housing_type = ANY(%(types)s)
+"""
+# rent_stats와 같은 분위수(percentile_cont). 건축연도는 가장 많이 적힌 값(같으면 이른 해).
+_INSERT_STATS = """
+INSERT INTO building_stats (building_key, area_band, rent_p25, rent_p50, rent_p75, deposit_p25,
+                            deposit_p50, deposit_p75, n, latest_contract, build_year,
+                            period_start, period_end)
+SELECT building_key, area_band, r[1], r[2], r[3], d[1], d[2], d[3], n, latest, build_year,
+       %(start)s, %(end)s
+FROM (
+  SELECT s.building_key, c.area_band, count(*) AS n, max(c.contract_date) AS latest,
+         mode() WITHIN GROUP (ORDER BY c.build_year) AS build_year,
+         percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY c.rent_man) AS r,
+         percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY c.deposit_man) AS d
+  FROM s6a_contract s JOIN rent_contract c USING (natural_key)
+  GROUP BY s.building_key, c.area_band
+) agg
+"""
+_CHECKSUMS = """
+SELECT housing_type, count(*),
+       md5(string_agg(concat_ws('|', building_key, display_name, adm_cd10, adm_source,
+                                ST_AsText(geom), match_miss), ',' ORDER BY building_key))
+FROM building WHERE housing_type = ANY(%s) GROUP BY housing_type
+"""
+_HIGH_WATER = "SELECT unit, greatest(row_count, max_row_count) FROM load_unit WHERE source = %s"
+_UPSERT_UNIT = """
+INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)
+VALUES (%s, %s, %s, %s, %s, %s)
+ON CONFLICT (source, unit) DO UPDATE SET
+  row_count = EXCLUDED.row_count,
+  max_row_count = greatest(load_unit.max_row_count, load_unit.row_count, EXCLUDED.row_count),
+  checksum = EXCLUDED.checksum,
+  snapshot = EXCLUDED.snapshot,
+  loaded_at = now()
+"""
+
+
+def _stage(conn: psycopg.Connection, picked: dict[str, _Group], beop_names: dict[str, str]) -> None:
+    conn.execute("DROP TABLE IF EXISTS pg_temp.s6a_building, pg_temp.s6a_contract")
+    conn.execute(
+        "CREATE TEMP TABLE s6a_building (building_key text, beop_cd10 char(10), san boolean,"
+        " main_no integer, sub_no integer, housing_type text, display_name text) ON COMMIT DROP"
+    )
+    conn.execute(
+        "CREATE TEMP TABLE s6a_contract (natural_key char(64), building_key text) ON COMMIT DROP"
+    )
+    keys = sorted(picked)
+    groups = [picked[k] for k in keys]
+    conn.execute(
+        _STAGE_BUILDINGS,
+        [
+            keys,
+            [g.beop_cd10 for g in groups],
+            [g.jibun.san for g in groups],
+            [g.jibun.main for g in groups],
+            [g.jibun.sub for g in groups],
+            [g.housing_type for g in groups],
+            [
+                display_name(g.names, beop_names[g.beop_cd10], g.jibun, g.housing_type)
+                for g in groups
+            ],
+        ],
+    )
+    pairs = [(nk, k) for k in keys for nk in picked[k].contracts]
+    conn.execute(_STAGE_CONTRACTS, [[p[0] for p in pairs], [p[1] for p in pairs]])
+
+
+def _replace_types(
+    conn: psycopg.Connection,
+    picked: dict[str, _Group],
+    beop_names: dict[str, str],
+    candidates: dict[str, int],
+    period: tuple[date, date],
+) -> UnitPlan:
+    """유형마다 최고 후보 수와 비교해 교체한다. 트랜잭션 안에서 부른다."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
+    plan = plan_unit_replacements(dict(conn.execute(_HIGH_WATER, (SOURCE,)).fetchall()), candidates)
+    if plan.held:
+        logger.error("후보 수가 최고 기록의 절반 밑이라 교체하지 않은 유형: %s", plan.held)
+    replace = set(plan.replace)
+    _stage(conn, {k: g for k, g in picked.items() if g.housing_type in replace}, beop_names)
+    # 지우면 통계·후보 동·역 도보·점수도 함께 지워진다(ON DELETE CASCADE).
+    conn.execute("DELETE FROM building WHERE housing_type = ANY(%s)", (plan.replace,))
+    conn.execute(_INSERT_BUILDINGS, {"multi_m": MULTI_COMPLEX_MAX_M})
+    conn.execute(_INSERT_DONGS, {"types": plan.replace})
+    conn.execute(_INSERT_STATS, {"start": period[0], "end": period[1]})
+    snapshot = f"rent_stats {period[0]}~{period[1]}"
+    for htype, count, checksum in conn.execute(_CHECKSUMS, (plan.replace,)).fetchall():
+        conn.execute(_UPSERT_UNIT, (SOURCE, htype, count, count, checksum, snapshot))
+    return plan
+
+
+def load_buildings(
+    conn: psycopg.Connection,
+    rent_raw: Path,
+    *,
+    min_contracts: int = MIN_CONTRACTS,
+    max_drop_share: float = MAX_DROP_SHARE,
+) -> BuildingLoadResult:
+    """rent_contract로 건물 후보·통계를 다시 만들고 아파트 좌표·행정동을 붙인다(한 트랜잭션).
+
+    입력이 의심스러우면 롤백하고 BuildingLoadError를 낸다. 후보 수가 급감한 유형이 있으면
+    나머지 유형을 커밋한 뒤 BuildingHeldError(LoadHeldError)를 낸다.
+    """
+    if min_contracts < 1:
+        raise ValueError(f"min_contracts는 1 이상이어야 한다: {min_contracts}")
+    if not 0 <= max_drop_share <= 1:
+        raise ValueError(f"max_drop_share는 0~1이어야 한다: {max_drop_share}")
+    with conn.transaction():
+        start, end = fetch_one(conn, "SELECT min(period_start), max(period_end) FROM rent_stats")
+        if start is None:
+            raise BuildingLoadError(
+                "no_rent_stats", "rent_stats가 비어 통계 기간을 모른다. 월세(S1b)를 먼저 적재한다"
+            )
+        total, groups, excluded, beop_names = _group_contracts(conn, rent_raw, start, end)
+        dropped = sum(excluded.values())
+        if total and dropped / total > max_drop_share:
+            raise BuildingLoadError(
+                "jibun_share",
+                f"건물 키를 만들지 못한 계약 {dropped}/{total}이 한도 {max_drop_share:.0%}를"
+                f" 넘는다 — {dict(excluded)}",
+            )
+        picked = {k: g for k, g in groups.items() if len(g.contracts) >= min_contracts}
+        candidates = {t: sum(g.housing_type == t for g in picked.values()) for t in TYPES}
+        empty = [t for t, n in candidates.items() if n == 0]
+        if empty:  # 서울 전체에 후보가 없는 유형은 없다. 빈 단위를 성공처럼 쓰지 않는다
+            raise BuildingLoadError("empty_type", f"후보가 0개인 유형: {', '.join(empty)}")
+        plan = _replace_types(conn, picked, beop_names, candidates, (start, end))
+    result = BuildingLoadResult(
+        period_start=start,
+        period_end=end,
+        contracts=total,
+        excluded=dict(excluded),
+        candidates=candidates,
+        below_threshold={
+            t: sum(g.housing_type == t for k, g in groups.items() if k not in picked) for t in TYPES
+        },
+        replaced=plan.replace,
+        held=plan.held,
+    )
+    logger.info("buildings loaded: %s", result)
+    if plan.held:
+        raise BuildingHeldError(result)
+    return result
+
+
+# ── 역 도보·점수(좌표가 있는 건물만) ──────────────────────────
+
+
+@dataclass(frozen=True)
+class PointsResult:
+    buildings: int
+    chunks: int
+
+
+def station_points(graph: Graph) -> list[StationPoint]:
+    """S2 그래프 역 → S3 점수 입력(역-노선 한 행씩)."""
+    return [
+        StationPoint(s.id, line, s.lng, s.lat) for s in graph.stations.values() for line in s.lines
+    ]
+
+
+def _transit_json(t: TransitInputs) -> dict[str, Any]:
+    walk = None if t.nearest_station_m is None else walk_minutes(t.nearest_station_m)
+    return {
+        "nearest_station_m": t.nearest_station_m,
+        "walk_min": walk,
+        "stations_800": t.stations_800,
+        "lines_800": t.lines_800,
+        "bus_300": t.bus_300,
+    }
+
+
+def _store_points(
+    conn: psycopg.Connection,
+    chunk: Sequence[tuple[str, float, float]],
+    graph: Graph,
+    graph_sha256: str,
+    active: set[str],
+    version: str,
+) -> None:
+    walks = dong_station_walk({k: (lat, lon) for k, lon, lat in chunk}, graph.stations.values())
+    scores = score_points(conn, chunk, station_points(graph))
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO building_station_walk (building_key, rank, station_id, walk_min,"
+            " straight_km, graph_sha256) VALUES (%s, %s, %s, %s, %s, %s)",
+            [
+                (key, rank, sid, minutes,
+                 haversine_km(w.lat, w.lng, graph.stations[sid].lat, graph.stations[sid].lng),
+                 graph_sha256)
+                for key, w in walks.items()
+                for rank, (sid, minutes) in enumerate(w.stations, 1)
+            ],
+        )  # fmt: skip
+        cur.executemany(
+            "INSERT INTO building_score (building_key, amenity_score, transit_score,"
+            " amenity_counts, transit_inputs, inputs_version) VALUES (%s, %s, %s, %s, %s, %s)",
+            [
+                (
+                    key,
+                    s.amenity_score,
+                    s.transit_score,
+                    json.dumps(
+                        {c: s.counts.get(c, 0) if c in active else None for c in CATEGORIES}
+                    ),
+                    json.dumps(_transit_json(s.transit)),
+                    version,
+                )
+                for key, s in scores.items()
+            ],
+        )
+
+
+def compute_building_points(
+    conn: psycopg.Connection,
+    graph: Graph,
+    graph_sha256: str,
+    *,
+    chunk_size: int = MAX_POINT_CHUNK,
+) -> PointsResult:
+    """좌표가 있는 건물의 역 도보·점수를 모두 다시 계산한다. 묶음마다 한 트랜잭션이다.
+
+    입력(그래프 역, dong_score)이 없으면 기존 값을 지우기 전에 ValueError다. 중간 묶음이 실패하면
+    남은 건물은 값이 없고 report의 points_missing에 잡힌다(예전 값을 남기지 않는다).
+    """
+    if not 1 <= chunk_size <= MAX_POINT_CHUNK:
+        raise ValueError(f"chunk_size는 1~{MAX_POINT_CHUNK}이어야 한다: {chunk_size}")
+    if not graph.stations:
+        raise ValueError("그래프에 역이 없다")
+    with conn.transaction():
+        stored = conn.execute("SELECT amenity_counts, inputs_version FROM dong_score").fetchall()
+        if not stored:
+            raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
+        points = conn.execute(
+            "SELECT building_key, ST_X(geom), ST_Y(geom) FROM building WHERE geom IS NOT NULL"
+            " ORDER BY building_key"
+        ).fetchall()
+        conn.execute("DELETE FROM building_station_walk")
+        conn.execute("DELETE FROM building_score")
+    # dong_score처럼 서울 전체에 자료가 없는 카테고리는 개수를 null로 둔다(0은 "주변에 없음").
+    active = {c for c in CATEGORIES if any(row[0].get(c) is not None for row in stored)}
+    dong_version = ",".join(sorted({row[1] for row in stored}))
+    version = f"graph={graph_sha256};dong_score={dong_version}"
+    chunks = 0
+    for chunk in itertools.batched(points, chunk_size):
+        with conn.transaction():
+            _store_points(conn, chunk, graph, graph_sha256, active, version)
+        chunks += 1
+    result = PointsResult(len(points), chunks)
+    logger.info("building points: %s", result)
+    return result
+
+
+# ── 보고 ────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class BuildingReport:
+    period: tuple[date, date] | None
+    candidates: dict[str, int]  # 유형 → 후보 수(plan S6a 수락 기준 4)
+    with_geom: dict[str, int]
+    apartment_match_rate: float | None  # 좌표를 붙인 아파트 / 아파트 후보(목표 95%, 실데이터)
+    apartment_misses: dict[str, int]  # 사유 → 수
+    apartment_miss_list: list[tuple[str, str, str]]  # (건물 키, 표시 이름, 사유)
+    adm_source: dict[str, int]
+    complex_status: dict[str, int]  # OA-15818 단지 상태 → 수(no_jibun은 건너뛴 단지)
+    points_missing: int  # 좌표가 있는데 역 도보나 점수가 없는 건물
+
+
+def _counts(conn: psycopg.Connection, query: LiteralString) -> dict[str, int]:
+    return dict(conn.execute(query).fetchall())
+
+
+def building_report(conn: psycopg.Connection) -> BuildingReport:
+    start, end = fetch_one(conn, "SELECT min(period_start), max(period_end) FROM building_stats")
+    by_type = _counts(conn, "SELECT housing_type, count(*) FROM building GROUP BY 1")
+    geo = _counts(
+        conn, "SELECT housing_type, count(*) FROM building WHERE geom IS NOT NULL GROUP BY 1"
+    )
+    apartments = by_type.get("아파트", 0)
+    (missing,) = fetch_one(
+        conn,
+        "SELECT count(*) FROM building b WHERE b.geom IS NOT NULL AND (NOT EXISTS"
+        " (SELECT 1 FROM building_score s WHERE s.building_key = b.building_key) OR NOT EXISTS"
+        " (SELECT 1 FROM building_station_walk w WHERE w.building_key = b.building_key))",
+    )
+    misses = conn.execute(
+        "SELECT building_key, display_name, match_miss FROM building WHERE match_miss IS NOT NULL"
+        " ORDER BY building_key"
+    ).fetchall()
+    return BuildingReport(
+        period=None if start is None else (start, end),
+        candidates={t: by_type.get(t, 0) for t in TYPES},
+        with_geom={t: geo.get(t, 0) for t in TYPES},
+        apartment_match_rate=geo.get("아파트", 0) / apartments if apartments else None,
+        apartment_misses=dict(Counter(m[2] for m in misses)),
+        apartment_miss_list=[(m[0], m[1], m[2]) for m in misses],
+        adm_source=_counts(conn, "SELECT adm_source, count(*) FROM building GROUP BY 1"),
+        complex_status=_counts(conn, "SELECT status, count(*) FROM apt_complex GROUP BY 1"),
+        points_missing=missing,
+    )
+
+
+# ── CLI ─────────────────────────────────────────────────────
+
+
+def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
+    """단지 → 건물 → 역 도보·점수. 보류(LoadHeldError)가 있어도 다음 단계를 마저 하고(다시 쓴
+    아파트의 점수가 비지 않게) 끝에 실패로 올린다. 다른 오류는 바로 멈춘다."""
+    held: list[LoadHeldError] = []
+    try:
+        load_apartments(conn, args.apt, max_bad_share=args.max_bad_share)
+    except LoadHeldError as e:  # 직전 단지 목록으로 계속한다
+        held.append(e)
+    try:
+        load_buildings(
+            conn,
+            args.rent_raw,
+            min_contracts=args.min_contracts,
+            max_drop_share=args.max_drop_share,
+        )
+    except LoadHeldError as e:  # 보류 유형은 직전 그대로, 나머지는 커밋됐다
+        held.append(e)
+    compute_building_points(
+        conn, load_graph(args.graph), file_sha256(args.graph), chunk_size=args.chunk_size
+    )
+    if held:
+        raise LoadHeldError("; ".join(str(e) for e in held))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m sari.data.buildings")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_load = sub.add_parser("load")
+    p_load.add_argument("--apt", type=Path, required=True, help="OA-15818 스냅샷 폴더")
+    p_load.add_argument("--rent-raw", type=Path, required=True, help="raw/seoul-rent/가 있는 폴더")
+    p_load.add_argument("--graph", type=Path, default=DEFAULT_OUT)
+    p_load.add_argument("--min-contracts", type=int, default=MIN_CONTRACTS)
+    p_load.add_argument("--max-drop-share", type=float, default=MAX_DROP_SHARE)
+    p_load.add_argument("--max-bad-share", type=float, default=MAX_BAD_SHARE)
+    p_load.add_argument("--chunk-size", type=int, default=MAX_POINT_CHUNK)
+    sub.add_parser("report")
+    args = parser.parse_args(argv)
+    # 보류·오류는 잡지 않아 `python -m`이 종료 코드 1로 끝난다(rent.py와 같다).
+    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+        if args.cmd == "report":
+            report = asdict(building_report(conn))
+            print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+        else:
+            run_load(conn, args)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()
