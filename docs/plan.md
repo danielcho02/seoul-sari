@@ -697,8 +697,17 @@ S4·S5·S6b·S7b가 같이 쓰는 초안이다. S4부터는 커밋된 `docs/api/
         "score": 82.4,
         "breakdown": { "cost": 90, "commute": 75, "station": 80, "amenity": 70 },
         "rent": { "median_rent": 55, "median_deposit": 1000, "budget_fit_share": 0.42, "n": 812, "fallback": "dong" },
-        "commute": { "minutes": 34, "transfers": 1 },
-        "nearest_station": { "id": "…", "name": "○○역", "lines": ["2"], "walk_min": 6 },
+        "commute": {
+          "minutes": 34, "transfers": 1, "mode": "subway",
+          "legs": [
+            { "mode": "walk", "to_station": "낙성대", "minutes": 7 },
+            { "mode": "ride", "line": "2", "from_station": "낙성대", "to_station": "사당", "stops": 2, "minutes": 7 },
+            { "mode": "transfer", "station": "사당", "minutes": 4 },
+            { "mode": "ride", "line": "4", "from_station": "사당", "to_station": "동작", "stops": 3, "minutes": 9 },
+            { "mode": "walk", "from_station": "동작", "minutes": 7 }
+          ]
+        },
+        "nearest_station": { "id": "…", "name": "○○역", "lines": ["2"], "walk_min": 6, "far_from_station": false },
         "amenity": { "convenience_store": 23, "cafe": 41, "clinic": 12 },
         "reason": { "text": "…", "source": "template" }
       }
@@ -713,6 +722,8 @@ S4·S5·S6b·S7b가 같이 쓰는 초안이다. S4부터는 커밋된 `docs/api/
   }
 }
 ```
+
+`commute.legs`(2026-10-19 추가)는 지도와 상세 화면에 경로를 그리기 위한 값이다. `minutes`의 합은 `commute.minutes`와 같고(탑승 대기는 `ride`에 포함), `mode`는 `walk`·`ride`·`transfer`, `line`은 `1`~`9`·`신분당`·`경의중앙`·`공항철도`·`수인분당`·`경춘`·`우이신설`·`신림` 중 하나다. 걷기만으로 가는 동은 `commute.mode`가 `walk_only`이고 `legs`는 걷기 하나다. 우리 지하철 그래프(S2)로 계산한 값이며 카카오 등 외부 경로 결과가 아니다(규칙 1). 면적 구간 값은 `le33`·`33to60`·`gt60`이다. 이 밖의 S4 필드(`meta.commute`, `rent.median_converted_rent`, `rent.source` 등)는 `docs/api/openapi.json`이 기준이다.
 
 빈 결과는 `success: true`, `data.areas: []`이고 `meta.empty_reason`에 `NO_AREA_IN_BUDGET`·`NO_AREA_IN_COMMUTE`·`NO_AREA_IN_BOTH` 중 하나를 넣는다.
 
@@ -765,4 +776,5 @@ S4·S5·S6b 수락 기준에서 쓰는 고정 입력이다. 목적지는 역 좌
 | 2026-10-19 | 리뷰 반영: data.go.kr 국내 PC 수집을 미확정으로 표기(CLAUDE.md에도 예외 기록), 출처 오기 수정(S1b 참고값, D1 선행 사례), D2 건물명 표현 수정, 부록 C(출처) 추가 | #1 |
 | 2026-10-19 | D4 결정(A: 지하철+도보만, 버스는 2단계) 기록, S2·S4·S5a 결정 대기에서 D4 제거 | #25 |
 | 2026-10-19 | D5 결정(A, council 만장일치: 템플릿·중앙값을 기본 경로로, B·C는 제외) 기록, S4·S7a 결정 대기 해제 | #33 |
-| 2026-10-19 | D1(MVP 좌표 미저장, 아파트만 OA-15818)·D2(B)·D3(A)·D6(C, 순환 평가 방지 조건) council 결정 기록, S6a·S8 결정 대기 해제, S6b 수락 기준 1줄 수정 | (이 PR) |
+| 2026-10-19 | D1(MVP 좌표 미저장, 아파트만 OA-15818)·D2(B)·D3(A)·D6(C, 순환 평가 방지 조건) council 결정 기록, S6a·S8 결정 대기 해제, S6b 수락 기준 1줄 수정 | #34 |
+| 2026-10-19 | 부록 A에 `commute.legs`(경로 그리기용)·`commute.mode`·`far_from_station`·면적 구간 값 반영(계약 우선) | (이 PR) |
