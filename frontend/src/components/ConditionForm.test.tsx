@@ -125,6 +125,14 @@ describe('ConditionForm (steps)', () => {
     expect(screen.getByRole('radio', { name: '버스 준비 중' })).toBeDisabled()
   })
 
+  it('marks required fields and announces field errors as alerts (frontend-a11y)', async () => {
+    const { user } = setup()
+    expect(screen.getByRole('combobox', { name: '목적지' })).toBeRequired()
+    for (const name of ['최대 보증금 (만원)', '최대 월세 (만원)', '최대 통근시간 (분)']) expect(screen.getByRole('textbox', { name })).toBeRequired()
+    await user.click(screen.getByRole('button', { name: '다음' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('목적지를 고르세요.')
+  })
+
   it('disables the submit button while busy', () => {
     setup({ busy: true })
     expect(screen.getByRole('button', { name: '동네 찾기' })).toBeDisabled()

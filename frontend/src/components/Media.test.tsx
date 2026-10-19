@@ -25,6 +25,8 @@ describe('GuPhoto', () => {
     expect(img).toHaveAttribute('height', '750')
     expect(img).toHaveAttribute('loading', 'lazy')
     expect(img).toHaveAttribute('alt', '')
+    expect(img).toHaveAttribute('aria-hidden', 'true')
+    expect(img).toHaveAttribute('decoding', 'async')
     fireEvent.error(img)
     expect(container.querySelector('img')).toBeNull()
     expect(container.querySelector('.media-ph')).not.toBeNull()
@@ -61,6 +63,28 @@ describe('GuSlideshow', () => {
     act(() => void vi.advanceTimersByTime(7000))
     expect(current(container)).toBe('/media/gu/11650.webp')
     expect(srcs()).toEqual(['/media/gu/11620.webp', '/media/gu/11650.webp', '/media/gu/11680.webp'])
+  })
+
+  it('stops when the user turns on reduced motion mid-session', () => {
+    let reduce = false
+    const listeners: (() => void)[] = []
+    vi.stubGlobal('matchMedia', () => ({
+      get matches() {
+        return reduce
+      },
+      addEventListener: (_: string, cb: () => void) => listeners.push(cb),
+      removeEventListener: vi.fn(),
+    }))
+    vi.useFakeTimers()
+    const { container } = render(<GuSlideshow photos={PHOTOS} />)
+    act(() => void vi.advanceTimersByTime(7000))
+    expect(current(container)).toBe('/media/gu/11650.webp')
+
+    reduce = true
+    act(() => listeners.forEach((cb) => cb()))
+    act(() => void vi.advanceTimersByTime(21_000))
+    expect(current(container)).toBe('/media/gu/11650.webp')
+    expect(container.querySelectorAll('img')).toHaveLength(1)
   })
 
   it('pauses while the tab is hidden', () => {
