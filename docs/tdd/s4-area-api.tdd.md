@@ -74,7 +74,7 @@
 |---|---|---|
 | 면적 구간 | `le33` / `33_60` / `gt60` | `le33` / `33to60` / `gt60` (`rent_contract.area_band`와 같다) |
 | 역이 먼 동 표시 | 화면에서 `walk_min > 15` | `nearest_station.far_from_station`(가장 가까운 역 직선 1km 초과, S2 `MAX_WALK_KM`). 문장에도 "버스 이용 시 달라질 수 있습니다" |
-| `commute` | `minutes`, `transfers` | `mode`(`subway` \| `walk_only`) 추가 |
+| `commute` | `minutes`, `transfers` | `mode`(`subway` \| `walk_only`), `legs`(walk·ride·transfer, 정수 분 합 = `minutes`, walk의 역 이름은 해당 없으면 null) 추가 |
 | `rent` | 5개 필드 | `median_converted_rent`(전환율 없으면 null), `source: "median"` 추가 |
 | `reason.source` | `template` \| `llm` | 이 경로는 항상 `template`(Bedrock 문장은 `/v1/explanations`, S7b) |
 | `meta` | `rent_period`, `sources{rent, conversion_rate{as_of, stale}}`, `candidates`, `empty_reason` | `commute{mode, dest_far_from_station, walk_only}`, `sources.conversion_rate.rate_pct`, `sources.scores` 추가. 성공 응답의 `rent_period`·`sources.rent`는 null이 아니다 |
@@ -93,6 +93,8 @@
 | `e57b677` | GREEN | `uv run pytest -q --cov=sari --cov-fail-under=80` | 326 통과, 커버리지 95.38% |
 | `5e2ced2` | RED(자체 리뷰에서 찾음) | `uv run pytest -q tests/test_areas_api.py -k empty_db` | 빈 `adm_dong`에서 콜드 스타트하면 `assert 500 == 503` |
 | `cdc08a0` | GREEN | `uv run pytest -q --cov=sari --cov-fail-under=80` | 327 통과, 커버리지 95.43% |
+| `2519bcd` | RED(`commute.legs`, 계약 변경) | `uv run pytest -q tests/test_areas_api.py` | 수집 오류(`split_minutes`·`LineId` 없음) |
+| (이 커밋) | GREEN | `uv run pytest -q --cov=sari --cov-fail-under=80`, `uv run pyright sari` | 379 통과, 커버리지 96.05%, pyright 0 |
 
 최초 구현은 테스트와 구현을 한 커밋에 넣었다(체크포인트 분리 누락). 그 뒤 주기부터 RED 커밋과 GREEN 커밋을 나눴다.
 
@@ -116,6 +118,8 @@
 | 14 | `sari_api`(읽기 전용) 사용자로 콜드 스타트와 응답이 된다. 요청 연결은 쓰기를 막고 5초 시간 제한이 있다 | `test_api_cold_starts_and_answers_as_read_only_user`, `test_request_connection_is_read_only`, `…statement_timeout` | 통합 | PASS |
 | 15 | 로그에 목적지·예외 메시지·트레이스백이 없다(라우트 밖 예외, Mangum 경로 포함) | `test_logs_never_contain_destination`, `test_error_outside_the_route_…`, `test_db_error_logs_only_the_sqlstate` | 보안 | PASS |
 | 16 | 템플릿 문장은 계산된 수치만 쓰고 수단에 맞게 말한다 | `test_reason_text_…` 3개 | 단위 | PASS |
+| 17 | 돌려준 동마다 `commute.legs`가 있고 정수 분의 합 = `commute.minutes`, ride 노선은 프런트 id, 환승 leg 수 = `transfers`, 도보만이면 walk 하나 | `_check_legs`(페르소나·도보 목적지), `test_split_minutes_…` | 통합·단위 | PASS |
+| 18 | 계약의 노선 열거값 = S2b `FRONTEND_LINE_IDS`. 프런트 id가 아닌 노선이 든 그래프는 콜드 스타트에서 503 | `test_line_id_enum_…`, `test_graph_with_a_non_frontend_line_id_is_rejected` | 계약·통합 | PASS |
 
 E2E(Playwright)는 해당 없다. 화면이 없는 API이고, 사용자 흐름 E2E는 S5b에서 프런트와 함께 한다.
 
