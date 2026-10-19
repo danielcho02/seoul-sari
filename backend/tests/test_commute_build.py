@@ -1,0 +1,283 @@
+"""S2b 실데이터 그래프 조립: 환승역 묶기, 시간표 → 역간 분·배차, 좌표 대조, 검증 보고, CLI.
+
+합성 노선: 1호선 서울역-시청-종각(역간 소요시간) + 서울역-남영(코레일 구간, 시간표),
+9호선 서대문-시청-광화문(시간표). 1호선 시청과 9호선 시청은 같은 이름·근접 → 환승역 하나.
+"""
+
+import json
+from datetime import date
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from sari.commute import build, sources
+from sari.commute.build import (
+    build_graph,
+    cross_check_coords,
+    group_complexes,
+    interval_edges,
+    line_headways,
+    load_dong_walk,
+    timetable_minutes,
+)
+from sari.commute.calc import commute_minutes, dong_station_walk, haversine_km
+from sari.commute.graph import parse_graph
+from sari.commute.sources import CoordRow, IntervalRow, MasterRow, StopTime
+from sari.data.snapshot import write_snapshot
+
+M = [
+    MasterRow("0150", "서울역", "1호선", 37.5560, 126.9720),
+    MasterRow("0151", "시청", "1호선", 37.5657, 126.9771),
+    MasterRow("0152", "종각", "1호선", 37.5702, 126.9829),
+    MasterRow("1002", "남영", "1호선", 37.5410, 126.9713),
+    MasterRow("4201", "서대문", "9호선", 37.5658, 126.9666),
+    MasterRow("4202", "시청", "9호선", 37.5650, 126.9768),  # 1호선 시청에서 약 80m
+    MasterRow("4203", "광화문", "9호선", 37.5710, 126.9765),
+]
+INTERVALS = [
+    IntervalRow("1호선", "서울역", 0.0, 0.0),
+    IntervalRow("1호선", "시청", 1.5, 1.1),
+    IntervalRow("1호선", "종각", 2.0, 0.8),
+]
+
+
+def _hm(h: int, m: float) -> float:
+    return h * 60 + m
+
+
+def _trip(line: str, train: str, stops: list[tuple[str, float]], **kw) -> list[StopTime]:
+    return [
+        StopTime(
+            line=line,
+            train=train,
+            station=code,
+            minute=minute,
+            inout=kw.get("inout", "1"),
+            weekday=kw.get("weekday", True),
+            express=kw.get("express", False),
+        )
+        for code, minute in stops
+    ]
+
+
+def _stops() -> list[StopTime]:
+    out: list[StopTime] = []
+    # 9호선 일반: 서대문→시청 2, 2.5, 2 → 중앙값 2 / 시청→광화문 3, 2.5, 3 → 3. 배차 10분.
+    for i, (a, b) in enumerate([(2, 3), (2.5, 2.5), (2, 3)]):
+        t = _hm(7, i * 10)
+        out += _trip("09호선", f"C{i}", [("4201", t), ("4202", t + a), ("4203", t + a + b)])
+    # 급행은 시청을 건너뛴다 → 서대문-광화문 간선이 생기면 안 된다.
+    out += _trip("09호선", "E1", [("4201", _hm(7, 31)), ("4203", _hm(7, 33))], express=True)
+    # 출근 시간대 밖 운행은 쓰지 않는다.
+    out += _trip("09호선", "C9", [("4201", _hm(12, 0)), ("4202", _hm(12, 10))])
+    # 코레일 1호선 서울역→남영 3분, 배차 6분. 주말 운행은 쓰지 않는다.
+    for i in range(3):
+        t = _hm(7, i * 6)
+        out += _trip("01호선", f"K{i}", [("0150", t), ("1002", t + 3)])
+    out += _trip("01호선", "W1", [("0150", _hm(7, 1)), ("1002", _hm(7, 30))], weekday=False)
+    return out
+
+
+def _line_of() -> dict[str, str]:
+    return {r.code: r.line for r in M}
+
+
+def test_same_name_within_300m_is_one_complex_but_2km_apart_is_not():
+    rows = [
+        *M,
+        MasterRow("2611", "양평", "5호선", 37.5258, 126.8866),
+        MasterRow("1215", "양평", "경의중앙선", 37.5435, 126.8866),  # 약 2km 떨어진 다른 역
+    ]
+    complex_of = group_complexes(rows)
+    assert complex_of["0151"] == complex_of["4202"]
+    assert complex_of["2611"] != complex_of["1215"]
+    assert complex_of["0150"] != complex_of["0151"]
+
+
+def test_timetable_minutes_are_median_of_consecutive_differences_without_express():
+    minutes = timetable_minutes(_stops(), _line_of())
+    assert minutes == {
+        ("9호선", "4201", "4202"): 2.0,
+        ("9호선", "4202", "4203"): 3.0,
+        ("1호선", "0150", "1002"): 3.0,
+    }
+
+
+def test_headway_is_median_weekday_morning_gap_and_wait_is_half():
+    headways = line_headways(_stops(), _line_of())
+    assert headways == {"9호선": 10.0, "1호선": 6.0}
+    graph_dict, _ = build_graph(M, [], INTERVALS, _stops())
+    graph = parse_graph(graph_dict)
+    assert graph.lines["9호선"].wait_min == 5.0
+    assert graph.lines["1호선"].wait_min == 3.0
+
+
+def test_interval_edges_follow_row_order_and_restart_at_zero_rows():
+    rows = [
+        *INTERVALS,
+        IntervalRow("1호선", "남영", 0.0, 0.0),  # 0/0 행 = 새 구간(지선) 시작
+        IntervalRow("1호선", "서울역", 3.0, 1.7),
+        IntervalRow("1호선", "없는역", 1.0, 1.0),
+    ]
+    code_of = {(r.line, sources.normalize_name(r.name)): r.code for r in M}
+    edges, unmatched = interval_edges(rows, code_of)
+    assert edges == {
+        ("1호선", "0150", "0151"): (1.5, 1.1),
+        ("1호선", "0151", "0152"): (2.0, 0.8),
+        ("1호선", "0150", "1002"): (3.0, 1.7),
+    }
+    assert unmatched == [("1호선", "없는역")]
+
+
+def test_coordinate_cross_check_reports_far_and_unmatched_rows():
+    coords = [
+        CoordRow("1호선", "서울역", 37.5562, 126.9722),  # 약 30m
+        CoordRow("1호선", "시청", 37.5700, 126.9771),  # 약 480m
+        CoordRow("1호선", "없는역", 37.5, 127.0),
+    ]
+    mismatches, unmatched = cross_check_coords(M, coords)
+    assert [(line, name) for line, name, _ in mismatches] == [("1호선", "시청")]
+    assert 450 < mismatches[0][2] < 510
+    assert unmatched == [("1호선", "없는역")]
+
+
+def test_built_graph_loads_and_runs_commute_with_a_transfer():
+    graph_dict, report = build_graph(M, [], INTERVALS, _stops())
+    assert report.isolated == []
+    assert report.lines_without_wait == []
+    graph = parse_graph(graph_dict)
+    complex_of = group_complexes(M)
+    city_hall = graph.stations[complex_of["0151"]]
+    assert set(city_hall.lines) == {"1호선", "9호선"}
+    assert len(graph.stations) == 6
+
+    by_pair = {(e.src, e.dst, e.line): e for e in graph.edges}
+    interval = by_pair[("0150", complex_of["0151"], "1호선")]
+    assert (interval.minutes, interval.km) == (1.5, 1.1)
+    timetable = by_pair[("4201", complex_of["4202"], "9호선")]
+    assert timetable.minutes == 2.0
+    # 시간표 간선의 km는 좌표 직선거리 근사다.
+    assert timetable.km == pytest.approx(haversine_km(37.5658, 126.9666, 37.5650, 126.9768))
+
+    walks = dong_station_walk({"d": (37.5658, 126.9660)}, graph.stations.values())
+    result = commute_minutes(graph, 37.5703, 126.9830, walks)["d"]
+    assert result.transfers == 1
+    assert result.minutes < 30
+
+
+def test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul():
+    lonely = MasterRow("4701", "외딴역", "우이신설선", 37.80, 127.05)  # 서울 경계 상자 밖
+    _, report = build_graph([*M, lonely], [], INTERVALS, _stops())
+    assert report.isolated == ["4701"]
+    assert report.lines_without_wait == ["우이신설선"]
+    assert report.outside_seoul == ["4701"]
+    assert report.ok is False
+
+
+def _write_sources(root: Path, master: list[MasterRow]) -> list[Path]:
+    master_payload = {
+        sources.MASTER_SERVICE: {
+            "RESULT": {"CODE": "INFO-000"},
+            "row": [
+                {
+                    sources.MASTER_CODE: r.code,
+                    sources.MASTER_NAME: r.name,
+                    sources.MASTER_LINE: r.line,
+                    sources.MASTER_LAT: str(r.lat),
+                    sources.MASTER_LNG: str(r.lng),
+                }
+                for r in master
+            ],
+        }
+    }
+    tt_rows = [
+        {
+            sources.TT_LINE: s.line,
+            sources.TT_TRAIN: s.train,
+            sources.TT_STATION: s.station,
+            sources.TT_ARRIVE: "00:00:00",
+            sources.TT_LEAVE: f"{int(s.minute // 60):02d}:{int(s.minute % 60):02d}:"
+            f"{round(s.minute % 1 * 60):02d}",
+            sources.TT_INOUT: s.inout,
+            sources.TT_WEEK: "1" if s.weekday else "2",
+            sources.TT_EXPRESS: "D" if s.express else "G",
+        }
+        for s in _stops()
+    ]
+    tt_payload = {"SearchSTNTimeTableByIDService": {"RESULT": {"CODE": "INFO-000"}, "row": tt_rows}}
+    coord_header = ",".join(
+        [sources.COORD_LINE, sources.COORD_NAME, sources.COORD_LAT, sources.COORD_LNG]
+    )
+    interval_header = ",".join(
+        [sources.INTERVAL_LINE, sources.INTERVAL_NAME, sources.INTERVAL_TIME, sources.INTERVAL_KM]
+    )
+    files = {
+        "seoul-station-master": {"master-1.json": json.dumps(master_payload).encode()},
+        "seoul-metro-coords": {"coords.csv": f"{coord_header}\n1,서울역,37.5561,126.9721\n".encode()},
+        "seoul-metro-intervals": {
+            "intervals.csv": (
+                f"{interval_header}\n1,서울역,0:00,0\n1,시청,1:30,1.1\n1,종각,2:00,0.8\n"
+            ).encode("cp949")
+        },
+        "seoul-timetable": {"tt-all.json": json.dumps(tt_payload).encode()},
+    }
+    return [
+        write_snapshot(
+            root,
+            source,
+            date(2026, 10, 19),
+            payload,
+            source_url="https://example.invalid",
+            base_date="2026-10-19",
+            row_count=1,
+        )
+        for source, payload in files.items()
+    ]
+
+
+def test_cli_builds_graph_json_from_snapshots(tmp_path, capsys):
+    dirs = _write_sources(tmp_path, M)
+    out = tmp_path / "derived" / "commute_graph_v1.json"
+    assert build.main([*map(str, dirs), "--out", str(out)]) == 0
+    graph = parse_graph(json.loads(out.read_text(encoding="utf-8")))
+    assert len(graph.stations) == 6
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["isolated"] == []
+
+
+def test_cli_fails_and_writes_nothing_when_a_station_is_isolated(tmp_path, capsys):
+    dirs = _write_sources(tmp_path, [*M, MasterRow("4701", "외딴역", "우이신설선", 37.6, 127.0)])
+    out = tmp_path / "graph.json"
+    assert build.main([*map(str, dirs), "--out", str(out)]) == 1
+    assert not out.exists()
+    assert json.loads(capsys.readouterr().out)["isolated"] == ["4701"]
+
+
+def test_cli_rejects_missing_source(tmp_path):
+    dirs = _write_sources(tmp_path, M)[:2]
+    with pytest.raises(ValueError, match="seoul-metro-intervals"):
+        build.main([*map(str, dirs), "--out", str(tmp_path / "g.json")])
+
+
+def test_dong_walk_json_round_trip(tmp_path):
+    graph = parse_graph(build_graph(M, [], INTERVALS, _stops())[0])
+    path = tmp_path / "dong_station_walk_v1.json"
+    build.write_dong_walk(path, {"1111051500": (37.5658, 126.9660)}, graph, graph_sha256="ab")
+    walks = load_dong_walk(path)
+    assert walks["1111051500"].stations[0][0] == "4201"
+    assert json.loads(path.read_text(encoding="utf-8"))["graph_sha256"] == "ab"
+
+
+def test_rep_points_are_read_from_adm_dong(migrated_db):
+    square = "MULTIPOLYGON(((126.96 37.56,126.97 37.56,126.97 37.57,126.96 37.57,126.96 37.56)))"
+    with psycopg.connect(migrated_db) as conn:
+        conn.execute(
+            "INSERT INTO adm_dong (adm_cd10, adm_cd8, sgg_cd5, gu_name, dong_name, geom,"
+            " rep_point, code_base_date) VALUES ('1111051500', '11010515', '11110', '종로구',"
+            " '청운효자동', ST_GeomFromText(%s, 4326), ST_SetSRID(ST_MakePoint(126.965, 37.565),"
+            " 4326), '2026-07-01')",
+            (square,),
+        )
+        points = build.rep_points(conn)
+    assert points == {"1111051500": (pytest.approx(37.565), pytest.approx(126.965))}
