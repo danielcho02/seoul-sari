@@ -9,6 +9,9 @@
 | RED | `test: add S2b station graph build tests (RED)` | 수집 단계에서 `ImportError: cannot import name 'sources' from 'sari.commute'`로 2개 파일 모두 실패 |
 | GREEN | `feat: S2b station graph build from public station data (GREEN)` | 새 테스트 32개 통과, 전체 105 통과(DB 포함). 새 모듈 커버리지 build 95%·sources 96% |
 | 리뷰 | `fix: address S2b review findings` | `ecc:python-reviewer` HIGH 3·MEDIUM 2를 회귀 테스트로 먼저 실패시킨 뒤 고쳤다(아래). 새 테스트 34개, 전체 107 통과. 커버리지 build 95%·sources 96% |
+| 후속 | `feat: group differently named transfer complexes` | 이름이 다른 환승역 묶기(별칭·100m 근접)와 보고 3종(`merges`, `near_unmerged`, `uncovered_lines`). 새 테스트 3개를 먼저 실패시킨 뒤 구현. 전체 110 통과, 커버리지 build 96%·sources 96% |
+
+후속 보장: `test_alias_and_100m_proximity_merge_differently_named_stations`(총신대입구(이수)↔이수는 별칭으로 묶음, 다른 노선 56m는 근접으로 묶음, 167m·같은 노선·같은 이름 800m는 따로), `test_every_alias_names_two_different_normalized_stations`, `test_report_lists_merges_uncovered_lines_and_near_unmerged_pairs`(묶은 규칙, 간선 없는 노선별 역, 300m 안 미병합 후보).
 
 ## 열 이름 확인 상태
 
@@ -55,7 +58,7 @@
 
 ## 가정과 한계
 
-- 환승역은 이름이 같아야 묶인다. 이름이 다른 환승역(예: 4호선 `총신대입구(이수)`와 7호선 `이수`)은 묶이지 않는다. 실데이터 보고에서 확인하고 필요하면 별칭을 둔다.
+- 이름이 다른 환승역은 `TRANSFER_ALIASES`(현재 이수→총신대입구 하나)나 100m 근접 규칙으로만 묶인다. 100~300m 떨어진 다른 이름 쌍은 `near_unmerged`로 보고되니 실데이터에서 확인하고 확실한 것만 별칭에 더한다. 미확인 후보: 1호선 용산↔4호선 신용산(공식 환승 아님), 공항철도 서울역↔1·4호선 서울역(같은 이름이나 300m를 넘을 수 있음).
 - 환승 도보는 모두 params 기본값(3분)이다. 역별 실측값은 없다.
 - 시간표 간선 km는 좌표 직선거리라 실제 선로 거리보다 짧다(S8a 운임에 영향).
 - 역사마스터가 코레일 1호선 구간 역을 `1호선`이 아닌 다른 이름으로 담으면, 노선이 바뀌는 쌍으로 보고 간선을 만들지 않는다. 그러면 고립 역 검사에서 드러난다.
