@@ -170,6 +170,17 @@ def test_unknown_new_flag_is_counted_separately_from_renewal():
     assert (report.renewal, report.unknown_flag) == (0, 1)
 
 
+def test_missing_field_is_invalid_not_blank():
+    # 응답 필드 이름이 바뀌어 키가 없으면 빈 값이 아니라 형식 오류로 센다.
+    raw = raw_row()
+    del raw["NEW_UPDT_YN"]
+
+    rows, report = clean_rows([raw], START, END)
+
+    assert rows == []
+    assert (report.invalid, report.blank_flag) == (1, 0)
+
+
 def test_dedupe_ignores_non_business_fields_like_receipt_year():
     raws = [raw_row(RCPT_YR="2026"), raw_row(RCPT_YR="2025", CTRT_PRD="")]
 

@@ -35,6 +35,8 @@ KEY_FIELDS = (
     F_GU_CODE, F_DONG_CODE, F_LOT_KIND, F_JIBUN_MAIN, F_JIBUN_SUB, F_FLOOR, F_AREA,
     F_DEPOSIT, F_RENT, F_CONTRACT_DAY, F_BUILDING_NAME, F_HOUSING_TYPE, F_NEW_RENEWAL,
 )  # fmt: skip
+# 읽는 필드는 모두 키로 있어야 한다. API는 빈 값도 키로 주므로, 키가 없으면 필드 이름이 바뀐 것이다.
+REQUIRED_FIELDS = (*KEY_FIELDS, F_BUILD_YEAR)
 INT_MAX = 2**31 - 1  # PostgreSQL integer
 MAX_AREA_M2 = Decimal(10000)  # rent_contract.area_m2 numeric(8, 2)에 들어가는 상한보다 작다
 
@@ -87,6 +89,10 @@ class CleanReport:
     def blank_share(self) -> float:
         return self.blank_flag / self.total if self.total else 0.0
 
+    @property
+    def invalid_share(self) -> float:
+        return self.invalid / self.total if self.total else 0.0
+
     def __add__(self, other: "CleanReport") -> "CleanReport":
         return CleanReport(
             total=self.total + other.total,
@@ -129,6 +135,9 @@ def natural_key(raw: Mapping[str, object]) -> str:
 
 def parse_row(raw: Mapping[str, object]) -> RentRow:
     """원본 한 행을 RentRow로 바꾼다. 형식이 틀리면 ValueError."""
+    missing = [k for k in REQUIRED_FIELDS if k not in raw]
+    if missing:
+        raise ValueError(f"응답에 필드가 없다: {missing}")
     beop_cd10 = _text(raw, F_GU_CODE) + _text(raw, F_DONG_CODE)
     if not _BEOP_CD10.match(beop_cd10):
         raise ValueError(f"서울 법정동코드가 아니다: {beop_cd10!r}")
