@@ -1,0 +1,27 @@
+# 의존성 CVE·업데이트 알림. main에 병합된 뒤부터 동작한다.
+# 단계별 PR 흐름을 어지럽히지 않게 주 1회, 생태계마다 하나의 묶음 PR로 받는다.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      backend:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      frontend:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
