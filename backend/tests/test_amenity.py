@@ -1,4 +1,6 @@
+import contextlib
 from datetime import date
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -13,6 +15,7 @@ from s3_fixtures import (
     snapshot_files,
 )
 
+from sari.data.adm_dong import LoadHeldError
 from sari.data.amenity import (
     BUS_FILE_SOURCE,
     CATEGORIES,
@@ -20,6 +23,7 @@ from sari.data.amenity import (
     category_of,
     load_amenity,
     load_bus_stops,
+    main,
     parse_bus_stops,
     parse_sbiz,
 )
@@ -74,6 +78,13 @@ SBIZ_ROWS = [
     ["s7", "식당C", "I20101", "127.02", "37.58"],
     ["s8", "약국좌표오류", "G21501", "abc", "37.58"],
 ]
+# 버릴 행이 없는 스냅샷: 편의점·카페·식당 하나씩.
+CLEAN_ROWS = [
+    ["s1", "편의점A", "G20405", "126.98", "37.58"],
+    ["s2", "카페B", "I21201", "127.00", "37.58"],
+    ["s7", "식당C", "I20101", "127.02", "37.58"],
+]
+LENIENT = 1.0  # 버린 행 비율 관문을 끈다. 버린 건수를 세는 테스트에서만 쓴다.
 
 
 def test_parse_sbiz_drops_and_counts_unknown_and_bad_rows():
@@ -126,14 +137,20 @@ def test_parse_bus_stops_tolerates_spaces_in_header():
     assert dropped == {}
 
 
-def _sbiz_snapshot(tmp_path, rows=SBIZ_ROWS, collected=date(2026, 10, 19)):
+def _sbiz_snapshot(tmp_path, rows=CLEAN_ROWS, collected=date(2026, 10, 19)):
     return snapshot(tmp_path, SBIZ_SOURCE, "seoul.csv", sbiz_csv(rows), collected)
+
+
+def _committed_names(dsn):
+    """적재한 연결과 다른 새 연결로 읽는다. 여기서 보이면 커밋된 것이다."""
+    with psycopg.connect(dsn) as conn:
+        return dict(conn.execute("SELECT source_id, name FROM amenity").fetchall())
 
 
 def test_load_drops_points_outside_seoul_and_reports_counts(migrated_db, tmp_path):
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
-        result = load_amenity(conn, _sbiz_snapshot(tmp_path))
+        result = load_amenity(conn, _sbiz_snapshot(tmp_path, SBIZ_ROWS), max_drop_share=LENIENT)
         stored = conn.execute(
             "SELECT array_agg(source_id ORDER BY source_id), min(base_date)::text,"
             " bool_and(EXISTS (SELECT 1 FROM adm_dong d WHERE ST_Intersects(d.geom, a.geom)))"
@@ -150,6 +167,35 @@ def test_load_drops_points_outside_seoul_and_reports_counts(migrated_db, tmp_pat
     assert result.loaded["convenience_store"] == 1
     assert result.loaded["supermarket"] == 0
     assert result.held == []
+
+
+def test_too_many_dropped_rows_fail_the_whole_load(migrated_db, tmp_path):
+    # SBIZ_ROWS: 6개 카테고리 행 7개 중 4개(좌표 오류 2·중복 1·서울 밖 1)를 버린다 → 57% > 5%
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        with pytest.raises(ValueError, match="버린 행"):
+            load_amenity(conn, _sbiz_snapshot(tmp_path, SBIZ_ROWS))
+        with pytest.raises(ValueError, match="max_drop_share"):
+            load_amenity(conn, _sbiz_snapshot(tmp_path), max_drop_share=1.5)
+        written = conn.execute(
+            "SELECT (SELECT count(*) FROM amenity), (SELECT count(*) FROM load_unit)"
+        ).fetchone()
+
+    assert written == (0, 0)
+
+
+def test_drop_share_gate_ignores_out_of_scope_rows_and_allows_the_limit(migrated_db, tmp_path):
+    # 편의점 19행 + 좌표 오류 1행 → 버린 비율 1/20 = 5%(한도와 같으면 통과).
+    # 6개 카테고리 밖 업종(주점 5행)은 일부러 거르는 행이라 비율에 넣지 않는다.
+    rows = [[f"c{i}", "편의점", "G20405", "126.98", "37.58"] for i in range(19)]
+    rows += [["bad", "좌표오류", "G20405", "abc", "37.58"]]
+    rows += [[f"bar{i}", "술집", "I21101", "126.98", "37.58"] for i in range(5)]
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        result = load_amenity(conn, _sbiz_snapshot(tmp_path, rows))
+
+    assert result.loaded["convenience_store"] == 19
+    assert result.dropped == {"bad_coord": 1, "unknown_category": 5}
 
 
 def test_reloading_same_snapshot_is_idempotent(migrated_db, tmp_path):
@@ -173,18 +219,19 @@ def test_reloading_same_snapshot_is_idempotent(migrated_db, tmp_path):
     assert count == 3
 
 
-def test_sharp_drop_in_one_category_holds_only_that_category(migrated_db, tmp_path):
+def test_held_category_raises_after_committing_the_other_units(migrated_db, tmp_path):
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
         load_amenity(conn, _sbiz_snapshot(tmp_path))
-        # 다음 스냅샷: 편의점이 사라지고 카페 이름이 바뀌었다.
+        # 다음 스냅샷: 편의점·식당이 사라지고(보류) 카페 이름이 바뀌었다(교체).
         rows = [["s2", "카페B2", "I21201", "127.00", "37.58"]]
-        result = load_amenity(conn, _sbiz_snapshot(tmp_path, rows, date(2026, 10, 20)))
-        names = dict(conn.execute("SELECT source_id, name FROM amenity").fetchall())
+        with pytest.raises(LoadHeldError) as err:
+            load_amenity(conn, _sbiz_snapshot(tmp_path, rows, date(2026, 10, 20)))
 
-    assert "convenience_store" in result.held
-    assert "restaurant" in result.held
-    assert names == {"s1": "편의점A", "s2": "카페B2", "s7": "식당C"}
+    assert "convenience_store 1→0" in str(err.value)
+    assert "restaurant 1→0" in str(err.value)
+    # 카페 교체는 커밋됐고, 보류된 편의점·식당은 기존 행이 남았다.
+    assert _committed_names(migrated_db) == {"s1": "편의점A", "s2": "카페B2", "s7": "식당C"}
 
 
 def test_store_moving_from_held_category_to_replaced_category(migrated_db, tmp_path):
@@ -205,10 +252,11 @@ def test_store_moving_from_held_category_to_replaced_category(migrated_db, tmp_p
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
         load_amenity(conn, _sbiz_snapshot(tmp_path, first))
-        result = load_amenity(conn, _sbiz_snapshot(tmp_path, second, date(2026, 10, 20)))
-        stored = dict(conn.execute("SELECT source_id, category FROM amenity").fetchall())
+        with pytest.raises(LoadHeldError, match="convenience_store 3→1"):
+            load_amenity(conn, _sbiz_snapshot(tmp_path, second, date(2026, 10, 20)))
 
-    assert result.held == ["convenience_store"]
+    with psycopg.connect(migrated_db) as conn:
+        stored = dict(conn.execute("SELECT source_id, category FROM amenity").fetchall())
     assert stored == {
         "s1": "cafe",
         "s2": "cafe",
@@ -226,7 +274,7 @@ def test_duplicate_ids_across_files_are_dropped_and_counted(migrated_db, tmp_pat
     folder = snapshot_files(tmp_path, SBIZ_SOURCE, files)
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
-        result = load_amenity(conn, folder)
+        result = load_amenity(conn, folder, max_drop_share=LENIENT)
         count = conn.execute("SELECT count(*) FROM amenity").fetchone()[0]
 
     assert result.dropped == {"duplicate_id": 1}
@@ -259,8 +307,8 @@ def test_load_bus_stops(migrated_db, tmp_path):
     folder = snapshot(tmp_path, BUS_FILE_SOURCE, "bus.csv", raw)
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
-        result = load_bus_stops(conn, folder)
-        again = load_bus_stops(conn, folder)
+        result = load_bus_stops(conn, folder, max_drop_share=LENIENT)
+        again = load_bus_stops(conn, folder, max_drop_share=LENIENT)
         stops = conn.execute("SELECT id, name, base_date::text FROM bus_stop").fetchall()
 
     assert stops == [("100", "가정류소", "2026-06-30")]
@@ -286,3 +334,34 @@ def test_loader_role_loads_and_api_role_only_reads(migrated_db, tmp_path):
         for stmt in ("DELETE FROM amenity", "DELETE FROM bus_stop", "DELETE FROM dong_score"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(stmt)
+
+
+def test_cli_exits_non_zero_when_a_category_is_held(migrated_db, tmp_path, monkeypatch):
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    dirty = str(_sbiz_snapshot(tmp_path, SBIZ_ROWS))
+    with pytest.raises(ValueError, match="버린 행"):  # 기본 한도 5%에 걸린다
+        main(["load-amenity", dirty])
+    assert main(["load-amenity", dirty, "--max-drop-share", "1"]) is None  # 종료 코드 0
+
+    rows = [["s2", "카페B2", "I21201", "127.00", "37.58"]]  # 편의점·식당 보류, 카페 교체
+    with pytest.raises(SystemExit) as exit_info:
+        main(["load-amenity", str(_sbiz_snapshot(tmp_path, rows, date(2026, 10, 20)))])
+
+    assert exit_info.value.code == 1
+    assert _committed_names(migrated_db) == {"s1": "편의점A", "s2": "카페B2", "s7": "식당C"}
+
+
+def test_load_raises_clear_error_when_boundary_check_returns_no_row(tmp_path):
+    class NoRowConn:
+        """SELECT EXISTS는 늘 한 행이다. 그래도 없으면 TypeError 대신 분명한 오류로 멈춘다."""
+
+        def transaction(self):
+            return contextlib.nullcontext()
+
+        def execute(self, *args, **kwargs):
+            return SimpleNamespace(fetchone=lambda: None)
+
+    with pytest.raises(RuntimeError, match="adm_dong"):
+        load_amenity(NoRowConn(), _sbiz_snapshot(tmp_path))
