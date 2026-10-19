@@ -518,6 +518,7 @@ model = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "scikit-learn" },
+    { name = "threadpoolctl" },
 ]
 
 [package.metadata]
@@ -540,6 +541,7 @@ model = [
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "pandas", specifier = ">=3.0.6" },
     { name = "scikit-learn", specifier = ">=1.9.1" },
+    { name = "threadpoolctl", specifier = ">=3.7.0" },
 ]
 
 [[package]]
