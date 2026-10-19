@@ -4,6 +4,7 @@ import copy
 import json
 import logging
 import statistics
+import time
 from typing import get_args
 
 import psycopg
@@ -14,6 +15,7 @@ from psycopg.conninfo import make_conninfo
 
 from sari.api import areas
 from sari.api.areas import CommuteData, CommuteStore, get_commute_store, split_minutes
+from sari.api.errors import MAX_BODY_BYTES
 from sari.api.main import app, handler
 from sari.api.openapi import OPENAPI_PATH, render
 from sari.api.schemas import AreaEnvelope, ErrorEnvelope, LineId
@@ -490,6 +492,45 @@ def test_unknown_route_and_method_are_enveloped(client):
     assert missing.status_code == 404 and missing.json()["error"]["code"] == "NOT_FOUND"
     assert wrong.status_code == 405 and wrong.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
     assert wrong.headers["allow"] == "POST"
+
+
+OVERSIZED = b'{"pad": "' + b"x" * 6_000_000 + b'"}'  # 6MB: 모르는 키 수만 개로 메모리를 태우는 본문
+
+
+def test_oversized_body_gets_413_before_parsing(client):
+    start = time.perf_counter()
+    res = _contract(
+        client.post(URL, content=OVERSIZED, headers={"content-type": "application/json"})
+    )
+
+    assert res.status_code == 413
+    assert res.json()["error"]["code"] == "HTTP_ERROR"
+    assert time.perf_counter() - start < 1.0
+
+
+def test_oversized_body_through_the_lambda_handler_gets_413():
+    event = {**_lambda_event({}), "body": OVERSIZED.decode()}
+
+    res = handler(event, None)
+
+    assert res["statusCode"] == 413
+    assert ErrorEnvelope.model_validate(json.loads(res["body"])).error.code == "HTTP_ERROR"
+
+
+def test_body_at_the_cap_is_still_parsed(client):
+    prefix = json.dumps({**fx.P1, "pad": ""})[:-2].encode()  # ..."pad": "  다음에 채운다
+    body = prefix + b"x" * (MAX_BODY_BYTES - len(prefix) - 2) + b'"}'
+    assert len(body) == MAX_BODY_BYTES
+
+    res = _contract(client.post(URL, content=body, headers={"content-type": "application/json"}))
+
+    assert res.status_code == 422  # 크기는 통과하고, 모르는 필드 pad로 검증에서 걸린다
+    assert res.json()["error"]["fields"] == ["pad"]
+
+
+def test_contract_documents_413(client):
+    responses = json.loads(OPENAPI_PATH.read_text(encoding="utf-8"))["paths"][URL]["post"]
+    assert "413" in responses["responses"]
 
 
 def test_trailing_slash_is_not_redirected(client):
