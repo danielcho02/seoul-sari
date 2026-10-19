@@ -20,6 +20,10 @@ export const LINE_STYLES: Record<LineId, { name: string; short: string; color: s
   신림: { name: '신림선', short: '신림', color: '#6789CA' },
 }
 
+// API가 모르는 노선 id를 주면(S5b) 화면이 깨지지 않게 회색 배지에 id를 그대로 쓴다.
+const UNKNOWN_COLOR = '#6b7280'
+export const lineStyle = (id: string) => LINE_STYLES[id as LineId] ?? { name: id, short: id, color: UNKNOWN_COLOR }
+
 const INK = '#111827'
 
 // WCAG 상대 휘도. color는 #RRGGBB.

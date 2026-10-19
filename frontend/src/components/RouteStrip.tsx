@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import type { Area, CommuteLeg, LineId } from '../api/types'
-import { badgeInk, LINE_STYLES } from '../lib/lines'
+import { badgeInk, lineStyle } from '../lib/lines'
 import { Icon } from './Icon'
 
 interface Props {
@@ -64,7 +64,7 @@ function FullLeg({ leg }: { leg: CommuteLeg }) {
     )
   // --line-color: CSS가 이 구간을 노선색 막대로 그린다(--line은 구분선 토큰이라 다른 이름).
   return (
-    <li className="leg leg-ride" style={{ '--line-color': LINE_STYLES[leg.line].color } as CSSProperties}>
+    <li className="leg leg-ride" style={{ '--line-color': lineStyle(leg.line).color } as CSSProperties}>
       <LineBadge line={leg.line} />
       <span className="leg-stations">
         {leg.from_station} → {leg.to_station}
@@ -100,7 +100,7 @@ function CompactLeg({ leg }: { leg: CommuteLeg }) {
 
 // 색만으로 노선을 가리지 않게 배지에 늘 노선 글자를 둔다. 보조기기에는 전체 이름을 읽힌다.
 function LineBadge({ line }: { line: LineId }) {
-  const { name, short, color } = LINE_STYLES[line]
+  const { name, short, color } = lineStyle(line)
   return (
     <span className="line-badge" style={{ background: color, color: badgeInk(color) }}>
       <span aria-hidden="true">{short}</span>

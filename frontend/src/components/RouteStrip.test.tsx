@@ -121,3 +121,15 @@ describe('RouteStrip (compact)', () => {
     expect(el).toHaveTextContent('12분')
   })
 })
+
+describe('RouteStrip (unknown line from the API)', () => {
+  it('draws a line id it does not know as a neutral grey badge labelled with the id', () => {
+    const legs = [
+      { mode: 'walk', to_station: '가', minutes: 3 },
+      { mode: 'ride', line: '김포골드', from_station: '가', to_station: '나', stops: 2, minutes: 6 },
+    ] as unknown as Area['commute']['legs']
+    render(<RouteStrip commute={{ minutes: 9, transfers: 0, mode: 'subway', legs }} />)
+    const badge = within(screen.getByRole('list', { name: '경로' })).getByText('김포골드', { selector: '.sr-only' }).closest('.line-badge') as HTMLElement
+    expect(badge.style.background).toBe('rgb(107, 114, 128)')
+  })
+})
