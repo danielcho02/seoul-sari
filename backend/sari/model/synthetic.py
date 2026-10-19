@@ -154,7 +154,7 @@ def _contracts(
     structured: bool,
 ) -> pd.DataFrame:
     n = len(dates)
-    area = pd.Series(x["area"])
+    area = x["area"]
     conv = _true_conv(rng, x, structured)
     rate = np.array(
         [rates[(d.replace(day=1), r)] for d, r in zip(dates, rate_band(area), strict=True)]
@@ -175,7 +175,9 @@ def _contracts(
             "jibun_sub": np.where(detached, None, b["jibun_sub"]),
             # 정제(rent_clean)는 못 읽은 층·건축연도를 빈 값으로 둔다. 2~3%를 비운다.
             "floor": np.where(rng.random(n) < 0.02, np.nan, x["floor"]),
-            "building_name": np.where(detached, None, [f"합성{i}" for i in x["building"]]),
+            "building_name": [
+                None if d else f"합성{i}" for d, i in zip(detached, x["building"], strict=True)
+            ],
             "build_year": np.where(rng.random(n) < 0.03, np.nan, x["build_year"]),
             "area_m2": x["area"],
             "area_band": area_band(area),

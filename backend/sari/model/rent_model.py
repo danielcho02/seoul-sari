@@ -51,6 +51,7 @@ EXPORT_COLUMNS = (
     "building_key", "beop_cd10", "housing_type", "area_band", DEPOSIT, "rent_pred_man", "source",
 )  # fmt: skip
 # 기준선 대체 순서: 법정동 → 구 → 서울(유형·구간). 서울 값은 표본이 모자라도 쓴다(S1b와 같은 규칙).
+_CONV = "_baseline_conv"
 _LEVELS = (
     ("beop_cd10", "housing_type", "area_band"),
     ("gu", "housing_type", "area_band"),
@@ -80,14 +81,13 @@ def fit_model(
     model = HistGradientBoostingRegressor(
         monotonic_cst={DEPOSIT: -1},  # 보증금을 올리면 예측 월세가 오르지 않는다
         categorical_features="from_dtype",
-        early_stopping=False,  # 조기 종료는 무작위 검증 분할을 쓰므로 끈다(시간 순서 보존)
         max_iter=config.max_iter,
         learning_rate=config.learning_rate,
         max_leaf_nodes=config.max_leaf_nodes,
         min_samples_leaf=config.min_samples_leaf,
         l2_regularization=config.l2_regularization,
         random_state=config.seed,
-    )
+    ).set_params(early_stopping=False)  # 조기 종료는 무작위 검증 분할이라 끈다
     # 월세는 오른쪽 꼬리가 길어 log1p로 배운다. 증가 변환이라 보증금 단조 제약이 그대로 남는다.
     return model.fit(model_matrix(train), np.log1p(train[TARGET]))
 
@@ -104,16 +104,16 @@ class Baseline:
     전환율은 학습 마지막 달에 알던 값이다(예측할 달의 전환율은 미래 정보다).
     """
 
-    tables: tuple[pd.Series, ...]
+    tables: tuple[pd.DataFrame, ...]
     overall: float
     rates: dict[str, float]
 
     def predict(self, frame: pd.DataFrame) -> np.ndarray:
         conv = pd.Series(np.nan, index=frame.index)
         for keys, table in zip(_LEVELS, self.tables, strict=True):
-            conv = conv.fillna(frame.join(table, on=list(keys))[table.name])
-        rate = frame["rate_band"].map(self.rates)
-        if rate.isna().any():
+            conv = conv.fillna(frame.join(table, on=list(keys))[_CONV])
+        rate = frame["rate_band"].map(self.rates.get)
+        if bool(rate.isna().any()):
             raise ValueError(f"학습에 없던 전환율 구간: {sorted(set(frame['rate_band']))}")
         pred = conv.fillna(self.overall) - frame[DEPOSIT] * rate / 1200
         return np.clip(pred.to_numpy(dtype="float64"), 0, None)
@@ -123,11 +123,12 @@ def fit_baseline(train: pd.DataFrame, min_n: int = MIN_SAMPLE) -> Baseline:
     tables = []
     for i, keys in enumerate(_LEVELS):
         grouped = train.groupby(list(keys))["conv_rent"]
-        median = grouped.median().rename("_baseline_conv")
-        tables.append(median if i == len(_LEVELS) - 1 else median[grouped.size() >= min_n])
+        median = grouped.median().to_frame(_CONV)
+        tables.append(median if i == len(_LEVELS) - 1 else median.loc[grouped.size() >= min_n])
     last = train.sort_values("month_idx", kind="stable").groupby("rate_band")["rate_pct"].last()
-    rates = {str(band): float(rate) for band, rate in last.items()}
-    return Baseline(tuple(tables), float(train["conv_rent"].median()), rates)
+    rates = {str(band): float(rate) for band, rate in last.to_dict().items()}
+    overall = float(np.median(train["conv_rent"].to_numpy(dtype="float64")))
+    return Baseline(tuple(tables), overall, rates)
 
 
 def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
@@ -189,7 +190,9 @@ def _grid(full: pd.DataFrame, as_of: date) -> pd.DataFrame:
         )
         .reset_index()
     )
-    rep = rep.assign(rate_band=rate_band(rep["area_m2"]), month_idx=end.year * 12 + end.month - 1)
+    rep = rep.assign(
+        rate_band=rate_band(rep["area_m2"].to_numpy()), month_idx=end.year * 12 + end.month - 1
+    )
     return rep.merge(pd.DataFrame({DEPOSIT: DEPOSIT_STEPS}), how="cross")
 
 
@@ -198,7 +201,7 @@ def export(
 ) -> Path:
     """평가로 고른 쪽을 완전한 달 전체로 다시 학습해 `<root>/derived/rent-model/<as_of>/`에 쓴다."""
     result = evaluate(frame, as_of, config)
-    full = frame[frame["contract_date"] <= pd.Timestamp(result.periods.test_end)]
+    full = frame.loc[frame["contract_date"] <= pd.Timestamp(result.periods.test_end)]
     grid = _grid(full, as_of)
     if result.decision == MODEL:
         rent = predict_model(fit_model(full, config), grid)
