@@ -217,3 +217,25 @@ def test_427_dongs_on_seoul_sized_graph_is_fast():
     assert stats["platform_nodes"] >= 600
     assert stats["dongs"] == 427
     assert stats["median_s"] < 1.0  # 수락 기준은 0.3초. CI 흔들림을 감안해 넉넉히 둔다.
+
+
+def _ab_graph():
+    return _graph({"A": (0, ["1"]), "B": (3, ["1"])}, [("A", "B", "1", 4, 3.0)], {"1": 4})
+
+
+@pytest.mark.parametrize("bad", [math.nan, 200.0], ids=["nan", "out-of-range"])
+def test_invalid_destination_is_rejected(bad):
+    with pytest.raises(ValueError, match="좌표"):
+        commute_minutes(_ab_graph(), bad, LNG, {"d": _dong(0, ("A", 2.0))})
+
+
+def test_dong_walk_with_station_missing_from_graph_is_rejected():
+    with pytest.raises(ValueError, match="그래프에 없는 역"):
+        _one(_ab_graph(), 3, _dong(0, ("Z", 2.0)))
+
+
+def test_dong_walk_needs_at_least_one_station():
+    with pytest.raises(ValueError, match="역"):
+        DongWalk(lat=_lat(0), lng=LNG, stations=(), nearest_km=0.5)
+    with pytest.raises(ValueError, match="k"):
+        dong_station_walk({"d": (_lat(0), LNG)}, _ab_graph().stations.values(), k=0)

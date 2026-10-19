@@ -57,6 +57,9 @@ def test_oneway_edge_is_not_reversed():
         (lambda d: d["stations"][1].update(lines=[]), "노선 1이 없다"),
         (lambda d: d["stations"].append(_station("A", ["1"])), "중복"),
         (lambda d: d["stations"][0].update(lat=200), "좌표"),
+        (lambda d: d.update(version=True), "버전"),
+        (lambda d: d["edges"][0].update(oneway="false"), "oneway"),
+        (lambda d: d["stations"][0].update(lines="1"), "목록"),
     ],
     ids=[
         "unknown-version",
@@ -72,6 +75,9 @@ def test_oneway_edge_is_not_reversed():
         "edge-line-not-at-station",
         "duplicate-station",
         "bad-coordinate",
+        "bool-version",
+        "string-oneway",
+        "string-lines",
     ],
 )
 def test_invalid_graph_is_rejected(mutate, match):

@@ -10,7 +10,7 @@ import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from sari.commute.graph import Graph, Station
+from sari.commute.graph import Graph, Station, check_point
 from sari.commute.params import DETOUR_FACTOR, MAX_WALK_KM, NEAREST_K, WALK_SPEED_KMH
 
 EARTH_RADIUS_KM = 6371.0088  # IUGG 평균 반지름
@@ -22,6 +22,11 @@ class DongWalk:
     lng: float
     stations: tuple[tuple[str, float], ...]  # (역 id, 도보 분), 가까운 순
     nearest_km: float  # 가장 가까운 역까지 직선거리
+
+    def __post_init__(self) -> None:
+        check_point(self.lat, self.lng, "대표점")
+        if not self.stations:
+            raise ValueError("대표점에 가까운 역이 하나도 없다")
 
 
 @dataclass(frozen=True)
@@ -48,6 +53,8 @@ def dong_station_walk(
     rep_points: Mapping[str, tuple[float, float]], stations: Iterable[Station], k: int = NEAREST_K
 ) -> dict[str, DongWalk]:
     """대표점마다 가까운 역 k개와 도보 분. 거리 제한은 두지 않는다(먼 동도 지하철 값을 낸다)."""
+    if k < 1:
+        raise ValueError(f"k는 1 이상이어야 한다 ({k})")
     pool = list(stations)
     if not pool:
         raise ValueError("역이 없다")
@@ -87,6 +94,10 @@ def _reverse_dijkstra(
 def commute_minutes(
     graph: Graph, dest_lat: float, dest_lng: float, dongs: Mapping[str, DongWalk]
 ) -> dict[str, CommuteResult]:
+    check_point(dest_lat, dest_lng, "목적지")
+    stale = {sid for d in dongs.values() for sid, _ in d.stations} - graph.stations.keys()
+    if stale:
+        raise ValueError(f"그래프에 없는 역 {sorted(stale)}: dong_station_walk를 다시 계산한다")
     exit_walk = {}  # 목적지 반경 안 역 → 역에서 목적지까지 도보 분
     for s in graph.stations.values():
         km = haversine_km(s.lat, s.lng, dest_lat, dest_lng)
