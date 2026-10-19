@@ -3,6 +3,7 @@
 import copy
 import json
 import logging
+import statistics
 
 import psycopg
 import pytest
@@ -11,24 +12,28 @@ from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 
 from sari.api import areas
-from sari.api.areas import CommuteData, get_commute_data
-from sari.api.main import app
+from sari.api.areas import CommuteData, CommuteStore, get_commute_store
+from sari.api.main import app, handler
 from sari.api.openapi import OPENAPI_PATH, render
-from sari.commute.build import write_dong_walk
+from sari.api.schemas import AreaEnvelope, ErrorEnvelope
+from sari.commute.build import file_sha256, write_dong_walk
 from sari.commute.calc import commute_minutes
 from sari.db.migrate import ensure_login_role
-from sari.recommend import FACTORS, connect_read_only
+from sari.recommend import FACTORS, connect_read_only, fetch_area_facts
 
 URL = "/v1/recommendations/areas"
 GRAPH = fx.build_graph()
 COMMUTE = CommuteData(GRAPH, fx.build_dong_walk(GRAPH))
 HOUSING = {"apartment": "아파트", "officetel": "오피스텔", "rowhouse": "연립다세대",
            "detached": "단독다가구"}  # fmt: skip
+RATE = {"le33": fx.CONVERSION["le30"], "33to60": fx.CONVERSION["30to60"]}
+DAEHAK = {"lat": 37.4700, "lng": 126.9370}  # 1km 안에 역이 없는 목적지(대학동 대표점)
+NOWON = {"lat": 37.6542, "lng": 127.0568}  # 합성 그래프의 어느 역·동에서도 멀다
 
 
 @pytest.fixture
 def client():
-    app.dependency_overrides[get_commute_data] = lambda: COMMUTE
+    app.dependency_overrides[get_commute_store] = lambda: CommuteStore(COMMUTE)
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -54,8 +59,16 @@ def api(client, seeded_dsn, monkeypatch):
     return client
 
 
+def _contract(res):
+    """응답이 계약(docs/api/openapi.json을 만든 모델)과 필드·값까지 정확히 같은지 본다."""
+    body = res.json()
+    model = AreaEnvelope if res.status_code == 200 else ErrorEnvelope
+    assert model.model_validate(body).model_dump(mode="json") == body
+    return res
+
+
 def _post(client, body):
-    return client.post(URL, json=body)
+    return _contract(client.post(URL, json=body))
 
 
 # ── 계약 ───────────────────────────────────────────────────
@@ -65,6 +78,25 @@ def test_committed_openapi_matches_code():
     assert OPENAPI_PATH.read_text(encoding="utf-8") == render(), (
         "docs/api/openapi.json이 코드와 다르다: uv run python -m sari.api.openapi"
     )
+
+
+def test_contract_spells_out_error_codes_and_non_null_fields():
+    schemas = json.loads(OPENAPI_PATH.read_text(encoding="utf-8"))["components"]["schemas"]
+
+    assert set(schemas["ErrorBody"]["properties"]["code"]["enum"]) == {
+        "VALIDATION_ERROR", "NOT_FOUND", "METHOD_NOT_ALLOWED", "HTTP_ERROR", "DB_UNAVAILABLE",
+        "COMMUTE_DATA_UNAVAILABLE", "RENT_DATA_UNAVAILABLE", "INTERNAL_ERROR",
+    }  # fmt: skip
+    assert "fields" in schemas["ErrorBody"]["required"]
+    assert schemas["AreaMeta"]["properties"]["rent_period"]["type"] == "string"
+    assert schemas["Sources"]["properties"]["rent"]["type"] == "string"
+    assert {"commute", "empty_reason"} <= set(schemas["AreaMeta"]["required"])
+    assert set(schemas["CommuteMeta"]["properties"]) == {
+        "mode",
+        "dest_far_from_station",
+        "walk_only",
+    }
+    assert schemas["Commute"]["properties"]["mode"]["enum"] == ["subway", "walk_only"]
 
 
 def test_success_envelope_shape(api):
@@ -78,10 +110,8 @@ def test_success_envelope_shape(api):
     assert set(area) == {"rank", "adm_cd10", "name", "score", "breakdown", "rent", "commute",
                          "nearest_station", "amenity", "reason"}  # fmt: skip
     assert set(area["breakdown"]) == set(FACTORS)
-    assert set(area["rent"]) >= {"median_rent", "median_deposit", "budget_fit_share", "n",
-                                 "fallback", "source"}  # fmt: skip
     assert area["rent"]["source"] == "median"
-    assert set(area["commute"]) == {"minutes", "transfers"}
+    assert set(area["commute"]) == {"minutes", "transfers", "mode"}
     assert set(area["nearest_station"]) == {"id", "name", "lines", "walk_min", "far_from_station"}
     assert area["reason"]["source"] == "template" and area["reason"]["text"]
     meta = body["meta"]
@@ -90,6 +120,9 @@ def test_success_envelope_shape(api):
                                                   "rate_pct": 5.8}  # fmt: skip
     assert meta["sources"]["rent"] and meta["sources"]["scores"]
     assert meta["empty_reason"] is None
+    assert meta["commute"]["mode"] == "subway" and meta["commute"]["dest_far_from_station"] is False
+    walk_only = sum(a["commute"]["mode"] == "walk_only" for a in body["data"]["areas"])
+    assert meta["commute"]["walk_only"] == walk_only
     assert meta["candidates"] >= len(body["data"]["areas"])
     assert [a["rank"] for a in body["data"]["areas"]] == list(
         range(1, len(body["data"]["areas"]) + 1)
@@ -100,7 +133,7 @@ def test_success_envelope_shape(api):
 
 
 def _expected_rent(adm_cd10, req):
-    """기대 예산 안 비율과 대체 수준을 계약 목록에서 직접 센다(SQL과 독립)."""
+    """대체 수준·표본 수·예산 안 비율·중앙값을 계약 목록에서 직접 센다(SQL과 독립)."""
     types = {HOUSING[t] for t in req["housing_types"]}
     usable = [
         c
@@ -118,35 +151,57 @@ def _expected_rent(adm_cd10, req):
     level, rows = next((lv, rs) for lv, rs in levels if len(rs) >= 30 or lv == "seoul")
     fit = [c for c in rows if c.deposit_man <= req["budget"]["max_deposit"]
            and c.rent_man <= req["budget"]["max_rent"]]  # fmt: skip
-    return level, len(rows), len(fit) / len(rows)
+    rate = RATE[req["area_band"]]
+    return {
+        "fallback": level,
+        "n": len(rows),
+        "budget_fit_share": len(fit) / len(rows),
+        "median_rent": statistics.median(c.rent_man for c in rows),
+        "median_deposit": statistics.median(c.deposit_man for c in rows),
+        "median_converted_rent": statistics.median(
+            c.rent_man + c.deposit_man * rate / 1200 for c in rows
+        ),
+    }
 
 
 @pytest.mark.parametrize("name", ["P1", "P2", "P3"])
 def test_persona_results_all_satisfy_hard_filters(api, name):
     req = fx.PERSONAS[name]
     dest = req["destination"]
-    commutes = commute_minutes(GRAPH, dest["lat"], dest["lng"], COMMUTE.dongs)
+    commutes = commute_minutes(GRAPH, dest["lat"], dest["lng"], COMMUTE.dongs).dongs
 
     body = _post(api, req).json()
     areas = body["data"]["areas"]
 
     assert areas, f"{name}: 결과가 비었다"
     for a in areas:
-        level, n, share = _expected_rent(a["adm_cd10"], req)
-        assert a["rent"]["fallback"] == level
-        assert a["rent"]["n"] == n
-        assert a["rent"]["budget_fit_share"] == pytest.approx(share, abs=1e-4)
-        assert share >= 0.2
+        expected = _expected_rent(a["adm_cd10"], req)
+        assert a["rent"]["fallback"] == expected["fallback"]
+        assert a["rent"]["n"] == expected["n"]
+        for key in ("budget_fit_share",):
+            assert a["rent"][key] == pytest.approx(expected[key], abs=1e-4)
+        for key in ("median_rent", "median_deposit", "median_converted_rent"):
+            assert a["rent"][key] == pytest.approx(expected[key], abs=0.051)  # 소수 첫째 자리
+        assert expected["budget_fit_share"] >= 0.2
         assert commutes[a["adm_cd10"]].minutes <= req["max_commute_min"]
+        assert a["commute"]["mode"] == commutes[a["adm_cd10"]].mode
     # 걸러진 동이 정말 조건을 못 맞추는지(빠뜨리지 않았는지)도 본다.
     returned = {a["adm_cd10"] for a in areas}
     passing = {
         code
         for code in fx.BY_CODE
-        if _expected_rent(code, req)[2] >= 0.2 and commutes[code].minutes <= req["max_commute_min"]
+        if _expected_rent(code, req)["budget_fit_share"] >= 0.2
+        and commutes[code].minutes <= req["max_commute_min"]
     }
     assert body["meta"]["candidates"] == len(passing)
     assert returned <= passing
+
+
+def test_p2_uses_the_conversion_rate_of_its_area_band(api):
+    meta = _post(api, fx.P2).json()["meta"]
+
+    assert meta["sources"]["conversion_rate"] == {"as_of": "2026-07", "stale": False,
+                                                  "rate_pct": 5.2}  # fmt: skip
 
 
 def test_persona_p1_marks_thin_sample_and_far_station(api):
@@ -166,6 +221,19 @@ def test_persona_p1_marks_thin_sample_and_far_station(api):
     assert cheongryong["amenity"] == {"convenience_store": 12, "cafe": 20}
 
 
+def test_destination_without_nearby_station_is_visible(api):
+    # 목적지 1km 안에 역이 없으면 모든 동이 도보만으로 계산된다. 결과와 meta가 그렇게 밝힌다.
+    body = _post(api, {**fx.P1, "destination": DAEHAK, "limit": 20}).json()
+    areas = body["data"]["areas"]
+
+    assert areas
+    assert {a["commute"]["mode"] for a in areas} == {"walk_only"}
+    assert body["meta"]["commute"] == {
+        "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas)
+    }  # fmt: skip
+    assert all("목적지까지 걸어서" in a["reason"]["text"] for a in areas)
+
+
 def test_housing_type_subset_counts_only_those_contracts(api):
     # 오피스텔만 고르면 동 표본이 30건 아래로 줄어 구(동이 하나뿐인 구는 서울) 값으로 대체된다.
     req = {**fx.P1, "limit": 20, "housing_types": ["officetel"]}
@@ -174,9 +242,11 @@ def test_housing_type_subset_counts_only_those_contracts(api):
 
     assert areas
     for a in areas:
-        level, n, share = _expected_rent(a["adm_cd10"], req)
-        assert (a["rent"]["fallback"], a["rent"]["n"]) == (level, n)
-        assert a["rent"]["budget_fit_share"] == pytest.approx(share, abs=1e-4)
+        expected = _expected_rent(a["adm_cd10"], req)
+        assert (a["rent"]["fallback"], a["rent"]["n"]) == (expected["fallback"], expected["n"])
+        assert a["rent"]["budget_fit_share"] == pytest.approx(
+            expected["budget_fit_share"], abs=1e-4
+        )
     assert {a["rent"]["fallback"] for a in areas} == {"gu", "seoul"}
 
 
@@ -197,9 +267,41 @@ def test_limit_caps_results(api):
     assert len(_post(api, {**fx.P1, "limit": 2}).json()["data"]["areas"]) == 2
 
 
-# ── 빈 결과 ───────────────────────────────────────────────
+# ── 월세 SQL: 표본 경계, S1b rent_stats와 같은 값 ─────────────
 
-NOWON = {"lat": 37.6542, "lng": 127.0568}  # 합성 그래프의 어느 역·동에서도 멀다
+
+def test_min_sample_boundary_keeps_30_at_dong_and_moves_29_to_gu(seeded_dsn):
+    with psycopg.connect(seeded_dsn) as conn:
+        facts, _ = fetch_area_facts(conn, "le33", list(HOUSING.values()), 1000, 60)
+
+    nakseongdae, sajik = facts["1162058500"].rent, facts["1111053000"].rent
+    assert nakseongdae is not None and sajik is not None
+    assert (nakseongdae.fallback, nakseongdae.n) == ("dong", 30)
+    assert (sajik.fallback, sajik.n) == ("gu", 29 + 40)
+
+
+@pytest.mark.parametrize("band", ["le33", "33to60", "gt60"])
+def test_all_types_match_s1b_rent_stats(seeded_dsn, band):
+    with psycopg.connect(seeded_dsn) as conn:
+        stats = {
+            code: (fallback, n, float(rent), float(deposit))
+            for code, fallback, n, rent, deposit in conn.execute(
+                "SELECT adm_cd10, fallback, n, rent_p50, deposit_p50 FROM rent_stats"
+                " WHERE housing_type = 'all' AND area_band = %s",
+                (band,),
+            )
+        }
+        facts, _ = fetch_area_facts(conn, band, list(HOUSING.values()), 1000, 60)
+
+    got = {
+        code: (f.rent.fallback, f.rent.n, f.rent.median_rent, f.rent.median_deposit)
+        for code, f in facts.items()
+        if f.rent is not None
+    }
+    assert got == stats
+
+
+# ── 빈 결과·데이터 없음 ─────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -226,18 +328,19 @@ def test_empty_result_is_200_with_reason_code(api, change, reason):
     assert body["data"] == {"areas": []}
     assert body["meta"]["empty_reason"] == reason
     assert body["meta"]["candidates"] == 0
+    # 목적지 근처에 역이 없어서 비었는지도 meta로 드러난다.
+    far = change.get("destination") == NOWON
+    assert body["meta"]["commute"]["dest_far_from_station"] is far
 
 
-def test_empty_db_reports_budget_reason(client, migrated_db, monkeypatch):
+def test_missing_rent_data_is_503_not_an_empty_budget_result(client, migrated_db, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", migrated_db)
 
-    body = _post(client, fx.P1).json()
+    res = _post(client, fx.P1)
 
-    assert body["data"]["areas"] == []
-    assert body["meta"]["empty_reason"] == "NO_AREA_IN_BOTH"  # 동도 없다
-    assert body["meta"]["rent_period"] is None
-    assert body["meta"]["sources"]["conversion_rate"] == {"as_of": None, "stale": True,
-                                                          "rate_pct": None}  # fmt: skip
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "RENT_DATA_UNAVAILABLE"
+    assert int(res.headers["retry-after"]) > 0
 
 
 # ── 입력 검증: 20가지 모두 봉투 422, 500 없음 ────────────────
@@ -300,18 +403,53 @@ def test_invalid_input_returns_enveloped_422(client, path, value, field):
     [b"{not json", b"[]", b"null", b'{"destination": {"lat": NaN, "lng": 126.95}}'],
 )
 def test_malformed_body_returns_enveloped_422(client, raw):
-    res = client.post(URL, content=raw, headers={"content-type": "application/json"})
+    res = _contract(client.post(URL, content=raw, headers={"content-type": "application/json"}))
 
     assert res.status_code == 422
     assert res.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
+def test_broken_json_points_at_the_body():
+    res = _contract(
+        TestClient(app).post(
+            URL, content=b"{not json", headers={"content-type": "application/json"}
+        )
+    )
+
+    assert res.json()["error"]["fields"] == ["body"]
+
+
+def test_validation_fields_are_capped(client):
+    body = {**fx.P1, **{f"unknown_{i}": i for i in range(50)}}
+
+    res = _post(client, body)
+
+    assert res.status_code == 422
+    assert 0 < len(res.json()["error"]["fields"]) <= 20
+
+
+def test_invalid_input_never_opens_a_db_connection(client, monkeypatch):
+    def no_db():
+        raise AssertionError("검증 전에 DB에 접속했다")
+
+    monkeypatch.setattr(areas, "connect_read_only", no_db)
+
+    assert _post(client, _with("limit", 21)).status_code == 422
+
+
 def test_unknown_route_and_method_are_enveloped(client):
-    missing = client.get("/v1/nope")
-    wrong = client.get(URL)
+    missing = _contract(client.get("/v1/nope"))
+    wrong = _contract(client.get(URL))
 
     assert missing.status_code == 404 and missing.json()["error"]["code"] == "NOT_FOUND"
     assert wrong.status_code == 405 and wrong.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
+    assert wrong.headers["allow"] == "POST"
+
+
+def test_trailing_slash_is_not_redirected(client):
+    res = _contract(client.post(URL + "/", json=fx.P1, follow_redirects=False))
+
+    assert res.status_code == 404
 
 
 # ── 오류 경로는 내부를 드러내지 않는다 ───────────────────────
@@ -323,9 +461,24 @@ def test_db_down_returns_503_envelope_without_details(client, monkeypatch):
     res = _post(client, fx.P1)
 
     assert res.status_code == 503
-    body = res.json()
-    assert body["error"]["code"] == "DB_UNAVAILABLE"
+    assert res.json()["error"]["code"] == "DB_UNAVAILABLE"
+    assert int(res.headers["retry-after"]) > 0
     assert "secret" not in res.text and "127.0.0.1" not in res.text
+
+
+def test_db_error_logs_only_the_sqlstate(api, caplog, monkeypatch):
+    def cancel(*args, **kwargs):
+        raise psycopg.errors.QueryCanceled("canceling statement near 37.48123")
+
+    monkeypatch.setattr(areas, "fetch_area_facts", cancel)
+    caplog.set_level(logging.INFO)
+
+    res = _post(api, fx.P1)
+
+    assert res.status_code == 503 and res.json()["error"]["code"] == "DB_UNAVAILABLE"
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "57014" in text and "37.48" not in text
+    assert not [r for r in caplog.records if r.exc_info]
 
 
 def test_unexpected_error_returns_500_envelope_without_details(api, monkeypatch):
@@ -341,85 +494,141 @@ def test_unexpected_error_returns_500_envelope_without_details(api, monkeypatch)
     assert "secret" not in res.text
 
 
-def test_missing_commute_data_returns_503(monkeypatch, tmp_path):
-    monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(tmp_path / "none.json"))
-    get_commute_data.cache_clear()
+def _lambda_event(body: dict) -> dict:
+    return {
+        "version": "2.0",
+        "routeKey": f"POST {URL}",
+        "rawPath": URL,
+        "rawQueryString": "",
+        "headers": {"host": "example.com", "content-type": "application/json"},
+        "requestContext": {
+            "http": {"method": "POST", "path": URL, "sourceIp": "1.1.1.1"},
+            "stage": "$default",
+        },
+        "body": json.dumps(body),
+        "isBase64Encoded": False,
+    }
+
+
+def test_error_outside_the_route_is_enveloped_and_not_logged_with_details(caplog):
+    # 의존성에서 터진 예외: Starlette가 응답 뒤 다시 던지면 Mangum이 메시지·트레이스백을 남긴다.
+    def broken_store():
+        raise RuntimeError("목적지 37.48123,126.95271")
+
+    app.dependency_overrides[get_commute_store] = broken_store
+    caplog.set_level(logging.DEBUG)
     try:
-        res = _post(TestClient(app), fx.P1)
+        res = handler(_lambda_event(fx.P1), None)
     finally:
-        get_commute_data.cache_clear()
+        app.dependency_overrides.clear()
+
+    assert res["statusCode"] == 500
+    body = json.loads(res["body"])
+    assert ErrorEnvelope.model_validate(body).error.code == "INTERNAL_ERROR"
+    assert not [r for r in caplog.records if r.exc_info]
+    assert "37.48" not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+# ── 콜드 스타트 통근 데이터 로드 ─────────────────────────────
+
+
+def _write_commute_files(tmp_path, *, points=None, sha=None):
+    graph_path = tmp_path / "commute_graph_v1.json"
+    graph = {
+        "version": 1,
+        "lines": [{"id": k, "name": k, "headway_min": v} for k, v in fx.HEADWAYS.items()],
+        "stations": [
+            {"id": i, "name": n, "lat": la, "lng": lo, "lines": ls}
+            for i, n, la, lo, ls in fx.STATIONS
+        ],  # fmt: skip
+        "edges": [
+            {"from": a, "to": b, "line": ln, "minutes": m, "km": km} for a, b, ln, m, km in fx.EDGES
+        ],  # fmt: skip
+    }
+    graph_path.write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
+    walk_path = tmp_path / "dong_station_walk_v1.json"
+    points = points or {d.adm_cd10: (d.lat, d.lng) for d in fx.DONGS}
+    write_dong_walk(walk_path, points, GRAPH, sha or file_sha256(graph_path))
+    return graph_path, walk_path
+
+
+@pytest.fixture
+def cold(monkeypatch, seeded_dsn):
+    """환경변수 경로에서 처음 읽는 빈 CommuteStore로 요청한다."""
+    store = CommuteStore()
+    app.dependency_overrides[get_commute_store] = lambda: store
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
+
+    def use(graph_path, walk_path):
+        monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(graph_path))
+        monkeypatch.setenv("SARI_DONG_WALK", str(walk_path))
+        return _post(TestClient(app), fx.P1)
+
+    yield use
+    app.dependency_overrides.clear()
+
+
+def test_commute_files_load_at_cold_start(cold, tmp_path):
+    res = cold(*_write_commute_files(tmp_path))
+
+    assert res.status_code == 200 and res.json()["data"]["areas"]
+
+
+def test_missing_commute_files_return_503(cold, tmp_path):
+    res = cold(tmp_path / "none.json", tmp_path / "none_walk.json")
 
     assert res.status_code == 503
     assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
 
 
-# ── 콜드 스타트 파일 로드 ───────────────────────────────────
-
-
-def _write_graph_files(tmp_path, sha=None):
-    import hashlib
-
-    graph_path = tmp_path / "commute_graph_v1.json"
-    text = json.dumps(
-        {
-            "version": 1,
-            "lines": [{"id": k, "name": k, "headway_min": v} for k, v in fx.HEADWAYS.items()],
-            "stations": [
-                {"id": i, "name": n, "lat": la, "lng": lo, "lines": ls}
-                for i, n, la, lo, ls in fx.STATIONS
-            ],  # fmt: skip
-            "edges": [
-                {"from": a, "to": b, "line": ln, "minutes": m, "km": km}
-                for a, b, ln, m, km in fx.EDGES
-            ],  # fmt: skip
-        },
-        ensure_ascii=False,
-    )
-    graph_path.write_text(text, encoding="utf-8")
-    walk_path = tmp_path / "dong_station_walk_v1.json"
-    real_sha = hashlib.sha256(text.encode()).hexdigest()
-    points = {d.adm_cd10: (d.lat, d.lng) for d in fx.DONGS}
-    write_dong_walk(walk_path, points, GRAPH, sha or real_sha)
-    return graph_path, walk_path
-
-
-def test_commute_files_load_at_cold_start(monkeypatch, tmp_path, seeded_dsn):
-    graph_path, walk_path = _write_graph_files(tmp_path)
-    monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(graph_path))
-    monkeypatch.setenv("SARI_DONG_WALK", str(walk_path))
-    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
-    get_commute_data.cache_clear()
-    try:
-        res = _post(TestClient(app), fx.P1)
-    finally:
-        get_commute_data.cache_clear()
-
-    assert res.status_code == 200 and res.json()["data"]["areas"]
-
-
-def test_commute_files_from_different_builds_are_rejected(monkeypatch, tmp_path):
-    graph_path, walk_path = _write_graph_files(tmp_path, sha="0" * 64)
-    monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(graph_path))
-    monkeypatch.setenv("SARI_DONG_WALK", str(walk_path))
-    get_commute_data.cache_clear()
-    try:
-        res = _post(TestClient(app), fx.P1)
-    finally:
-        get_commute_data.cache_clear()
+def test_commute_files_from_different_builds_are_rejected(cold, tmp_path):
+    res = cold(*_write_commute_files(tmp_path, sha="0" * 64))
 
     assert res.status_code == 503
+    assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
+
+
+def test_walk_file_built_for_moved_rep_points_is_rejected(cold, tmp_path):
+    points = {d.adm_cd10: (d.lat, d.lng) for d in fx.DONGS}
+    points["1162059500"] = (37.4800, 126.9500)  # 청룡동 대표점을 옮긴 뒤의 파일
+
+    res = cold(*_write_commute_files(tmp_path, points=points))
+
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
+
+
+def test_walk_file_with_wrong_shape_returns_503(cold, tmp_path):
+    graph_path, walk_path = _write_commute_files(tmp_path)
+    walk_path.write_text("[]", encoding="utf-8")
+
+    res = cold(graph_path, walk_path)
+
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
+
+
+def test_dongs_missing_from_commute_data_are_logged(api, caplog):
+    partial = CommuteData(GRAPH, {k: v for k, v in COMMUTE.dongs.items() if k != "1114052000"})
+    app.dependency_overrides[get_commute_store] = lambda: CommuteStore(partial)
+    caplog.set_level(logging.WARNING)
+
+    res = _post(api, fx.P1)
+
+    assert res.status_code == 200
+    assert any("통근 데이터에 없는 행정동 1개" in r.getMessage() for r in caplog.records)
 
 
 # ── 읽기 전용 DB 사용자 ───────────────────────────────────
 
 
-def test_api_runs_as_read_only_user(client, seeded_dsn, monkeypatch):
+def test_api_cold_starts_and_answers_as_read_only_user(cold, seeded_dsn, monkeypatch, tmp_path):
     with psycopg.connect(seeded_dsn, autocommit=True) as conn:
         ensure_login_role(conn, "sari_api", "sari_read", "test-only-password")
     api_dsn = make_conninfo(seeded_dsn, user="sari_api", password="test-only-password")
     monkeypatch.setenv("DATABASE_URL", api_dsn)
 
-    assert _post(client, fx.P1).status_code == 200
+    assert cold(*_write_commute_files(tmp_path)).status_code == 200
 
 
 def test_request_connection_is_read_only(seeded_dsn, monkeypatch):
@@ -429,7 +638,21 @@ def test_request_connection_is_read_only(seeded_dsn, monkeypatch):
         conn.execute("DELETE FROM rent_stats")
 
 
+def test_request_connection_has_a_statement_timeout(seeded_dsn, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
+
+    with connect_read_only() as conn:
+        row = conn.execute("SHOW statement_timeout").fetchone()
+
+    assert row == ("5s",)
+
+
 # ── 로그: 지연시간과 결과 수만, 목적지는 남기지 않는다 ─────────
+
+
+def test_request_logs_are_emitted_at_info_level():
+    # Lambda 루트 로거는 WARNING이라 sari 로거를 INFO로 두지 않으면 지연시간 로그가 사라진다.
+    assert logging.getLogger("sari.api.areas").isEnabledFor(logging.INFO)
 
 
 def test_logs_never_contain_destination(api, caplog, monkeypatch):

@@ -1,6 +1,7 @@
 """S4 순수 함수: 하드 필터, 백분위, 가중합 순위, 빈 결과 사유, 템플릿 문장."""
 
 import random
+from datetime import date
 
 import pytest
 
@@ -9,6 +10,7 @@ from sari.recommend import (
     FACTORS,
     AreaFacts,
     RentFacts,
+    SourceMeta,
     empty_reason,
     hard_filter,
     percentile_ranks,
@@ -22,8 +24,8 @@ def _facts(code, share=0.5, conv=60.0, amenity=50.0, transit=50.0, fallback="don
     return AreaFacts(code, f"구 {code}", rent, amenity, transit, {"cafe": 3})
 
 
-def _commute(minutes, walk=5.0, far=False, transfers=0):
-    return CommuteResult(minutes, transfers, "S1", walk, far)
+def _commute(minutes, walk=5.0, far=False, transfers=0, mode="subway"):
+    return CommuteResult(minutes, transfers, "S1", walk, far, mode)
 
 
 def test_percentile_ranks_higher_is_better_and_ties_share_the_top_rank():
@@ -116,6 +118,29 @@ def test_cost_uses_budget_share_only_when_conversion_rate_is_missing():
     ]
 
 
+def test_rank_rejects_all_zero_weights():
+    candidates, _ = hard_filter({"a": _facts("a")}, {"a": _commute(10)}, 120, 0.0)
+
+    with pytest.raises(ValueError, match="중요도"):
+        rank(candidates, dict.fromkeys(FACTORS, 0))
+
+
+@pytest.mark.parametrize(
+    ("rate_month", "period_end", "stale"),
+    [
+        (None, date(2026, 8, 31), True),  # 전환율이 아예 없다
+        (date(2026, 7, 1), date(2026, 8, 31), False),
+        (date(2026, 5, 1), date(2026, 8, 31), False),  # 3개월 차이까지는 최신으로 본다
+        (date(2026, 4, 1), date(2026, 8, 31), True),
+        (date(2026, 4, 1), None, False),  # 월세 기간이 없으면 비교할 기준이 없다
+    ],
+)
+def test_conversion_rate_is_stale_after_three_months(rate_month, period_end, stale):
+    meta = SourceMeta(None, period_end, None, None, rate_month, None if rate_month is None else 5.8)
+
+    assert meta.rate_stale is stale
+
+
 def test_missing_dong_score_ranks_lowest_on_station_and_amenity():
     facts = {"a": _facts("a", amenity=None, transit=None), "b": _facts("b", amenity=1, transit=1)}
     candidates, _ = hard_filter(facts, {"a": _commute(10), "b": _commute(10)}, 120, 0.0)
@@ -169,10 +194,22 @@ def test_reason_text_uses_only_computed_numbers():
     text = reason_text(ranked, "서울대입구")
 
     assert "서울대입구역까지 걸어서 6분" in text
-    assert "지하철·도보로 34분(환승 1회)" in text
+    assert "목적지까지 지하철로 34분(환승 1회)" in text
     assert "42%" in text
     assert "월세 중앙값은 55만원" in text
     assert "구 값" not in text and "버스" not in text
+
+
+def test_reason_text_says_walking_when_walking_is_fastest():
+    facts = {"a": _facts("a")}
+    commute = _commute(12.4, walk=3, mode="walk_only")
+    candidates, _ = hard_filter(facts, {"a": commute}, 120, 0.0)
+    ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
+
+    text = reason_text(ranked, "서울대입구")
+
+    assert "목적지까지 걸어서 12분" in text
+    assert "지하철로" not in text and "환승" not in text
 
 
 def test_reason_text_marks_fallback_and_far_station():
