@@ -39,6 +39,7 @@ describe('SeoulMap', () => {
     const { container, rerender } = setup({ areas: [] })
     await screen.findByRole('img', { name: '서울 행정동 지도' })
     expect(container.querySelectorAll('path.gu')).toHaveLength(25)
+    expect(screen.queryByRole('list', { name: '점수 구간' })).not.toBeInTheDocument()
     const names = Array.from(container.querySelectorAll('text.gu-label')).map((t) => t.textContent)
     expect(names).toContain('관악구')
     expect(names.length).toBeGreaterThan(15)
