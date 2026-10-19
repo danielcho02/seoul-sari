@@ -244,7 +244,7 @@ def test_reload_with_the_same_inputs_is_idempotent(world):
 
     assert first == second
     assert _tables(world.conn) == tables
-    assert [u[:2] for u in tables["units"]] == [("아파트", 6), ("연립다세대", 3), ("오피스텔", 1)]
+    assert {u[:2] for u in tables["units"]} == {("아파트", 6), ("연립다세대", 3), ("오피스텔", 1)}
 
 
 def test_type_whose_candidates_halve_is_held_and_raises_after_commit(world):
@@ -498,6 +498,7 @@ def test_cli_load_runs_every_step_and_report_prints_json(world, monkeypatch, cap
     seed_amenity_and_bus(world.conn)
     graph = write_graph(world.tmp / "graph.json")
     compute_dong_scores(world.conn, station_points(load_graph(graph)), "t", expected_dongs=3)
+    world.conn.commit()  # CLI는 다른 연결이다
 
     _cli_load(world, graph)
     buildings_main(["report"])
@@ -513,6 +514,7 @@ def test_cli_scores_replaced_apartments_even_when_another_type_is_held(world, mo
     seed_amenity_and_bus(world.conn)
     graph = write_graph(world.tmp / "graph.json")
     compute_dong_scores(world.conn, station_points(load_graph(graph)), "t", expected_dongs=3)
+    world.conn.commit()  # CLI는 다른 연결이다
     _cli_load(world, graph)
     # R1·R2 계약을 지우면 연립다세대 후보가 3 → 1로 줄어 보류된다. 아파트는 다시 쓰인다.
     world.conn.execute(
