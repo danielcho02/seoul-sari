@@ -79,7 +79,7 @@ afterEach(() => {
 
 describe('destination privacy', () => {
   it('never writes storage, history or the console during a full search', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ status: 'ok' })))
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url.endsWith('.geojson') ? { features: [] } : { status: 'ok' })))
     const sinks = spyOnSinks()
     const user = userEvent.setup()
 
@@ -87,8 +87,10 @@ describe('destination privacy', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '광화문역 (5호선)')
     fireEvent.change(screen.getByRole('slider', { name: '통근' }), { target: { value: '60' } })
     await user.click(screen.getByRole('button', { name: '추천 받기' }))
-    const results = screen.getByRole('region', { name: /추천 결과/ })
-    await user.click((await within(results).findAllByRole('button', { name: /상세 보기$/ }))[0])
+    const rail = await screen.findByRole('list', { name: '추천 동 순위' })
+    await user.click(within(rail).getAllByRole('button')[0])
+    await user.click(screen.getByRole('button', { name: '필터' }))
+    await user.keyboard('{Escape}')
 
     expectNothingLeaked(sinks)
   })
@@ -106,7 +108,7 @@ describe('destination privacy', () => {
     await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '우리 회사{Enter}')
     await user.click(await screen.findByRole('button', { name: /우리 회사 선택/ }))
     await user.click(screen.getByRole('button', { name: '추천 받기' }))
-    await within(screen.getByRole('region', { name: /추천 결과/ })).findAllByRole('article')
+    await screen.findByRole('list', { name: '추천 동 순위' })
 
     // 좌표는 요청 본문으로만 나가고, 주소·장소 이름은 요청에도 없다.
     expect(recommend.mock.calls[0][0].destination).toEqual({ lat: 37.5665, lng: 126.978 })

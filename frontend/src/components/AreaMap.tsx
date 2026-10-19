@@ -1,31 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Area } from '../api/types'
+import type { DongFeature } from '../lib/geo'
 import { NEUTRAL_FILL, SCORE_FILLS, scoreFill } from '../lib/format'
 import { kakaoJsKey, loadKakao, type KakaoPolygon, type KakaoSdk } from '../lib/kakao'
+import SeoulMap, { type MapProps } from './SeoulMap'
 
-interface Props {
-  areas: Area[]
-  selectedId: string | null
-  onSelect: (admCd10: string) => void
-}
+type Props = MapProps
 
 const SEOUL_CENTER = { lat: 37.5665, lng: 126.978 }
 const GEOJSON_URL = `${import.meta.env.BASE_URL}data/adm_dong_20260701.geojson`
 
 type Ring = [number, number][]
-interface DongFeature {
-  properties: { adm_cd10: string }
-  geometry: { type: 'Polygon'; coordinates: Ring[] } | { type: 'MultiPolygon'; coordinates: Ring[][] }
-}
 
+// 기본은 우리 SVG 지도. KAKAO_JS_KEY가 있을 때만 카카오 지도를 쓴다(같은 props, hover·단계 확대는 SVG 지도만).
 export default function AreaMap(props: Props) {
   const key = kakaoJsKey()
-  if (!key)
-    return (
-      <div className="map-fallback">
-        <p>카카오 지도 키가 없어 지도를 표시하지 않습니다. 아래 목록에서 모든 추천 정보를 볼 수 있습니다.</p>
-      </div>
-    )
+  if (!key) return <SeoulMap {...props} />
   return <KakaoAreaMap {...props} jsKey={key} />
 }
 

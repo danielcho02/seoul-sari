@@ -1,0 +1,57 @@
+import { useEffect, useRef, type RefObject } from 'react'
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, [tabindex]:not([tabindex="-1"])'
+
+interface Options {
+  // 모달(모바일 필터 시트)이면 Tab을 안에 가둔다.
+  trap?: boolean
+  // 열릴 때 초점을 줄 요소. 없으면 첫 번째 초점 가능한 요소.
+  initialFocus?: RefObject<HTMLElement | null>
+  // 주면 Esc를 닫기 대신 이 함수가 처리한다(상세 패널: 위치 줄에서는 서울 전체로 돌아가기).
+  onEscape?: (e: KeyboardEvent) => void
+}
+
+// 열리면 초점을 안으로 옮기고, Esc로 닫고, 닫히면 연 요소로 초점을 돌려준다.
+export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTMLElement | null>, options: Options = {}) {
+  const handlers = useRef({ onClose, onEscape: options.onEscape })
+  const { trap = false, initialFocus } = options
+
+  useEffect(() => {
+    handlers.current = { onClose, onEscape: options.onEscape }
+  })
+
+  useEffect(() => {
+    const root = ref.current
+    if (!open || !root) return
+    const opener = document.activeElement as HTMLElement | null
+    const first = initialFocus?.current ?? root.querySelector<HTMLElement>(FOCUSABLE)
+    first?.focus()
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        const { onEscape, onClose: close } = handlers.current
+        if (onEscape) onEscape(e)
+        else close()
+        return
+      }
+      if (!trap || e.key !== 'Tab') return
+      const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE))
+      if (!items.length) return
+      const [head, tail] = [items[0], items[items.length - 1]]
+      if (e.shiftKey && document.activeElement === head) {
+        e.preventDefault()
+        tail.focus()
+      } else if (!e.shiftKey && document.activeElement === tail) {
+        e.preventDefault()
+        head.focus()
+      }
+    }
+    root.addEventListener('keydown', onKey)
+    return () => {
+      root.removeEventListener('keydown', onKey)
+      // 연 요소가 아직 화면에 있으면 그리로 돌아간다.
+      if (opener?.isConnected) opener.focus()
+    }
+  }, [open, ref, trap, initialFocus])
+}

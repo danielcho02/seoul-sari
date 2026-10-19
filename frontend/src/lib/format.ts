@@ -1,6 +1,8 @@
 import type { Area, RentFallback } from '../api/types'
 
-export const won = (manwon: number) => `${manwon.toLocaleString('ko-KR')}만원`
+// '관악구 낙성대동' → '낙성대동' / '관악구'
+export const dongName = (name: string) => name.split(' ').slice(1).join(' ') || name
+export const guName = (name: string) => name.split(' ')[0]
 
 export const FALLBACK_LABELS: Record<RentFallback, string> = {
   dong: '행정동 값',
@@ -13,9 +15,6 @@ export const AMENITY_LABELS: Record<string, string> = {
   cafe: '카페',
   clinic: '병·의원',
 }
-
-// 숫자 노선은 "2호선", 이름이 있는 노선(신림선 등)은 그대로.
-export const lineLabel = (line: string) => (/^\d+$/.test(line) ? `${line}호선` : line)
 
 // D4=A: 가장 가까운 역이 1km 넘게 먼 동에 버스 안내를 붙인다.
 // shortcut: 계약에 거리 필드가 없어 도보 15분(분속 67m 기준 약 1km)으로 가늠한다. S4가 거리를 주면 바꾼다.

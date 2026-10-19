@@ -1,10 +1,12 @@
-import { useId, useRef, useState, type FormEvent, type Ref } from 'react'
+import { useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react'
 import type { AreaBand, AreaRequest, FactorKey } from '../api/types'
-import { INITIAL_FORM, toRequest, validateForm, type FieldErrors, type FieldName, type FormValues } from '../lib/form'
+import { toRequest, validateForm, type FieldErrors, type FieldName, type FormValues } from '../lib/form'
 import { FACTOR_LABELS, FACTORS, normalizeWeights } from '../lib/weights'
 import DestinationField from './DestinationField'
 
 interface Props {
+  values: FormValues
+  onChange: (values: FormValues) => void
   onSubmit: (request: AreaRequest) => void
   busy: boolean
 }
@@ -17,9 +19,11 @@ const AREA_BANDS: readonly { value: AreaBand; label: string }[] = [
   { value: 'gt60', label: '60㎡ 초과' },
 ]
 
-export default function ConditionForm({ onSubmit, busy }: Props) {
+// 화면에는 짧은 이름만, 스크린 리더에는 단위까지 읽힌다.
+const sr = (text: string) => <span className="sr-only">{text}</span>
+
+export default function ConditionForm({ values, onChange, onSubmit, busy }: Props) {
   const id = useId()
-  const [values, setValues] = useState<FormValues>(INITIAL_FORM)
   const [errors, setErrors] = useState<FieldErrors>({})
   // 오류가 난 첫 칸으로 초점을 옮길 때 쓴다.
   const destinationRef = useRef<HTMLInputElement | HTMLSelectElement>(null)
@@ -31,9 +35,10 @@ export default function ConditionForm({ onSubmit, busy }: Props) {
 
   // 고친 칸의 오류는 바로 지운다. 나머지는 다음 제출 때 다시 검사한다.
   const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => {
-    setValues((v) => ({ ...v, [key]: value }))
+    onChange({ ...values, [key]: value })
     setErrors((e) => (key in e ? { ...e, [key]: undefined } : e))
   }
+
   function handleSubmit(e: FormEvent) {
     e.preventDefault()
     const found = validateForm(values)
@@ -46,7 +51,6 @@ export default function ConditionForm({ onSubmit, busy }: Props) {
     onSubmit(toRequest(values))
   }
 
-  const weightsHint = `${id}-weights-hint`
   const weightsError = `${id}-weights-error`
 
   return (
@@ -59,16 +63,42 @@ export default function ConditionForm({ onSubmit, busy }: Props) {
       />
 
       <div className="field-row">
-        <NumberField label="최대 보증금 (만원)" value={values.maxDeposit} error={errors.maxDeposit} ref={depositRef} onChange={(v) => set('maxDeposit', v)} />
-        <NumberField label="최대 월세 (만원)" value={values.maxRent} error={errors.maxRent} ref={rentRef} onChange={(v) => set('maxRent', v)} />
+        <NumberField label={<>{sr('최대')} 보증금 {sr('(만원)')}</>} unit="만원" value={values.maxDeposit} error={errors.maxDeposit} ref={depositRef} onChange={(v) => set('maxDeposit', v)} />
+        <NumberField label={<>{sr('최대')} 월세 {sr('(만원)')}</>} unit="만원" value={values.maxRent} error={errors.maxRent} ref={rentRef} onChange={(v) => set('maxRent', v)} />
       </div>
-      <NumberField label="최대 통근시간 (분)" value={values.maxCommute} error={errors.maxCommute} ref={commuteRef} onChange={(v) => set('maxCommute', v)} />
+      <NumberField label={<>{sr('최대')} 통근{sr('시간')} {sr('(분)')}</>} unit="분" value={values.maxCommute} error={errors.maxCommute} ref={commuteRef} onChange={(v) => set('maxCommute', v)} />
 
-      <fieldset className="weights" aria-describedby={errors.weights ? `${weightsHint} ${weightsError}` : weightsHint}>
+      <fieldset className="choice">
+        <legend>면적</legend>
+        {AREA_BANDS.map((b) => (
+          <label key={b.value} className="chip">
+            <input
+              type="radio"
+              name={`${id}-band`}
+              value={b.value}
+              checked={values.areaBand === b.value}
+              onChange={() => set('areaBand', b.value)}
+            />
+            {b.label}
+          </label>
+        ))}
+      </fieldset>
+
+      <fieldset className="choice">
+        <legend>교통</legend>
+        <label className="chip">
+          <input type="radio" name={`${id}-mode`} value="subway" defaultChecked />
+          지하철
+        </label>
+        <label className="chip chip-disabled">
+          <input type="radio" name={`${id}-mode`} value="bus" disabled />
+          버스 <small>준비 중</small>
+        </label>
+      </fieldset>
+
+      <fieldset className="weights" aria-describedby={errors.weights ? weightsError : undefined}>
         <legend>중요도</legend>
-        <p id={weightsHint} className="field-hint">
-          합이 100이 되도록 자동으로 맞춥니다.
-        </p>
+        <span className="weight-total">합계 {shares ? 100 : 0}</span>
         <div className="weight-stack" aria-hidden="true">
           {FACTORS.map((k) => (
             <span key={k} className={`factor-${k}`} style={{ flexGrow: shares?.[k] ?? 0 }} />
@@ -91,46 +121,16 @@ export default function ConditionForm({ onSubmit, busy }: Props) {
                 onChange={(e) => set('weights', { ...values.weights, [k]: Number(e.target.value) })}
               />
               <output htmlFor={`${id}-w-${k}`} aria-hidden="true">
-                {share}%
+                {share}
               </output>
             </div>
           )
         })}
-        <p className="weight-total">합계 {shares ? 100 : 0}%</p>
         {errors.weights && (
           <p id={weightsError} className="field-error">
             {errors.weights}
           </p>
         )}
-      </fieldset>
-
-      <fieldset className="choice">
-        <legend>선호 면적</legend>
-        {AREA_BANDS.map((b) => (
-          <label key={b.value} className="chip">
-            <input
-              type="radio"
-              name={`${id}-band`}
-              value={b.value}
-              checked={values.areaBand === b.value}
-              onChange={() => set('areaBand', b.value)}
-            />
-            {b.label}
-          </label>
-        ))}
-      </fieldset>
-
-      <fieldset className="choice">
-        <legend>교통수단</legend>
-        <label className="chip">
-          <input type="radio" name={`${id}-mode`} value="subway" defaultChecked />
-          지하철
-        </label>
-        <label className="chip chip-disabled">
-          <input type="radio" name={`${id}-mode`} value="bus" disabled />
-          버스 (준비 중)
-        </label>
-        <p className="field-hint">통근시간은 지하철 기준</p>
       </fieldset>
 
       <button type="submit" className="button-primary" disabled={busy}>
@@ -141,29 +141,33 @@ export default function ConditionForm({ onSubmit, busy }: Props) {
 }
 
 interface NumberFieldProps {
-  label: string
+  label: ReactNode
+  unit: string
   value: string
   error?: string
   ref: Ref<HTMLInputElement>
   onChange: (value: string) => void
 }
 
-function NumberField({ label, value, error, ref, onChange }: NumberFieldProps) {
+function NumberField({ label, unit, value, error, ref, onChange }: NumberFieldProps) {
   const id = useId()
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        ref={ref}
-        type="text"
-        inputMode="numeric"
-        autoComplete="off"
-        value={value}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      <div className="input-unit">
+        <input
+          id={id}
+          ref={ref}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={value}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <span aria-hidden="true">{unit}</span>
+      </div>
       {error && (
         <p id={`${id}-error`} className="field-error">
           {error}
