@@ -1,0 +1,82 @@
+# S6a 건물·단지 데이터 — 테스트 보장표
+
+키 없이 만들 수 있는 부분(정규화·적재·매칭·점수·보고)만 다룬다. 결정은 `docs/plan.md` 6장 D1(좌표는 OA-15818 아파트만 저장)·D2(오피스텔·아파트·연립다세대, 월세 3건 이상, 지번 정규화)·D3(세대수 생략)을 따른다.
+
+- 코드: `backend/sari/data/jibun.py`(지번·건물 키·표시 이름, 순수 함수), `backend/sari/data/apartments.py`(OA-15818 해석·적재), `backend/sari/data/buildings.py`(후보 적재·좌표 매칭·행정동 판정·역 도보·점수·보고·CLI)
+- 마이그레이션: `backend/sari/db/migrations/202610192300_building.sql`(`apt_complex`, `building`, `building_dong`, `building_stats`, `building_station_walk`, `building_score`)
+- 테스트: `backend/tests/test_jibun.py`(단위), `backend/tests/test_apartments.py`(단위 + PostGIS), `backend/tests/test_buildings.py`(PostGIS 통합), 공용 데이터 `backend/tests/s6a_fixtures.py`
+
+```
+uv run python -m sari.data.buildings load --apt <raw/seoul-apt/수집일> --rent-raw <raw/가 있는 폴더> [--graph data/derived/commute_graph_v1.json]
+uv run python -m sari.data.buildings report
+```
+
+`load`는 단지 적재 → 건물 적재 → 역 도보·점수를 차례로 한다. 보류(행 수 급감)가 있으면 나머지 단계를 마치고 끝에 `LoadHeldError`로 실패한다(종료 코드 1). 다시 쓴 아파트의 점수가 비지 않게 하려는 순서다.
+
+## 설계 요약
+
+- 건물 키 = PNU 19자리(법정동코드 10 + 필지구분 1(1 일반, 2 산) + 본번 4 + 부번 4) + `-apt|off|row`. 자릿수를 채워 붙여서 표기 차이로 갈리거나(0123·123) 이어 붙여 합쳐지는(123-4·1234·12-34) 일을 막는다. 같은 지번이라도 유형이 다르면 다른 건물이다.
+- 후보: `rent_stats`와 같은 기간의 월세(`rent_kind = 'wolse'`) 신규 계약 3건 이상. S4의 예산 비율과 같은 계약을 센다. 전세와 기간 밖 계약은 세지 않는다.
+- 통계: 건물 × 면적 구간별 월세·보증금 p25·p50·p75(`percentile_cont`, `rent_stats`와 같음), n, 최근 계약일, 건축연도(최빈값). n은 표본 수일 뿐이고 인기 지표로 쓰지 않는다(데이터 규칙 4).
+- 좌표(D1): 아파트만, OA-15818의 같은 지번 `ok` 단지로 붙인다. 단지가 여럿이면 서로 200m 안일 때만 가운데 점을 쓴다(분양·임대 따로 등록된 단지). 그 점이 그 법정동의 행정동 폴리곤 안에 있어야 붙인다. 못 붙이면 `match_miss`에 사유(`no_complex`·`ambiguous_jibun`·`point_outside_beop`)를 남긴다.
+- 행정동: 법정동 매핑이 하나면 `beop_map_unique`, 여럿이면 아파트 좌표가 든 동(`point_in_polygon`), 좌표가 없으면 판정하지 않고(`shared_beop`, `adm_cd10` NULL) `building_dong`에 후보 동을 모두 둔다. S6b는 `building_dong`으로 대상 동의 건물을 고른다.
+- 역 도보·점수: 좌표가 있는 건물만 S2 `dong_station_walk`(가까운 역 k개, 도보 분, 직선 km)와 S3 `score_points`를 5,000개 이하 묶음마다 한 트랜잭션으로 계산해 `building_station_walk`·`building_score`에 저장한다(점당 약 3.9ms라 요청 중에 계산하지 않는다). S6b API는 저장된 값만 읽고, `graph_sha256`이 지금 그래프와 다르면 쓰지 않는다. S6b가 건물별 통근을 계산할 때는 SQL로 후보(대상 동·예산·면적)를 먼저 좁힌 뒤 계산한다.
+- 지번구분(산 여부): `rent_contract`에 열이 없다. 그래서 그 계약월을 적재한 원본 스냅샷(`load_unit.snapshot`)을 `--rent-raw` 아래에서 다시 읽고, S1b의 `natural_key`(지번구분이 해시에 들어 있다)로 찾는다. 못 찾으면 실패한다(산을 추측하지 않는다).
+
+## 보장표
+
+| 보장 | 근거 | 테스트 |
+|---|---|---|
+| 표기만 다른 같은 건물(0123·123, 부번 ''·0·0000, 본번 칸의 123-4, 산 접두)은 한 지번이다 | D2 정규화 | `test_one_building_written_differently_gets_one_jibun`, `test_blank_and_zero_sub_numbers_are_the_same_lot`, `test_san_lot_comes_from_lot_kind_or_main_prefix`, `test_jibun_variants_collapse_and_lookalike_lots_stay_apart` |
+| 123-4·1234·12-34·산 123-4, 다른 유형·법정동은 다른 건물이다 | D2 정규화 | `test_lookalike_lots_stay_apart_in_the_key`, `test_same_lot_in_another_dong_or_type_is_another_building`, `test_building_key_is_pnu_plus_type_code` |
+| 지번구분 1·대지 → 일반, 2·산 → 산. 블럭·빈 값은 쓰지 않는다 | 지번 체계 | `test_lot_kind_code_or_name`, `test_block_or_blank_lot_kind_is_rejected` |
+| 본번 없음·숫자 아님·4자리 초과·부번이 두 칸에 다름은 사유와 함께 뺀다 | 입력 검증 | `test_unusable_jibun_is_rejected_with_a_reason` |
+| 단독다가구는 건물 키가 없다 | 데이터 규칙 4, D2 | `test_detached_houses_have_no_building_key`, `test_candidates_need_three_wolse_contracts_in_the_stats_period` |
+| 후보 = 기간 안 월세 3건 이상. 2건은 빠지고 3건은 들어간다. 전세·기간 밖 계약은 세지 않는다. 기준은 설정값이다 | D2 | `test_candidates_need_three_wolse_contracts_in_the_stats_period`, `test_threshold_is_configurable` |
+| 건물 통계 분위수가 손 계산과 같다(월세 40·50·60·70 → 47.5·55·62.5) | 수락 기준(통계) | `test_stats_percentiles_match_hand_computation` |
+| 이름이 지번뿐이거나 없으면 "<법정동> <지번> <유형>", 아니면 정규화 이름의 최빈값 | 표시 이름 | `test_display_name_*`, `test_jibun_or_missing_names_show_dong_jibun_and_type`, `test_display_name_falls_back_to_dong_jibun_and_type` |
+| 공유 법정동 건물은 판정하지 않고 후보 동을 모두 남긴다 | S1b `shared_beop` 근사 | `test_shared_beop_building_lists_every_candidate_dong` |
+| 아파트 좌표가 공유 법정동의 동을 정한다(`point_in_polygon`) | plan S6a "좌표로 다시 판정" | `test_apartment_point_decides_the_dong_of_a_shared_beop` |
+| 아파트 매칭: 단일 단지 high, 분양·임대 두 단지 medium(가운데 점), 실패 사유 셋 | D1, 수락 기준 1 | `test_apartments_match_oa15818_by_jibun_with_a_reason_for_each_miss` |
+| 아파트가 아닌 건물에는 좌표가 없다(같은 지번에 단지가 있어도). DB CHECK도 막는다 | D1 | `test_only_apartments_get_coordinates` |
+| OA-15818 해석: DADDR의 857·20-2·"…940번지", 법정동 주소 우선, 단지 이름뿐이면 `no_jibun`(건너뛰고 센다, 지번을 지어내지 않는다), 좌표 못 읽음 `bad_coord`, `USE_YN` ≠ Y `inactive`, 필드 이름 변경은 오류 | 실제 샘플 행 모양 | `test_apartments.py` 해석 테스트 6개 |
+| 단지의 법정동은 (구, 법정동 이름)으로 찾고, 서울 밖 좌표는 버린다 | 서울 경계 | `test_load_finds_beop_codes_by_dong_name_and_flags_unusable_complexes` |
+| 좌표·법정동을 못 찾은 단지가 5%(설정값)를 넘거나 페이지 합이 `list_total_count`와 다르면 아무것도 쓰지 않는다 | 실패 감추기 방지 | `test_too_many_unplaceable_complexes_write_nothing`, `test_rows_must_add_up_to_the_api_total` |
+| 같은 입력으로 다시 적재하면 결과·체크섬이 같다 | 수락 기준 3(멱등) | `test_reload_with_the_same_inputs_is_idempotent`, `test_reload_is_idempotent_and_a_halved_list_is_held` |
+| 유형별 후보 수가 최고 기록의 절반 밑이면 그 유형은 교체하지 않고, 나머지를 커밋한 뒤 `LoadHeldError`. 단지 목록도 같다 | plan 3장 행 수 급감 가드 | `test_type_whose_candidates_halve_is_held_and_raises_after_commit`, `test_reload_is_idempotent_and_a_halved_list_is_held` |
+| 첫 적재에 후보가 0개인 유형, 빈 `rent_stats`, 없는 원본 스냅샷, 원본에 없는 계약, 키를 못 만든 계약 5% 초과는 롤백하고 실패한다 | 실패 감추기 방지 | `test_first_load_with_an_empty_type_writes_nothing`, `test_load_needs_rent_stats_for_the_period`, `test_missing_rent_raw_snapshot_fails_loudly`, `test_contract_missing_from_its_raw_snapshot_fails_loudly`, `test_unusable_jibun_share_over_the_limit_rolls_back` |
+| 한도 안의 나쁜 계약은 사유별로 세고 뺀다(매핑 없는 법정동, 지번 오류) | 보고 | `test_a_few_unusable_contracts_are_counted_and_skipped` |
+| 역 도보는 좌표가 있는 건물만, S2 계산과 같다. 그래프 sha256을 남긴다 | D1, plan S6a | `test_station_walk_is_stored_only_for_buildings_with_coordinates` |
+| 건물 점수는 같은 점의 S3 `score_points`와 같고, 0과 null(자료 없음)을 가른다 | S3 재사용 | `test_scores_are_s3_scores_of_the_same_point` |
+| 점수는 5,000개 이하 묶음으로 나눠도 결과가 같고, 다시 돌려도 행이 늘지 않는다. 상한 밖 묶음 크기는 거부 | 성능 제약(배치) | `test_point_chunks_give_the_same_rows_and_are_capped` |
+| `dong_score`가 없으면 기존 점수를 지우기 전에 멈춘다 | 실패 감추기 방지 | `test_points_refuse_to_run_without_dong_scores_and_keep_old_rows` |
+| 보고: 유형별 후보 수, 아파트 좌표 매칭률, 실패 사유·목록, 행정동 판정 출처, 단지 상태, 점수 빠진 건물 | 수락 기준 1·4 | `test_report_counts_candidates_and_the_apartment_match_rate` |
+| CLI `load`는 모든 단계를 하고, 다른 유형이 보류돼도 다시 쓴 아파트의 점수를 계산한 뒤 실패한다. `report`는 JSON | 운영 | `test_cli_load_runs_every_step_and_report_prints_json`, `test_cli_scores_replaced_apartments_even_when_another_type_is_held` |
+| API 사용자는 새 테이블을 읽기만 한다 | 테이블별 GRANT | `test_api_role_reads_building_tables_but_cannot_write` |
+
+## TDD 증거
+
+명령은 `backend/`에서 `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres`로 돌렸다.
+
+1. 주기 A — 순수 함수
+   - RED(`3c01012`): `uv run pytest -q tests/test_jibun.py tests/test_apartments.py` → 수집 단계 `ModuleNotFoundError`(`sari.data.jibun`, `sari.data.apartments`).
+   - GREEN(`98b4963`): 같은 명령 → 68 passed.
+2. 주기 B — DB
+   - RED(`da93b0b`): `uv run pytest -q tests/test_apartments.py tests/test_buildings.py` → 수집 단계 `ImportError`(`load_apartments`, `sari.data.buildings` 없음).
+   - GREEN(`d0d1c90`): S6a 모듈 97개 중 94개가 처음부터 통과했다. 실패 3개는 테스트 쪽 문제였다.
+     - `load_unit` 행 순서를 Python 정렬로 가정했는데 DB 정렬 규칙에서는 오피스텔이 연립다세대보다 앞이었다. 집합 비교로 고쳤다.
+     - CLI 테스트 2개는 `dong_score`를 커밋하지 않아 CLI의 다른 연결이 보지 못했다. 커밋을 넣었다.
+   - 전체: `uv run pytest --cov=sari --cov-fail-under=80` → 447 passed, 전체 커버리지 96.02%(`jibun.py` 100%, `buildings.py` 97%, `apartments.py` 96%). `uv run ruff check .`·`ruff format --check .` 통과, `uv run pyright sari` 0 errors.
+
+## 확인한 것과 못 한 것
+
+- OA-15818 필드는 2026-10-19 샘플 API(`/sample/json/OpenAptInfo/1/5/`, `list_total_count` 2894)로 확인했다: `APT_CD`, `APT_NM`, `APT_STDG_ADDR`, `SGG_ADDR`, `EMD_ADDR`, `DADDR`, `XCRD`(경도), `YCRD`(위도), `USE_YN`. 샘플 5행 모두 `APT_STDG_ADDR`가 비었고, `DADDR`은 `857`·`20-2`·`서울시 노원구 월계2동 940번지`·단지 이름(지번 없음) 꼴이었다.
+- 확인하지 못한 것: `APT_STDG_ADDR`가 채워진 행의 모양, `DADDR`에 산 지번이 어떻게 적히는지, `USE_YN`의 Y 외 값, `CMPX_CLSF`의 아파트 외 값, 좌표가 빈 행의 비율.
+- OA-21276 `LOTNO_SE` 값은 샘플에서 `1`/`대지`만 봤다. `2`/`산`, `3`/`블럭`은 명세 기준 가정이고, 블럭·빈 값은 후보에서 빼고 센다.
+- 실데이터로만 잴 수 있는 것: 아파트 좌표 매칭률 95% 목표(`report`의 `apartment_match_rate`), 유형별 후보 수, 무작위 100건 50m 확인(화면 대조, 좌표 저장 금지), 대량 적재 시간.
+
+## 남은 일
+
+- **S1b가 `rent_contract`에 `LOTNO_SE`를 담는다**(후속). 그러면 `buildings._lot_kinds`의 원본 재읽기와 `--rent-raw` 인자를 지운다.
+- D1-A(내비게이션용DB)가 승인되면 오피스텔·연립다세대 좌표를 2단계에서 붙인다(`match_method` 값 추가).
+- 실데이터 적재 뒤 `no_complex`가 많으면(단지 하나에 지번 여럿) OA-15818의 다른 주소 필드나 이름 대조를 검토한다.
