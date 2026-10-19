@@ -24,8 +24,9 @@
 | RED 4 | `d12dbb4` test(frontend): cover a11y and motion skill gaps | 스킬을 다시 읽고 찾은 빈틈. `npx vitest run …`: 8개 실패(aria-required, role=alert, 사진 aria-hidden, 동작 줄이기 실시간 반영, 스크롤 잠금, 퇴장 애니메이션) |
 | GREEN 4 | `d3d7e7b` fix(frontend): close a11y and motion skill gaps | 같은 묶음 통과, 전체 153개 통과 |
 | 그 밖 | `5c1133a` jsx-a11y-x, `347f25f` OFL 고지(테스트 먼저 실패 확인), `aa2518a` 화면 렌더 점검 수정 | 153개 통과 |
+| RED 5 / GREEN 5 | `5875591` / `ead6ced` | 렌더 리뷰 5건(실루엣 썸네일·둘째 줄·덮이는 가장자리 밖 핀·핀 겹침 점·회색 API 상태). 점을 덮는 알약 규칙은 옛 구현에서 실패하는 것을 확인했다. 162개 통과(전체 4회 연속) |
 
-마지막 확인(2026-10-19): `npm run coverage` → 21개 파일, 153개 통과. 구문 95.47%, 분기 87.61%, 함수 96.99%, 줄 96.89%(기준 80%). 이어서 `npm run build`, `npm run lint`, `npx tsc -b`, `npm run check:bundle`도 모두 통과했다.
+마지막 확인(2026-10-19): `npm run coverage` → 23개 파일, 162개 통과. 구문 96.18%, 분기 89.2%, 함수 97.09%, 줄 97.69%(기준 80%). 이어서 `npm run build`, `npm run lint`, `npm run check:bundle`도 모두 통과했다.
 
 ## 보장 표
 
@@ -51,10 +52,13 @@
 | 18 | 로딩 뼈대·오류 한 줄과 다시 시도·네트워크 실패 | `App.test.tsx: request states` | integration | PASS |
 | 19 | 번들에 REST 키·비공개 값이 없다 | `npm run check:bundle`(CI) | script | PASS |
 | 20 | 커버리지 80% 이상 | `vite.config.ts` thresholds, `npm run coverage` | gate | PASS |
+| 21 | 목록 썸네일은 동 실루엣(사진 없음)이고, 둘째 줄에 통근·역 도보, 역 1km 넘으면 표시와 접근 이름에 남긴다 | `ResultRail.test.tsx` | component | PASS |
+| 22 | 핀은 지도 위에 뜬 것들이 덮는 가장자리 밖에만 놓고, 겹치면 순위 낮은 쪽을 점으로 접되 알약이 점을 덮지 않는다. 점은 누르면 펼치고 다시 누르면 고른다 | `mapFocus.test.ts: fitToSafeArea`, `pins.test.ts`, `SeoulMap.test.tsx: collapses overlapping…` | unit/component | PASS |
+| 23 | API 상태는 회색 점과 "API 오프라인", HTTP 내용은 툴팁·화면 낭독기용 글자에만 두고 경고 역할을 쓰지 않는다 | `HealthStatus.test.tsx` | component | PASS |
 
 ## 빈틈
 
 - 실제 카카오 SDK·지도는 키가 있어야 확인할 수 있다. Playwright E2E는 의존성 추가 금지로 넣지 않았다(브라우저 점검은 수동, `frontend/.design-evidence`).
 - 배포본 Lighthouse 모바일 접근성 90 이상과 실제 스크린 리더 사용은 사람이 확인해야 한다.
-- 좁은 화면에서는 지도 핀이 일부 겹친다(목록이 기본 보기라서 남겨 둠).
+- 핀 알약 크기는 글자 수로 가늠한다(`pins.ts` shortcut). 실제 글꼴 폭과 어긋나면 겹침 판정이 몇 px 틀릴 수 있다.
 - `db804d4`·`afcd2fe`는 App 테스트를 구현과 같은 커밋에 넣었다. 따로 RED 커밋을 남기지 않은 단계로 기록해 둔다.
