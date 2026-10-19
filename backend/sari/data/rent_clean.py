@@ -29,6 +29,15 @@ F_BUILD_YEAR = "ARCH_YR"
 F_HOUSING_TYPE = "BLDG_USG"  # 아파트·오피스텔·연립다세대·단독다가구
 F_NEW_RENEWAL = "NEW_UPDT_YN"  # 신규·갱신·빈 값(확정일자 자료 등)
 
+F_LOT_KIND = "LOTNO_SE"  # 지번구분
+# 완전 중복 판단에 쓰는 업무 필드. RCPT_YR(접수연도) 등은 같은 계약의 재신고에서 달라질 수 있다.
+KEY_FIELDS = (
+    F_GU_CODE, F_DONG_CODE, F_LOT_KIND, F_JIBUN_MAIN, F_JIBUN_SUB, F_FLOOR, F_AREA,
+    F_DEPOSIT, F_RENT, F_CONTRACT_DAY, F_BUILDING_NAME, F_HOUSING_TYPE, F_NEW_RENEWAL,
+)  # fmt: skip
+INT_MAX = 2**31 - 1  # PostgreSQL integer
+MAX_AREA_M2 = Decimal(10000)  # rent_contract.area_m2 numeric(8, 2)에 들어가는 상한보다 작다
+
 HOUSING_TYPES = frozenset({"아파트", "오피스텔", "연립다세대", "단독다가구"})
 DETACHED = "단독다가구"  # 지번이 없어 법정동 단위까지만 쓴다
 NEW, RENEWAL = "신규", "갱신"
@@ -67,6 +76,7 @@ class RentRow:
 class CleanReport:
     total: int = 0
     renewal: int = 0
+    unknown_flag: int = 0  # 신규·갱신·빈 값이 아닌 값(뺀다)
     blank_flag: int = 0  # 신규·갱신 빈 값(제외 여부와 상관없이 센다)
     out_of_period: int = 0
     duplicate: int = 0
@@ -81,6 +91,7 @@ class CleanReport:
         return CleanReport(
             total=self.total + other.total,
             renewal=self.renewal + other.renewal,
+            unknown_flag=self.unknown_flag + other.unknown_flag,
             blank_flag=self.blank_flag + other.blank_flag,
             out_of_period=self.out_of_period + other.out_of_period,
             duplicate=self.duplicate + other.duplicate,
@@ -96,19 +107,24 @@ def _text(raw: Mapping[str, object], key: str) -> str:
 
 def _amount(raw: Mapping[str, object], key: str) -> int:
     value = int(_text(raw, key).replace(",", ""))
-    if value < 0:
-        raise ValueError(f"{key} 음수: {value}")
+    if not 0 <= value <= INT_MAX:
+        raise ValueError(f"{key} 범위 밖: {value}")
     return value
 
 
-def _optional_int(raw: Mapping[str, object], key: str) -> int | None:
-    text = _text(raw, key)
-    return int(text) if text else None
+def _lenient_int(raw: Mapping[str, object], key: str) -> int | None:
+    """층·건축년도는 "2.0"도 받는다. 못 읽거나 범위 밖이면 None(계약은 살린다)."""
+    try:
+        value = int(float(_text(raw, key)))
+    except (ValueError, OverflowError):
+        return None
+    return value if abs(value) <= INT_MAX else None
 
 
 def natural_key(raw: Mapping[str, object]) -> str:
-    normalized = {k: _text(raw, k) for k in raw}
-    return hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+    """업무 필드만 해시한다. 접수연도처럼 같은 계약의 재신고에서 바뀌는 필드는 뺀다."""
+    normalized = [_text(raw, k) for k in KEY_FIELDS]
+    return hashlib.sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
 
 
 def parse_row(raw: Mapping[str, object]) -> RentRow:
@@ -121,10 +137,11 @@ def parse_row(raw: Mapping[str, object]) -> RentRow:
         raise ValueError(f"주거유형을 모른다: {housing_type!r}")
     try:
         area = Decimal(_text(raw, F_AREA).replace(",", ""))
+        in_range = area.is_finite() and 0 < area < MAX_AREA_M2
     except InvalidOperation as e:
         raise ValueError(f"면적 형식 오류: {_text(raw, F_AREA)!r}") from e
-    if not area > 0:
-        raise ValueError(f"면적이 0 이하다: {area}")
+    if not in_range:
+        raise ValueError(f"면적 범위 밖: {area}")
     contract_date = datetime.strptime(_text(raw, F_CONTRACT_DAY).replace("-", ""), "%Y%m%d").date()
     detached = housing_type == DETACHED
     flag = _text(raw, F_NEW_RENEWAL)
@@ -134,9 +151,9 @@ def parse_row(raw: Mapping[str, object]) -> RentRow:
         housing_type=housing_type,
         jibun_main=None if detached else (_text(raw, F_JIBUN_MAIN) or None),
         jibun_sub=None if detached else (_text(raw, F_JIBUN_SUB) or None),
-        floor=_optional_int(raw, F_FLOOR),
+        floor=_lenient_int(raw, F_FLOOR),
         building_name=_text(raw, F_BUILDING_NAME) or None,
-        build_year=_optional_int(raw, F_BUILD_YEAR),
+        build_year=_lenient_int(raw, F_BUILD_YEAR),
         area_m2=area,
         deposit_man=_amount(raw, F_DEPOSIT),
         rent_man=_amount(raw, F_RENT),
@@ -155,7 +172,8 @@ def clean_rows(
     """신규 계약만, 계약일이 start~end(포함)인 행만, 완전 중복은 한 번만 남긴다."""
     rows: list[RentRow] = []
     seen: set[str] = set()
-    counts = dict.fromkeys(("total", "renewal", "blank_flag", "out_of_period", "duplicate"), 0)
+    keys = ("total", "renewal", "unknown_flag", "blank_flag", "out_of_period", "duplicate")
+    counts = dict.fromkeys(keys, 0)
     invalid: list[str] = []
     for raw in raws:
         counts["total"] += 1
@@ -168,8 +186,11 @@ def clean_rows(
             counts["blank_flag"] += 1
             if not include_blank_flag:
                 continue
-        elif row.new_renewal != NEW:
+        elif row.new_renewal == RENEWAL:
             counts["renewal"] += 1
+            continue
+        elif row.new_renewal != NEW:
+            counts["unknown_flag"] += 1
             continue
         if not start <= row.contract_date <= end:
             counts["out_of_period"] += 1
