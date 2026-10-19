@@ -64,6 +64,11 @@ class Graph:
     reverse_adj: tuple[tuple[tuple[int, float, int], ...], ...]
 
 
+def check_point(lat: float, lng: float, what: str) -> None:
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):  # NaN도 여기서 걸린다
+        raise ValueError(f"{what}: 좌표 범위 오류 ({lat}, {lng})")
+
+
 def _non_negative(value: Any, what: str) -> float:
     number = float(value)
     if not math.isfinite(number) or number < 0:
@@ -93,8 +98,9 @@ def _parse_stations(raw_stations: list[dict], lines: Mapping[str, Line]) -> dict
         if sid in stations:
             raise ValueError(f"역 id 중복: {sid}")
         lat, lng = float(raw["lat"]), float(raw["lng"])
-        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
-            raise ValueError(f"역 {sid}: 좌표 범위 오류 ({lat}, {lng})")
+        check_point(lat, lng, f"역 {sid}")
+        if not isinstance(raw["lines"], list):
+            raise ValueError(f"역 {sid}: lines는 노선 id 목록이어야 한다")
         station_lines = tuple(dict.fromkeys(raw["lines"]))
         unknown = [lid for lid in station_lines if lid not in lines]
         if unknown:
@@ -128,7 +134,10 @@ def _parse_edges(
         minutes = _non_negative(raw["minutes"], f"{where} 분")
         km = _non_negative(raw["km"], f"{where} km")
         edges.append(Edge(src, dst, line, minutes, km))
-        if not raw.get("oneway", False):
+        oneway = raw.get("oneway", False)
+        if not isinstance(oneway, bool):
+            raise ValueError(f"{where}: oneway는 true/false여야 한다 ({oneway!r})")
+        if not oneway:
             edges.append(Edge(dst, src, line, minutes, km))
     return edges
 
@@ -151,7 +160,7 @@ def _compile(stations: Mapping[str, Station], lines: Mapping[str, Line], edges: 
 
 def parse_graph(data: Mapping[str, Any]) -> Graph:
     try:
-        if data["version"] != GRAPH_VERSION:
+        if type(data["version"]) is not int or data["version"] != GRAPH_VERSION:
             raise ValueError(f"그래프 버전 {data['version']!r}을 모른다(지원: {GRAPH_VERSION})")
         lines = _parse_lines(data["lines"])
         stations = _parse_stations(data["stations"], lines)
