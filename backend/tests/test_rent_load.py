@@ -6,6 +6,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
+from sari.data.adm_dong import LoadHeldError
 from sari.data.rent import SOURCE, load_rent, refresh_rent_stats
 from sari.data.rent import main as rent_main
 from sari.data.snapshot import write_snapshot
@@ -59,6 +60,14 @@ def contract(beop10: str, day: str, rent: int, deposit: int = 1000, area: str = 
 contract.seq = 0
 
 
+def _other_bands(day: str = "20260515") -> list[dict]:
+    """33~60㎡·60㎡ 초과 아파트 월세 1건씩. 모든 동 × 구간의 'all' 값이 서울 대체로라도 생긴다."""
+    return [
+        contract("1114010300", day, 90, area="45", BLDG_USG="아파트"),
+        contract("1114010300", day, 150, area="84", BLDG_USG="아파트"),
+    ]
+
+
 def _snapshot(tmp_path, rows: list[dict], months: list[str] | None = None, collected=COLLECTED):
     by_month: dict[str, list[dict]] = defaultdict(list)
     for m in months or []:
@@ -90,6 +99,15 @@ def _snapshot(tmp_path, rows: list[dict], months: list[str] | None = None, colle
     )
 
 
+def _load(conn, folder, **kw):
+    """픽스처는 행정동 3개다(실데이터는 427개)."""
+    return load_rent(conn, folder, **({"expected_dongs": 3} | kw))
+
+
+def _count(conn, table: str) -> int:
+    return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
+
+
 @pytest.fixture
 def conn(migrated_db):
     with psycopg.connect(migrated_db) as c:
@@ -119,7 +137,7 @@ def _boundary_rows() -> list[dict]:
 
 
 def test_every_dong_and_band_has_all_type_value_with_fallback_at_n30(conn, tmp_path):
-    load_rent(conn, _snapshot(tmp_path, _boundary_rows()))
+    _load(conn, _snapshot(tmp_path, _boundary_rows()))
     stats = _stats(conn)
 
     assert len(stats) == 3 * 3
@@ -133,7 +151,7 @@ def test_every_dong_and_band_has_all_type_value_with_fallback_at_n30(conn, tmp_p
 
 
 def test_fallback_threshold_is_configurable(conn, tmp_path):
-    load_rent(conn, _snapshot(tmp_path, _boundary_rows()), min_n=5)
+    _load(conn, _snapshot(tmp_path, _boundary_rows()), min_n=5)
 
     assert _stats(conn)[("1114052000", "le33")] == ("dong", 5, False)
 
@@ -144,7 +162,7 @@ def test_percentiles_match_hand_computation(conn, tmp_path):
         for rent, deposit in [(40, 500), (50, 1000), (60, 1000), (70, 2000)]
     ]
     rows.append(contract("1114010300", "20260510", 0, 30000))  # 전세는 월세 통계에서 뺀다
-    load_rent(conn, _snapshot(tmp_path, rows), min_n=4)
+    _load(conn, _snapshot(tmp_path, rows + _other_bands()), min_n=4)
 
     got = conn.execute(
         "SELECT rent_p25, rent_p50, rent_p75, deposit_p25, deposit_p50, deposit_p75, n"
@@ -162,7 +180,7 @@ def test_stats_window_excludes_recent_two_months_and_old_rows(conn, tmp_path):
         contract("1114010300", "20260901", 999),  # 최근 2개월(9·10월) 제외
         contract("1114010300", "20250831", 999),  # 12개월보다 오래됨
     ]
-    load_rent(conn, _snapshot(tmp_path, rows), min_n=1)
+    _load(conn, _snapshot(tmp_path, rows + _other_bands()), min_n=1)
 
     got = conn.execute(
         "SELECT n, rent_p50, period_start::text, period_end::text FROM rent_stats"
@@ -170,18 +188,18 @@ def test_stats_window_excludes_recent_two_months_and_old_rows(conn, tmp_path):
     ).fetchone()
 
     assert got == (2, 55, "2025-09-01", "2026-08-31")
-    assert conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0] == 4
+    assert _count(conn, "rent_contract") == 6
 
 
 def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
     folder = _snapshot(tmp_path, _boundary_rows() + [contract("1111010100", "20260601", 55)])
 
-    first = load_rent(conn, folder)
+    first = _load(conn, folder)
     units1 = conn.execute(
         "SELECT unit, row_count, checksum FROM load_unit ORDER BY unit"
     ).fetchall()
     stats1 = conn.execute("SELECT * FROM rent_stats ORDER BY 1, 2, 3").fetchall()
-    second = load_rent(conn, folder)
+    second = _load(conn, folder)
     units2 = conn.execute(
         "SELECT unit, row_count, checksum FROM load_unit ORDER BY unit"
     ).fetchall()
@@ -191,61 +209,117 @@ def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
     assert units1 == units2
     assert [u[:2] for u in units1] == [("2026-05", 37), ("2026-06", 1)]
     assert [s[:-1] for s in stats1] == [s[:-1] for s in stats2]  # computed_at 빼고 같다
-    assert conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0] == 38
+    assert _count(conn, "rent_contract") == 38
 
 
-def test_month_that_drops_by_more_than_half_is_held(conn, tmp_path):
-    may = [contract("1114010300", "20260510", 50) for _ in range(10)]
-    load_rent(conn, _snapshot(tmp_path, may))
+def test_month_that_drops_by_more_than_half_is_held_and_raises_after_commit(conn, tmp_path):
+    may = [contract("1114010300", "20260510", 50) for _ in range(10)] + _other_bands()
+    _load(conn, _snapshot(tmp_path, may))
 
-    later = date(2026, 11, 19)
-    new_may = may[:4]
     june = [contract("1114010300", "20260610", 60) for _ in range(3)]
-    result = load_rent(conn, _snapshot(tmp_path, new_may + june, collected=later))
+    with pytest.raises(LoadHeldError) as exc:
+        _load(conn, _snapshot(tmp_path, may[:4] + june, collected=date(2026, 11, 19)))
 
-    assert result.held == ["2026-05"]
-    assert result.replaced == ["2026-06"]
+    assert exc.value.result.held == ["2026-05"]
+    assert exc.value.result.replaced == ["2026-06"]
     months = dict(
         conn.execute("SELECT contract_month, count(*) FROM rent_contract GROUP BY 1").fetchall()
     )
-    assert months == {"2026-05": 10, "2026-06": 3}
+    assert months == {"2026-05": 12, "2026-06": 3}  # 6월은 커밋됐고 5월은 직전 그대로다
 
 
-def test_empty_month_file_still_counts_as_a_unit(conn, tmp_path):
-    load_rent(conn, _snapshot(tmp_path, [contract("1114010300", "20260510", 50)]))
+def test_repeated_small_drops_cannot_ratchet_below_high_water_mark(conn, tmp_path):
+    def may(n_le33: int) -> list[dict]:
+        return [contract("1114010300", "20260510", 50) for _ in range(n_le33)] + _other_bands()
 
-    result = load_rent(
-        conn, _snapshot(tmp_path, [], months=["2026-05"], collected=date(2026, 11, 1))
-    )
+    _load(conn, _snapshot(tmp_path / "1", may(8)))  # 10건
+    _load(conn, _snapshot(tmp_path / "2", may(4)))  # 6건: 최고 10건의 절반 이상이라 교체
+    # 4건은 직전 6건 기준이면 통과하지만 최고 10건의 절반 미만이라 막는다.
+    with pytest.raises(LoadHeldError):
+        _load(conn, _snapshot(tmp_path / "3", may(2)))
 
-    assert result.held == ["2026-05"]
+    got = conn.execute(
+        "SELECT row_count, max_row_count FROM load_unit WHERE source = %s AND unit = '2026-05'",
+        (SOURCE,),
+    ).fetchone()
+    assert got == (6, 10)
 
 
-def test_rows_outside_file_month_are_dropped(conn, tmp_path):
-    folder = _snapshot(tmp_path, [contract("1114010300", "20260510", 50)])
-    page = folder / "2026-05_0001.json"
-    body = json.loads(page.read_text(encoding="utf-8"))
-    body["tbLnOpendataRentV"]["row"].append(contract("1114010300", "20260610", 50))
-    files = {page.name: json.dumps(body, ensure_ascii=False).encode()}
+@pytest.mark.parametrize(
+    ("sizes", "totals"),
+    [
+        pytest.param([3], [4], id="missing-page"),
+        pytest.param([2, 1], [3, 4], id="total-changed-between-pages"),
+        pytest.param([3], [None], id="no-total"),
+    ],
+)
+def test_rows_must_match_api_total_per_month(conn, tmp_path, sizes, totals):
+    rows = [contract("1114010300", "20260510", 50), *_other_bands()]
+    files, start = {}, 0
+    for page, (size, total) in enumerate(zip(sizes, totals, strict=True), 1):
+        payload: dict = {"RESULT": {"CODE": "INFO-000"}, "row": rows[start : start + size]}
+        if total is not None:
+            payload["list_total_count"] = total
+        body = {"tbLnOpendataRentV": payload}
+        files[f"2026-05_{page:04d}.json"] = json.dumps(body, ensure_ascii=False).encode()
+        start += size
     folder = write_snapshot(
-        tmp_path / "b",
+        tmp_path,
         SOURCE,
         COLLECTED,
         files,
         source_url="https://example.com",
         base_date="2026-10-19",
-        row_count=2,
+        row_count=len(rows),
     )
 
-    result = load_rent(conn, folder)
+    with pytest.raises(ValueError, match="list_total_count") as exc:
+        _load(conn, folder)
 
-    assert result.rows == 1
+    assert exc.value.code == "total_mismatch"
+    assert _count(conn, "load_unit") == 0
+
+
+def test_month_that_cleans_to_zero_rows_is_rejected(conn, tmp_path):
+    # 6월은 갱신 계약뿐이라 정제 후 0행, 7월은 빈 페이지다. 첫 적재라 급감 가드도 기준이 없다.
+    renewals = [contract("1114010300", "20260610", 50, NEW_UPDT_YN="갱신")]
+    folder = _snapshot(tmp_path, _other_bands() + renewals, months=["2026-07"])
+
+    with pytest.raises(ValueError, match="0행") as exc:
+        _load(conn, folder)
+
+    assert exc.value.code == "empty_month"
+    assert "2026-06" in str(exc.value) and "2026-07" in str(exc.value)
+    assert _count(conn, "load_unit") == 0
+
+
+def test_rows_outside_file_month_are_dropped(conn, tmp_path):
+    folder = _snapshot(tmp_path, [contract("1114010300", "20260510", 50), *_other_bands()])
+    page = folder / "2026-05_0001.json"
+    body = json.loads(page.read_text(encoding="utf-8"))
+    payload = body["tbLnOpendataRentV"]
+    payload["row"].append(contract("1114010300", "20260610", 50))
+    payload["list_total_count"] = len(payload["row"])
+    folder = write_snapshot(
+        tmp_path / "b",
+        SOURCE,
+        COLLECTED,
+        {page.name: json.dumps(body, ensure_ascii=False).encode()},
+        source_url="https://example.com",
+        base_date="2026-10-19",
+        row_count=4,
+    )
+
+    result = _load(conn, folder)
+
+    assert result.rows == 3
     assert result.report.out_of_period == 1
 
 
 def test_rejects_manifest_row_count_mismatch_and_error_pages(conn, tmp_path):
     good = {
         "tbLnOpendataRentV": {
+            "list_total_count": 1,
             "RESULT": {"CODE": "INFO-000"},
             "row": [contract("1114010300", "20260510", 50)],
         }
@@ -265,8 +339,8 @@ def test_rejects_manifest_row_count_mismatch_and_error_pages(conn, tmp_path):
             row_count=count,
         )
         with pytest.raises(ValueError, match=msg):
-            load_rent(conn, folder)
-    assert conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0] == 0
+            _load(conn, folder)
+    assert _count(conn, "rent_contract") == 0
 
 
 def test_rejects_unexpected_file_name(conn, tmp_path):
@@ -280,19 +354,17 @@ def test_rejects_unexpected_file_name(conn, tmp_path):
         row_count=0,
     )
     with pytest.raises(ValueError, match="파일 이름"):
-        load_rent(conn, folder)
+        _load(conn, folder)
 
 
 def test_refresh_stats_alone_reports_fallback_counts(conn, tmp_path):
-    load_rent(conn, _snapshot(tmp_path, _boundary_rows()))
+    _load(conn, _snapshot(tmp_path, _boundary_rows()))
 
     with conn.transaction():
-        result = refresh_rent_stats(conn, COLLECTED)
+        result = refresh_rent_stats(conn, COLLECTED, expected_dongs=3)
 
     assert result.levels["dong"] >= 1
-    assert (
-        sum(result.levels.values()) == conn.execute("SELECT count(*) FROM rent_stats").fetchone()[0]
-    )
+    assert sum(result.levels.values()) == _count(conn, "rent_stats")
 
 
 def test_api_role_reads_rent_tables_but_cannot_write(migrated_db):
@@ -302,7 +374,7 @@ def test_api_role_reads_rent_tables_but_cannot_write(migrated_db):
     api_dsn = make_conninfo(migrated_db, user="sari_api", password="test-only-password")
     with psycopg.connect(api_dsn, autocommit=True) as c:
         for table in ("rent_contract", "rent_stats", "conversion_rate"):
-            assert c.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0  # noqa: S608
+            assert _count(c, table) == 0
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(f"DELETE FROM {table}")  # noqa: S608
 
@@ -310,62 +382,133 @@ def test_api_role_reads_rent_tables_but_cannot_write(migrated_db):
 def test_gu_fallback_uses_dong_code_prefix_not_sgg_column(conn, tmp_path):
     conn.execute("UPDATE adm_dong SET sgg_cd5 = '11999' WHERE adm_cd10 = '1111051500'")
     conn.commit()
-    load_rent(conn, _snapshot(tmp_path, _boundary_rows()))
+    _load(conn, _snapshot(tmp_path, _boundary_rows()))
 
     assert _stats(conn)[("1111051500", "le33")] == ("gu", 30, False)
 
 
-def test_contracts_with_unmapped_beop_are_counted(conn, tmp_path):
+def test_unmapped_beop_contracts_are_counted_below_threshold(conn, tmp_path):
     rows = [
         contract("1114010300", "20260510", 50),
+        *_other_bands(),
         contract("1111099900", "20260510", 50),  # 매핑표에 없는 법정동
         contract("1111099900", "20260910", 50),  # 통계 기간 밖
     ]
 
-    result = load_rent(conn, _snapshot(tmp_path, rows), min_n=1)
+    result = _load(conn, _snapshot(tmp_path, rows), min_n=1, max_unmapped_share=0.5)
 
-    assert result.unmapped == 1
+    assert result.unmapped == 1  # 기간 안 월세 4건 중 1건(25%)
     assert _stats(conn)[("1114052000", "le33")] == ("dong", 1, False)
 
 
-def test_held_month_keeps_previous_stats_and_cli_exits_nonzero(
+def test_unmapped_share_over_threshold_rolls_back(conn, tmp_path):
+    rows = [contract("1114010300", "20260510", 50), *_other_bands()]
+    rows.append(contract("1111099900", "20260510", 50))  # 25% > 기본 상한 1%
+
+    with pytest.raises(ValueError, match="매핑") as exc:
+        _load(conn, _snapshot(tmp_path, rows))
+
+    assert exc.value.code == "unmapped_share"
+    for table in ("rent_contract", "rent_stats", "load_unit"):
+        assert _count(conn, table) == 0
+
+
+def test_missing_dong_band_stats_roll_back_the_load(conn, tmp_path):
+    only_le33 = [contract("1114010300", "20260510", 50)]  # 다른 구간의 'all' 값이 없다
+
+    with pytest.raises(ValueError, match="rent_stats") as exc:
+        _load(conn, _snapshot(tmp_path / "a", only_le33))
+    assert exc.value.code == "stats_coverage"
+    for table in ("rent_contract", "rent_stats", "load_unit"):
+        assert _count(conn, table) == 0
+
+    # 기본값은 실데이터 427개 행정동을 기대한다. 픽스처의 3개로는 통과하지 않는다.
+    with pytest.raises(ValueError, match="rent_stats") as exc:
+        load_rent(conn, _snapshot(tmp_path / "b", _boundary_rows()))
+    assert exc.value.code == "stats_coverage"
+
+
+def test_held_month_keeps_previous_stats_and_cli_fails_loudly(
     conn, migrated_db, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("DATABASE_URL", migrated_db)
-    may = [contract("1114010300", "20260510", 50) for _ in range(10)]
-    rent_main(["load", str(_snapshot(tmp_path, may))])
+    may = [contract("1114010300", "20260510", 50) for _ in range(10)] + _other_bands()
+    rent_main(["load", str(_snapshot(tmp_path, may)), "--expected-dongs", "3"])
 
     later = date(2026, 11, 19)
     june = [contract("1114010300", "20260610", 60) for _ in range(3)]
     folder = _snapshot(tmp_path, may[:4] + june, collected=later)
-    with pytest.raises(SystemExit) as exc:
-        rent_main(["load", str(folder)])
+    # CLI는 잡지 않고 넘기므로 `python -m sari.data.rent`의 종료 코드는 1이다.
+    with pytest.raises(LoadHeldError):
+        rent_main(["load", str(folder), "--expected-dongs", "3"])
 
-    assert exc.value.code == 1
     # 5월은 직전 10건 그대로, 6월 3건이 더해져 서울 값 n = 13
     assert _stats(conn)[("1114052000", "le33")] == ("seoul", 13, False)
 
 
-def test_jeonse_only_contracts_produce_no_stats(conn, tmp_path):
-    rows = [contract("1114010300", "20260510", 0, 30000, RENT_SE="전세") for _ in range(3)]
+def _with_invalid(n_good: int, n_bad: int) -> list[dict]:
+    """le33 정상 n_good건 + 다른 구간 2건 + 형식 오류(주거유형 '상가') n_bad건."""
+    good = [contract("1114010300", "20260510", 50) for _ in range(n_good)]
+    bad = [contract("1114010300", "20260510", 50, BLDG_USG="상가") for _ in range(n_bad)]
+    return good + _other_bands() + bad
 
-    load_rent(conn, _snapshot(tmp_path, rows), min_n=1)
 
-    assert conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0] == 3
-    assert conn.execute("SELECT count(*) FROM rent_stats").fetchone()[0] == 0
+def test_snapshot_over_invalid_share_is_rejected_without_partial_load(conn, tmp_path):
+    folder = _snapshot(tmp_path, _with_invalid(16, 2))  # 2/20 = 10% > 기본 상한 1%
+
+    with pytest.raises(ValueError, match="형식 오류 비율") as exc:
+        _load(conn, folder)
+
+    assert exc.value.code == "invalid_share"
+    assert (exc.value.report.invalid, exc.value.report.total) == (2, 20)
+    for table in ("rent_contract", "rent_stats", "load_unit"):
+        assert _count(conn, table) == 0
+
+
+def test_invalid_share_at_threshold_loads(conn, tmp_path):
+    result = _load(conn, _snapshot(tmp_path, _with_invalid(97, 1)))  # 1/100 = 정확히 1%
+
+    assert (result.report.invalid, result.rows) == (1, 99)
+
+
+def test_invalid_share_threshold_is_configurable(conn, tmp_path):
+    result = _load(conn, _snapshot(tmp_path, _with_invalid(16, 2)), max_invalid_share=0.2)
+
+    assert (result.report.invalid, result.rows) == (2, 18)
+
+
+def test_renamed_api_field_fails_instead_of_loading_zero_rows(conn, tmp_path):
+    rows = [contract("1114010300", "20260510", 50) for _ in range(3)]
+    for r in rows:
+        r["NEW_UPDT_SE"] = r.pop("NEW_UPDT_YN")  # 필드 이름이 바뀐 응답
+
+    with pytest.raises(ValueError, match="형식 오류 비율") as exc:
+        _load(conn, _snapshot(tmp_path, rows))
+
+    assert exc.value.code == "invalid_share"
+    assert _count(conn, "rent_contract") == 0
+
+
+def test_jeonse_rows_are_left_out_of_rent_stats(conn, tmp_path):
+    jeonse = [contract("1114010300", "20260510", 0, 30000, RENT_SE="전세") for _ in range(3)]
+    wolse = [contract("1114010300", "20260510", 50, BLDG_USG="아파트"), *_other_bands()]
+
+    _load(conn, _snapshot(tmp_path, jeonse + wolse), min_n=1)
+
+    assert _count(conn, "rent_contract") == 6
+    # 연립다세대는 전세뿐이라 통계가 없고, 'all' le33은 아파트 월세 1건만 센다.
+    assert _stats(conn, "연립다세대") == {}
+    assert _stats(conn)[("1114052000", "le33")] == ("dong", 1, False)
 
 
 def test_blank_new_flag_rows_load_only_when_included(conn, tmp_path):
     rows = [contract("1114010300", "20260510", 50), contract("1114010300", "20260510", 60)]
     rows[1]["NEW_UPDT_YN"] = ""
-    folder = _snapshot(tmp_path, rows)
+    folder = _snapshot(tmp_path, rows + _other_bands())
 
-    default = load_rent(conn, folder)
-    included = load_rent(conn, folder, include_blank_flag=True)
+    default = _load(conn, folder)
+    included = _load(conn, folder, include_blank_flag=True)
 
-    assert (default.rows, default.report.blank_flag) == (1, 1)
-    assert included.rows == 2
-    assert (
-        conn.execute("SELECT count(*) FROM rent_contract WHERE new_renewal IS NULL").fetchone()[0]
-        == 1
-    )
+    assert (default.rows, default.report.blank_flag) == (3, 1)
+    assert included.rows == 4
+    assert _count(conn, "rent_contract WHERE new_renewal IS NULL") == 1
