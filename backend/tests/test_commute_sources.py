@@ -153,7 +153,7 @@ def test_intervals_csv_parses_minutes_seconds_and_km():
     header.append(sources.INTERVAL_KM)
     raw = _csv(
         header,
-        [[1, "1", "서울역", "0:00", "0"], [2, "1", "시청", "1:30", "1.1"], [3, "2", "a", "2", "1"]],
+        [[1, "1", "서울역", "", ""], [2, "1", "시청", "1:30", "1.1"], [3, "2", "a", "2", "1"]],
         encoding="utf-8-sig",
     )
     rows = parse_intervals(raw)
