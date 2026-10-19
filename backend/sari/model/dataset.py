@@ -48,7 +48,7 @@ def load_rates(conn: psycopg.Connection) -> dict[tuple[date, str], float]:
 
 def _jibun(value: object) -> str:
     """본번·부번을 4자리로 맞춘다("123"·"0123" → "0123"). 빈 값(None·NaN)은 ""."""
-    text = "" if value is None or pd.isna(value) else str(value).strip()
+    text = "" if value is None or bool(pd.isna(value)) else str(value).strip()
     return f"{int(text):04d}" if text.isdigit() else text
 
 
@@ -63,12 +63,12 @@ def building_key(
     return f"{beop_cd10}-{main}-{_jibun(jibun_sub) or '0000'}-{housing_type}"
 
 
-def area_band(area: pd.Series) -> np.ndarray:
+def area_band(area: np.ndarray) -> np.ndarray:
     """rent_contract.area_band 생성 열과 같은 경계(≤33㎡, 33~60㎡, >60㎡)."""
     return np.select([area <= 33, area <= 60], ["le33", "33to60"], "gt60")
 
 
-def rate_band(area: pd.Series) -> np.ndarray:
+def rate_band(area: np.ndarray) -> np.ndarray:
     """R-ONE 전환율 규모 구간(≤30㎡, 30~60㎡, >60㎡). 면적 구간과 경계가 다르다."""
     return np.select([area <= 30, area <= 60], ["le30", "30to60"], "gt60")
 
@@ -83,7 +83,7 @@ def _attach_rates(frame: pd.DataFrame, rates: Mapping[tuple[date, str], float]) 
     ).astype({"month_idx": "int64"})
     merged = pd.merge_asof(frame, table.sort_values("month_idx"), on="month_idx", by="rate_band")
     missing = merged["rate_pct"].isna()
-    if missing.any():
+    if bool(missing.any()):
         months = sorted(merged.loc[missing, "contract_date"].dt.strftime("%Y-%m").unique())
         raise ValueError(
             f"전환율이 없는 달의 계약이 있다: {months[:5]}. conversion_rate를 확인한다"
@@ -114,8 +114,8 @@ def build_frame(
         gu=c["beop_cd10"].str[:5],
         beop_code=c["beop_cd10"].astype("int64"),
         month_idx=(when.dt.year * 12 + when.dt.month - 1).astype("int64"),
-        area_band=area_band(c["area_m2"]),
-        rate_band=rate_band(c["area_m2"]),
+        area_band=area_band(c["area_m2"].to_numpy()),
+        rate_band=rate_band(c["area_m2"].to_numpy()),
         building_key=[building_key(*k) for k in keys],
     ).sort_values("contract_date", kind="stable", ignore_index=True)
     frame = _attach_rates(frame, rates)
@@ -152,8 +152,8 @@ def split_periods(
 def split(frame: pd.DataFrame, periods: Periods) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(학습, 시험). 시험 기간 뒤의 행(미완성 최근 달)은 어느 쪽에도 넣지 않는다."""
     when = frame["contract_date"]
-    train = frame[when <= pd.Timestamp(periods.train_end)]
-    test = frame[
+    train = frame.loc[when <= pd.Timestamp(periods.train_end)]
+    test = frame.loc[
         (when >= pd.Timestamp(periods.test_start)) & (when <= pd.Timestamp(periods.test_end))
     ]
     if train.empty or test.empty:
