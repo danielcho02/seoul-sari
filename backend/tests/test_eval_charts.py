@@ -56,16 +56,18 @@ def test_every_chart_has_one_quantitative_axis_and_a_nominal_row_axis(theme):
     assert set(specs) == {"dominance", "kpi1", "kpi2", "kpi3"}
     for spec in specs.values():
         assert "resolve" not in spec  # 축을 나누지 않는다(이중 축 금지)
-        assert spec["encoding"]["y"]["type"] == "nominal"
-        x_types = {
-            layer["encoding"]["x"].get("type", "datum")
-            for layer in _layers(spec)
-            if "x" in layer["encoding"]
-        }
+        x_types = {layer["encoding"]["x"].get("type", "datum") for layer in _layers(spec)}
         assert x_types <= {"quantitative", "datum"}
-        assert all("y" not in layer["encoding"] for layer in _layers(spec))
-        titled = [ly for ly in _layers(spec) if ly["encoding"].get("x", {}).get("title")]
+        titled = [ly for ly in _layers(spec) if ly["encoding"]["x"].get("title")]
         assert len(titled) == 1  # 축 제목도 하나
+        data = [ly for ly in _layers(spec) if "datum" not in ly["encoding"]["x"]]
+        refs = [ly for ly in _layers(spec) if "datum" in ly["encoding"]["x"]]
+        rows = {json.dumps(ly["encoding"]["y"], sort_keys=True) for ly in data}
+        assert len(rows) == 1  # 행 축도 모든 데이터 층이 같은 것 하나
+        assert data[0]["encoding"]["y"]["type"] == "nominal"
+        # 기준선(0, 허용 폭)은 행 축을 물려받지 않아야 차트 높이 전체에 그어진다.
+        assert "encoding" not in spec
+        assert all("y" not in ly["encoding"] for ly in refs)
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
