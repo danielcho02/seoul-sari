@@ -172,7 +172,25 @@ def test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul():
     assert report.isolated == ["4701"]
     assert report.lines_without_wait == ["우이신설선"]
     assert report.outside_seoul == ["4701"]
+    assert report.stations_without_timetable == ["4701"]
     assert report.ok is False
+
+
+def test_timetable_skip_pair_between_interval_stations_is_dropped():
+    # 시청 시간표가 빠져 열차가 서울역→종각으로 건너뛴 것처럼 보여도 역간 소요시간 구간이 우선이다.
+    skip = _trip("01호선", "K9", [("0150", _hm(7, 40)), ("0152", _hm(7, 44))])
+    graph_dict, _ = build_graph(M, [], INTERVALS, [*_stops(), *skip])
+    pairs = {frozenset((e["from"], e["to"])) for e in graph_dict["edges"]}
+    assert frozenset(("0150", "0152")) not in pairs
+    assert frozenset(("0150", "1002")) in pairs  # 역간 소요시간 밖 역과의 구간은 남긴다
+
+
+def test_interval_edge_far_longer_than_stated_km_is_reported():
+    rows = [*INTERVALS[:2], IntervalRow("1호선", "종각", 2.0, 0.1)]  # 실제 직선 약 0.75km
+    _, report = build_graph(M, [], rows, _stops())
+    assert [(line, a, b) for line, a, b, *_ in report.interval_suspect] == [
+        ("1호선", "0151", "0152")
+    ]
 
 
 def _write_sources(root: Path, master: list[MasterRow]) -> list[Path]:

@@ -8,6 +8,7 @@
 |---|---|---|
 | RED | `test: add S2b station graph build tests (RED)` | 수집 단계에서 `ImportError: cannot import name 'sources' from 'sari.commute'`로 2개 파일 모두 실패 |
 | GREEN | `feat: S2b station graph build from public station data (GREEN)` | 새 테스트 32개 통과, 전체 105 통과(DB 포함). 새 모듈 커버리지 build 95%·sources 96% |
+| 리뷰 | `fix: address S2b review findings` | `ecc:python-reviewer` HIGH 3·MEDIUM 2를 회귀 테스트로 먼저 실패시킨 뒤 고쳤다(아래). 새 테스트 34개, 전체 107 통과. 커버리지 build 95%·sources 96% |
 
 ## 열 이름 확인 상태
 
@@ -45,6 +46,12 @@
 | CLI: 빠진 출처 거부 | `test_cli_rejects_missing_source` | 통과 |
 | `dong_station_walk` JSON 쓰기·읽기, 그래프 sha256 기록 | `test_dong_walk_json_round_trip` | 통과 |
 | adm_dong 대표점 읽기(DB) | `test_rep_points_are_read_from_adm_dong` | 통과 |
+| (리뷰) 양 끝이 역간 소요시간에 있는 역이면 시간표의 건너뛴 쌍을 쓰지 않는다. 역간 소요시간 밖 역과의 구간은 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped` | 통과 |
+| (리뷰) 시간표·역간 소요시간이 모두 없는 역 보고 | `test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul` | 통과 |
+| (리뷰) 역간 소요시간 구간의 직선거리가 km × 2 + 0.3보다 길면 보고(행 순서 가정 점검) | `test_interval_edge_far_longer_than_stated_km_is_reported` | 통과 |
+| (리뷰) 역간 소요시간 빈 칸 = 0(노선 첫 역), 오류에 역명 포함 | `test_intervals_csv_parses_minutes_seconds_and_km` | 통과 |
+
+리뷰에서 고치지 않은 것: 페이지 행 수와 `list_total_count` 대조(페이지마다 값이 전체 건수라 파일 단위로는 맞출 수 없다, 수집기 manifest `row_count`로 본다). `00:00:00`을 자정 출발로 볼 수 없는 문제(07~09시만 써서 영향 없음). `DATABASE_URL`이 없으면 이제 KeyError로 멈춘다.
 
 ## 가정과 한계
 

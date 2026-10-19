@@ -44,6 +44,8 @@ from sari.commute.sources import (
 from sari.data.snapshot import read_snapshot
 
 COMPLEX_RADIUS_M = 300  # 같은 이름 승강장을 환승역 하나로 볼 최대 거리
+# 역간 소요시간 행 순서 가정 점검: 직선거리 > 적힌 km × 배수 + 여유면 보고한다.
+INTERVAL_SUSPECT_FACTOR, INTERVAL_SUSPECT_SLACK_KM = 2.0, 0.3
 COORD_TOLERANCE_M = 200  # 두 원천의 역 좌표 차이 허용치(큰 역은 출입구·역사 중심이 다르다)
 MORNING = (7 * 60, 9 * 60)  # 평일 출근 시간대 [07:00, 09:00)
 SEOUL_BBOX = (37.413, 37.715, 126.734, 127.270)  # 서울시 경계 상자(위도·경도 최소·최대)
@@ -74,6 +76,10 @@ class BuildReport:
     interval_unmatched: list[tuple[str, str]]  # 15057802 행 중 역사마스터에 없는 것(간선 누락)
     unknown_timetable_stations: list[str]  # 시간표 역 코드 중 역사마스터에 없는 것
     outside_seoul: list[str]  # 서울 경계 상자 밖 역(경기 구간은 정상일 수 있다)
+    # 역간 소요시간도 시간표도 없는 역. 시간표가 빠진 역은 열차가 건너뛴 것처럼 보인다.
+    stations_without_timetable: list[str]
+    # 역간 소요시간 구간 중 좌표 직선거리가 적힌 km보다 훨씬 긴 것(행 순서 가정이 깨졌을 수 있다)
+    interval_suspect: list[tuple[str, str, str, float, float]]  # (노선, 역, 역, km, 직선 km)
 
     @property
     def ok(self) -> bool:
@@ -211,20 +217,25 @@ def build_graph(
     line_of = {code: r.line for code, r in by_code.items()}
     complex_of = group_complexes(master)
 
-    segments: dict[Segment, tuple[float, float | None]] = {
-        seg: (minutes, None) for seg, minutes in timetable_minutes(stops, line_of).items()
-    }
     measured, interval_unmatched = interval_edges(intervals, code_of)
-    segments.update(measured)  # 역간 소요시간이 시간표 추정보다 우선
-    edges = []
+    covered = {code for _, a, b in measured for code in (a, b)}
+    # 양 끝이 모두 역간 소요시간에 있는 역이면 그 자료만 쓴다(시간표의 건너뛴 쌍을 막는다).
+    segments: dict[Segment, tuple[float, float | None]] = {
+        seg: (minutes, None)
+        for seg, minutes in timetable_minutes(stops, line_of).items()
+        if not (seg[1] in covered and seg[2] in covered)
+    }
+    segments.update(measured)
+    edges, suspect = [], []
     for (line, a, b), (minutes, km) in sorted(segments.items()):
         src, dst = complex_of[a], complex_of[b]
-        if src == dst:
-            continue
+        straight = haversine_km(by_code[a].lat, by_code[a].lng, by_code[b].lat, by_code[b].lng)
         if km is None:  # 시간표 구간: 좌표 직선거리 근사
-            ra, rb = by_code[a], by_code[b]
-            km = haversine_km(ra.lat, ra.lng, rb.lat, rb.lng)
-        edges.append({"from": src, "to": dst, "line": line, "minutes": minutes, "km": km})
+            km = straight
+        elif straight > km * INTERVAL_SUSPECT_FACTOR + INTERVAL_SUSPECT_SLACK_KM:
+            suspect.append((line, a, b, km, round(straight, 3)))
+        if src != dst:
+            edges.append({"from": src, "to": dst, "line": line, "minutes": minutes, "km": km})
 
     members: dict[str, list[MasterRow]] = defaultdict(list)
     for r in master:
@@ -259,6 +270,8 @@ def build_graph(
         interval_unmatched=interval_unmatched,
         unknown_timetable_stations=sorted({s.station for s in stops} - by_code.keys()),
         outside_seoul=[s["id"] for s in stations if not _in_seoul(s["lat"], s["lng"])],
+        stations_without_timetable=sorted(by_code.keys() - covered - {s.station for s in stops}),
+        interval_suspect=suspect,
     )
     return graph_dict, report
 
@@ -347,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text, encoding="utf-8")
     if args.dong_walk:
-        with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             points = rep_points(conn)
         sha = hashlib.sha256(text.encode()).hexdigest()
         write_dong_walk(args.out.parent / DONG_WALK_FILE, points, parse_graph(graph_dict), sha)

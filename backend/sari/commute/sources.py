@@ -194,16 +194,19 @@ def parse_metro_coords(raw: bytes) -> list[CoordRow]:
     return rows
 
 
-def _minutes(value: str) -> float:
+def _non_negative(value: str, what: str) -> float:
+    """빈 칸은 0(노선 첫 역), "분:초" 또는 숫자. 음수·숫자 아님은 거부."""
     value = value.strip()
+    if not value:
+        return 0.0
     m = _MMSS.match(value)
     try:
-        minutes = int(m.group(1)) + int(m.group(2)) / 60 if m else float(value)
+        number = int(m.group(1)) + int(m.group(2)) / 60 if m else float(value)
     except ValueError as e:
-        raise ValueError(f"소요시간 형식 오류: {value!r}") from e
-    if not math.isfinite(minutes) or minutes < 0:
-        raise ValueError(f"소요시간 형식 오류: {value!r}")
-    return minutes
+        raise ValueError(f"{what} 형식 오류: {value!r}") from e
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"{what} 형식 오류: {value!r}")
+    return number
 
 
 def parse_intervals(raw: bytes) -> list[IntervalRow]:
@@ -211,11 +214,9 @@ def parse_intervals(raw: bytes) -> list[IntervalRow]:
     for row in _csv_rows(raw):
         try:
             name = row[INTERVAL_NAME].strip()
-            km = float(row[INTERVAL_KM])
-            if not math.isfinite(km) or km < 0:
-                raise ValueError(f"역간거리 오류: {name} {km!r}")
-            line = normalize_line(row[INTERVAL_LINE])
-            rows.append(IntervalRow(line, name, _minutes(row[INTERVAL_TIME]), km))
+            minutes = _non_negative(row[INTERVAL_TIME], f"소요시간({name})")
+            km = _non_negative(row[INTERVAL_KM], f"역간거리({name})")
+            rows.append(IntervalRow(normalize_line(row[INTERVAL_LINE]), name, minutes, km))
         except KeyError as e:
             raise ValueError(f"역간 소요시간 열 누락: {e}") from e
     return rows
