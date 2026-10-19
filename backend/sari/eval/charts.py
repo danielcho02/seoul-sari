@@ -1,0 +1,207 @@
+"""S8b 보고서 차트 명세(Vega-Lite v5). 여기서는 그리지 않고 JSON만 만든다.
+
+dataviz 규칙: 차트마다 수치 축 하나(단위가 다른 KPI는 차트를 나눈다, 이중 축 금지), 계열은 하나라
+범례 없이 제목이 무엇인지 말한다, 추정값마다 직접 라벨, 격자·축은 실선 헤어라인, 텍스트는 계열색이
+아닌 글자색. 계열색은 dataviz 기본 팔레트 1번(라이트 #2a78d6 · 다크 #3987e5)이고
+validate_palette.js로 두 모드 모두 통과했다(대비 3:1 이상). 표 보기는 summary.json·outcomes.csv다.
+"""
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from sari.eval.baselines import BASELINES, LABELS
+
+SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json"
+FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
+THEMES = {
+    "light": {
+        "surface": "#fcfcfb",
+        "series": "#2a78d6",
+        "ink": "#0b0b0b",
+        "ink2": "#52514e",
+        "muted": "#898781",
+        "grid": "#e1e0d9",
+        "axis": "#c3c2b7",
+    },
+    "dark": {
+        "surface": "#1a1a19",
+        "series": "#3987e5",
+        "ink": "#f0efec",
+        "ink2": "#c3c2b7",
+        "muted": "#898781",
+        "grid": "#2c2c2a",
+        "axis": "#383835",
+    },
+}
+
+Fmt = Callable[[float], str]
+
+
+def _row(name: str, stat: Mapping[str, Any], fmt: Fmt, scale: float = 1.0) -> dict | None:
+    """값이 없는 행(짝이 하나도 없음)은 0으로 그리지 않고 뺀다."""
+    if stat["mean"] is None:
+        return None
+    est = stat["mean"] * scale
+    lo, hi = (v * scale for v in stat["ci"])
+    label = f"{fmt(est)} ({fmt(lo)}~{fmt(hi)})"
+    return {"row": name, "estimate": est, "lo": lo, "hi": hi, "label": label}
+
+
+def _spec(
+    t: Mapping[str, str],
+    title: str,
+    subtitle: str,
+    x_title: str,
+    rows: list[dict | None],
+    refs: list[float],
+    x_scale: dict[str, Any],
+    x_format: str | None = None,
+) -> dict[str, Any]:
+    axis: dict[str, Any] = {"title": x_title, "grid": True}
+    if x_format:
+        axis["format"] = x_format
+    layers: list[dict[str, Any]] = [
+        {  # 95% 신뢰구간
+            "mark": {"type": "rule", "color": t["series"], "strokeWidth": 2},
+            "encoding": {
+                "x": {
+                    "field": "lo",
+                    "type": "quantitative",
+                    "title": x_title,
+                    "scale": x_scale,
+                    "axis": axis,
+                },
+                "x2": {"field": "hi"},
+            },
+        },
+        {  # 평균(점 + 2px 바탕색 테두리)
+            "mark": {
+                "type": "point",
+                "filled": True,
+                "size": 80,
+                "opacity": 1,
+                "color": t["series"],
+                "stroke": t["surface"],
+                "strokeWidth": 2,
+            },
+            "encoding": {"x": {"field": "estimate", "type": "quantitative", "axis": None}},
+        },
+        {  # 직접 라벨(글자색)
+            "mark": {"type": "text", "dy": -14, "fontSize": 12, "color": t["ink2"]},
+            "encoding": {
+                "x": {"field": "estimate", "type": "quantitative", "axis": None},
+                "text": {"field": "label"},
+            },
+        },
+        *(
+            {
+                "mark": {"type": "rule", "strokeWidth": 1, "color": t["muted"]},
+                "encoding": {"x": {"datum": ref}},
+            }
+            for ref in refs
+        ),
+    ]
+    return {
+        "$schema": SCHEMA,
+        "title": {"text": title, "subtitle": subtitle},
+        "description": f"{title}. 값과 신뢰구간은 summary.json(표 보기)에도 있다.",
+        "background": t["surface"],
+        "width": 480,
+        "height": {"step": 44},
+        "data": {"values": [r for r in rows if r is not None]},
+        "encoding": {
+            "y": {
+                "field": "row",
+                "type": "nominal",
+                "sort": None,
+                "title": None,
+                "axis": {"labelLimit": 260},
+            },
+        },
+        "layer": layers,
+        "config": {
+            "font": FONT,
+            "view": {"stroke": None},
+            "title": {"color": t["ink"], "subtitleColor": t["ink2"], "anchor": "start"},
+            "axis": {
+                "gridColor": t["grid"],
+                "gridWidth": 1,
+                "domainColor": t["axis"],
+                "tickColor": t["axis"],
+                "labelColor": t["ink2"],
+                "titleColor": t["ink2"],
+            },
+        },
+    }
+
+
+def _pct(v: float) -> str:
+    return f"{v:.0%}"
+
+
+def _man(v: float) -> str:
+    return f"{v:+.1f}만원"
+
+
+def _minutes(v: float) -> str:
+    return f"{v:+.1f}분"
+
+
+def _pp(v: float) -> str:
+    return f"{v:+.0f}%p"
+
+
+def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, dict[str, Any]]:
+    """기준 시나리오(R-ONE 고정 전환율)의 지배 비율과 KPI 1~3 차이(엔진 − 기준선) 차트 4개."""
+    t = THEMES[theme]
+    rone = summary["rone"]
+    n = summary["n_personas"]
+    margin = summary["settings"]["kpi1_margin_man"]
+    sub = (
+        f"페르소나 {n}명 · 점은 평균, 선은 부트스트랩 95% 신뢰구간"
+        " · 엔진 동작 확인용(효과 입증 아님)"
+    )
+
+    def rows(kpi: str, fmt: Fmt, scale: float = 1.0) -> list[dict | None]:
+        return [_row(LABELS[b], rone[b][kpi], fmt, scale) for b in BASELINES]
+
+    zero_scale = {"zero": True}
+    return {
+        "dominance": _spec(
+            t,
+            "엔진 1위가 기준선보다 KPI 1~3 어느 것도 나쁘지 않은 페르소나 비율",
+            sub + " · 빈 추천은 실패로 센다",
+            "지배 비율",
+            rows("dominance", _pct) + [_row("세 기준선 모두", rone["all"]["dominance"], _pct)],
+            [],
+            {"domain": [0, 1]},
+            ".0%",
+        ),
+        "kpi1": _spec(
+            t,
+            "KPI 1 월 실질 주거비 차이(엔진 − 기준선)",
+            sub + f" · 오른쪽 기준선은 허용 폭 +{margin}만원",
+            "월 실질 주거비 차이(만원, 음수면 엔진이 싸다)",
+            rows("kpi1", _man) + [_row("가장 싼 기준선", rone["cheapest"]["kpi1"], _man)],
+            [0, *([margin] if margin is not None else [])],
+            zero_scale,
+        ),
+        "kpi2": _spec(
+            t,
+            "KPI 2 편도 통근시간 차이(엔진 − 기준선)",
+            sub,
+            "편도 통근시간 차이(분, 음수면 엔진이 짧다)",
+            rows("kpi2", _minutes),
+            [0],
+            zero_scale,
+        ),
+        "kpi3": _spec(
+            t,
+            "KPI 3 조건 충족률 차이(엔진 − 기준선)",
+            sub,
+            "조건 충족률 차이(%p, 양수면 엔진이 더 많이 충족)",
+            rows("kpi3", _pp, 100.0),
+            [0],
+            zero_scale,
+        ),
+    }
