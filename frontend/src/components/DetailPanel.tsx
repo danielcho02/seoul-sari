@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from 'react'
+import type { Area, AreaMeta } from '../api/types'
+import { useDialog } from '../hooks/useDialog'
+import { AMENITY_LABELS, dongName, FALLBACK_LABELS, guName, isFarFromStation } from '../lib/format'
+import type { FocusLevel } from '../lib/mapFocus'
+import { prefersReducedMotion } from '../lib/motion'
+import { FACTOR_LABELS, FACTORS } from '../lib/weights'
+import { guSlot, mediaCredit } from '../media/media'
+import { Icon, Num } from './Icon'
+import { GuMedia } from './Media'
+import { Thumb } from './ResultRail'
+
+interface Props {
+  area: Area
+  meta: AreaMeta
+  level: FocusLevel
+  onPreview: (level: FocusLevel | null) => void
+  onLock: (level: FocusLevel) => void
+  onClose: () => void
+}
+
+const PHOTO_DELAY_MS = 600
+const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: '동', station: '역' }
+
+// 선택한 동의 상세. 데스크톱은 지도 오른쪽에 뜨는 패널, 모바일은 아래 시트(CSS).
+// 위치 줄(서울·구·동·역)에 올리거나 초점을 주면 지도가 그 범위로 움직이고, 누르면 그 범위에 고정한다.
+export default function DetailPanel({ area: a, meta, level, onPreview, onLock, onClose }: Props) {
+  const root = useRef<HTMLElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  // 위치 줄에서 Esc는 서울 전체로, 그 밖에서는 패널을 닫는다.
+  useDialog(true, onClose, root, {
+    initialFocus: heading,
+    onEscape: (e) => ((e.target as HTMLElement).dataset.level ? onLock('seoul') : onClose()),
+  })
+  const photo = usePhotoReveal(a.adm_cd10, level === 'dong')
+  // 가장 높은 항목 하나만 강조색으로 칠한다.
+  const topFactor = FACTORS.reduce((best, k) => (a.breakdown[k] > a.breakdown[best] ? k : best))
+
+  const segments: [FocusLevel, string][] = [
+    ['seoul', '서울특별시'],
+    ['gu', guName(a.name)],
+    ['dong', dongName(a.name)],
+    ['station', a.nearest_station.name],
+  ]
+
+  return (
+    <section ref={root} className="detail" aria-label={`${a.name} 상세`}>
+      <div className={photo ? 'detail-media show-photo' : 'detail-media'}>
+        <Thumb area={a} size="hero" />
+        <GuMedia admCd10={a.adm_cd10} size="hero" />
+      </div>
+      <button type="button" className="icon-button detail-close" aria-label="닫기" onClick={onClose}>
+        <Icon name="close" />
+      </button>
+
+      <div className="where" role="group" aria-label="지도 범위">
+        {segments.map(([lv, label]) => (
+          <button
+            key={lv}
+            type="button"
+            className="where-seg"
+            data-level={lv}
+            aria-pressed={level === lv}
+            onPointerEnter={() => onPreview(lv)}
+            onPointerLeave={() => onPreview(null)}
+            onFocus={() => onPreview(lv)}
+            onBlur={() => onPreview(null)}
+            onClick={() => onLock(lv)}
+          >
+            <span className="where-tag" aria-hidden="true">
+              {LEVEL_TAGS[lv]}
+            </span>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <h2 ref={heading} tabIndex={-1} className="detail-title">
+        {dongName(a.name)}
+        <span className="detail-score">
+          <Num value={a.score} digits={1} />
+        </span>
+      </h2>
+
+      <dl className="big4">
+        <div>
+          <dt>월세</dt>
+          <dd>
+            <Num value={a.rent.median_rent} />
+            <small>만</small>
+          </dd>
+        </div>
+        <div>
+          <dt>보증금</dt>
+          <dd>
+            <Num value={a.rent.median_deposit} />
+            <small>만</small>
+          </dd>
+        </div>
+        <div>
+          <dt>통근</dt>
+          <dd>
+            <Num value={a.commute.minutes} />
+            <small>분</small>
+          </dd>
+        </div>
+        <div>
+          <dt>역 도보</dt>
+          <dd>
+            <Num value={a.nearest_station.walk_min} />
+            <small>분</small>
+          </dd>
+        </div>
+      </dl>
+
+      <ul className="factors" aria-label="항목별 점수">
+        {FACTORS.map((k) => (
+          <li key={k} className={k === topFactor ? 'is-top' : undefined}>
+            <span>{FACTOR_LABELS[k]}</span>
+            <span className="factor-bar" aria-hidden="true">
+              <span style={{ transform: `scaleX(${a.breakdown[k] / 100})` }} />
+            </span>
+            <span className="num">{a.breakdown[k]}</span>
+          </li>
+        ))}
+      </ul>
+
+      <p className="tags">
+        <span className="tag">환승 {a.commute.transfers}</span>
+        {a.rent.fallback !== 'dong' && <span className="tag tag-warn">{FALLBACK_LABELS[a.rent.fallback]}</span>}
+        {isFarFromStation(a) && <span className="tag tag-warn">버스 이용 시 달라질 수 있음</span>}
+      </p>
+
+      <details className="basis">
+        <summary>근거</summary>
+        <p>{a.reason.text}</p>
+        <p className="muted">
+          표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
+        </p>
+        <p className="muted">
+          {Object.entries(a.amenity)
+            .map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v}`)
+            .join(' · ')}
+        </p>
+      </details>
+    </section>
+  )
+}
+
+// 동 단계에 0.6초 머물면 실루엣에서 구 사진으로 바꾼다. 사진이 없으면 실루엣을 그대로 둔다.
+function usePhotoReveal(admCd10: string, atDong: boolean): boolean {
+  const hasPhoto = !!mediaCredit(guSlot(admCd10))?.downloaded
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    if (!hasPhoto || !atDong || prefersReducedMotion()) return
+    const timer = setTimeout(() => setShown(true), PHOTO_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [hasPhoto, atDong, admCd10])
+  return hasPhoto && (shown || prefersReducedMotion())
+}

@@ -65,7 +65,8 @@ const GEOJSON = {
   ],
 }
 
-const AREA = { adm_cd10: '1162059500', name: '관악구 청룡동', score: 82.4 } as Area
+const AREA = { adm_cd10: '1162059500', name: '관악구 청룡동', score: 82.4, rank: 1, rent: { median_rent: 52 } } as Area
+const PROPS = { areas: [AREA], selectedId: null, hoveredId: null, onSelect: vi.fn(), onHover: vi.fn(), onClear: vi.fn() }
 
 beforeEach(() => {
   kakao.key = 'js-key'
@@ -78,19 +79,18 @@ afterEach(() => {
 })
 
 describe('AreaMap', () => {
-  it('shows an accessible fallback and never loads the SDK without a key', () => {
+  it('draws our own SVG map and never loads the SDK without a key', async () => {
     kakao.key = ''
-    render(<AreaMap areas={[AREA]} selectedId={null} onSelect={vi.fn()} />)
+    render(<AreaMap {...PROPS} />)
 
-    expect(screen.getByText(/카카오 지도 키가 없어 지도를 표시하지 않습니다/)).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: '서울 행정동 지도' })).toBeInTheDocument()
     expect(kakao.load).not.toHaveBeenCalled()
-    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('colors result dongs by score and leaves the others neutral', async () => {
     const { sdk, polygons } = fakeSdk()
     kakao.load.mockResolvedValue(sdk)
-    render(<AreaMap areas={[AREA]} selectedId={null} onSelect={vi.fn()} />)
+    render(<AreaMap {...PROPS} />)
 
     // 폴리곤을 그린 뒤 다음 렌더에서 점수 색을 입힌다.
     await waitFor(() => expect(polygons[0]?.options.fillColor).toBe(scoreFill(82.4)))
@@ -105,7 +105,7 @@ describe('AreaMap', () => {
     const { sdk, polygons } = fakeSdk()
     kakao.load.mockResolvedValue(sdk)
     const onSelect = vi.fn()
-    const { rerender } = render(<AreaMap areas={[AREA]} selectedId={null} onSelect={onSelect} />)
+    const { rerender } = render(<AreaMap {...PROPS} onSelect={onSelect} />)
 
     await waitFor(() => expect(polygons).toHaveLength(3))
     polygons[0].click!()
@@ -114,13 +114,13 @@ describe('AreaMap', () => {
     polygons[1].click!()
     expect(onSelect).toHaveBeenCalledTimes(1)
 
-    rerender(<AreaMap areas={[AREA]} selectedId="1162059500" onSelect={onSelect} />)
+    rerender(<AreaMap {...PROPS} selectedId="1162059500" onSelect={onSelect} />)
     await waitFor(() => expect(polygons[0].options.strokeWeight).toBe(3))
   })
 
   it('keeps the list usable when the map fails to load', async () => {
     kakao.load.mockRejectedValue(new Error('down'))
-    render(<AreaMap areas={[AREA]} selectedId={null} onSelect={vi.fn()} />)
+    render(<AreaMap {...PROPS} />)
 
     expect(await screen.findByText('지도를 불러오지 못했습니다. 아래 목록은 그대로 쓸 수 있습니다.')).toBeInTheDocument()
   })
@@ -128,7 +128,7 @@ describe('AreaMap', () => {
   it('treats a failed boundary download as a map failure', async () => {
     kakao.load.mockResolvedValue(fakeSdk().sdk)
     vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 404 })))
-    render(<AreaMap areas={[AREA]} selectedId={null} onSelect={vi.fn()} />)
+    render(<AreaMap {...PROPS} />)
 
     expect(await screen.findByText('지도를 불러오지 못했습니다. 아래 목록은 그대로 쓸 수 있습니다.')).toBeInTheDocument()
   })

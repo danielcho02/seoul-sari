@@ -1,76 +1,75 @@
-/* 색·간격 토큰과 기본값. 화면 구성은 app.css. */
+/* 토큰. 설계 근거는 docs/design/s5a-direction.md, 화면 구성은 app.css. */
 :root {
-  --color-bg: #f7f5f0;
-  --color-surface: #fffdf8;
-  --color-text: #1d1b16;
-  --color-muted: #5e5a50;
-  --color-line: #d8d1c2;
-  /* 입력칸·선택칩 테두리는 3:1 이상(WCAG 1.4.11). --color-line은 장식선 전용. */
-  --color-control: #857d6e;
-  --color-strong-line: #1d1b16;
-  --color-accent: #1f4fbf;
-  --color-on-accent: #ffffff;
-  --color-ok-bg: #dff3e4;
-  --color-ok-text: #14532d;
-  --color-error-bg: #fde2e1;
-  --color-error-text: #7f1d1d;
-  --color-warn-bg: #fbeadf;
-  --color-warn-text: #8a3b12;
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --line: #e5e7eb;
+  --text: #111827;
+  --muted: #565d6a;
+  /* 입력칸·칩 테두리(WCAG 1.4.11, 3:1 이상). --line은 장식선 전용. */
+  --control: #858c98;
+  --ink: #111827;
+  --on-ink: #ffffff;
+  /* 하나뿐인 강조색: 선택 상태·지도 점수·링크에만 쓴다. */
+  --accent: #0f766e;
+  --accent-soft: #e3f2ef;
+  --on-accent: #ffffff;
+  --ok-bg: #e3f2ef;
+  --ok-text: #0b5a54;
+  --error-bg: #fdecec;
+  --error-text: #8b1c1c;
 
-  /* 네 가지 중요도 항목. 슬라이더·비중 막대·점수 막대가 같은 색을 쓴다. */
-  --factor-cost: #b4441f;
-  --factor-commute: #0f7a3d;
-  --factor-station: #1f5fbf;
-  --factor-amenity: #946500;
+  --map-base: #dfe2e7;
+  --map-border: #ffffff;
+  --scale-0: #cde9e5;
+  --scale-1: #9ed5cd;
+  --scale-2: #62bbb0;
+  --scale-3: #2b9a8f;
+  --scale-4: #0f766e;
 
-  /* 점수 5단계(지도 색과 같은 순서). 순위 배지 테두리에 쓴다. */
-  --bucket-0: #c9c2b2;
-  --bucket-1: #9cc9ae;
-  --bucket-2: #5fae82;
-  --bucket-3: #2f8a5c;
-  --bucket-4: #0e6a41;
+  --radius-control: 12px;
+  --radius-panel: 16px;
+  --shadow-float: 0 1px 2px rgb(17 24 39 / 0.08), 0 8px 24px rgb(17 24 39 / 0.12);
+  --motion-fast: 160ms;
+  --motion-normal: 240ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --space: clamp(1rem, 0.8rem + 1vw, 2rem);
-  --radius: 0.5rem;
-  --duration: 240ms;
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-  font-family: 'Pretendard', 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', system-ui,
-    sans-serif;
-  line-height: 1.55;
-  color: var(--color-text);
-  background: var(--color-bg);
+  font-family: 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
   word-break: keep-all;
+  -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-bg: #15140f;
-    --color-surface: #1f1d17;
-    --color-text: #f1eee6;
-    --color-muted: #b7b2a5;
-    --color-line: #3d392f;
-    --color-control: #8a8475;
-    --color-strong-line: #f1eee6;
-    --color-accent: #8ab4ff;
-    --color-on-accent: #10213f;
-    --color-ok-bg: #12351f;
-    --color-ok-text: #bbf7d0;
-    --color-error-bg: #3f1514;
-    --color-error-text: #fecaca;
-    --color-warn-bg: #3a2114;
-    --color-warn-text: #ffc29e;
+    --bg: #0e1116;
+    --surface: #171b22;
+    --line: #262c35;
+    --text: #f3f4f6;
+    --muted: #a3aab5;
+    --control: #6f7785;
+    --ink: #f3f4f6;
+    --on-ink: #111827;
+    --accent: #2dd4bf;
+    --accent-soft: #123a37;
+    --on-accent: #062925;
+    --ok-bg: #123a37;
+    --ok-text: #a7f3e7;
+    --error-bg: #3b1515;
+    --error-text: #fecaca;
 
-    --factor-cost: #ff8f66;
-    --factor-commute: #5cd28c;
-    --factor-station: #8ab4ff;
-    --factor-amenity: #e8b54a;
+    --map-base: #2a303a;
+    --map-border: #0e1116;
+    --scale-0: #134e4a;
+    --scale-1: #115e59;
+    --scale-2: #0f766e;
+    --scale-3: #14b8a6;
+    --scale-4: #5eead4;
 
-    --bucket-0: #4a4538;
-    --bucket-1: #3d6b52;
-    --bucket-2: #3f9a6c;
-    --bucket-3: #5cc28c;
-    --bucket-4: #8ee6b1;
+    --shadow-float: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.45);
   }
 }
 
@@ -82,26 +81,45 @@
 
 body {
   margin: 0;
-  min-height: 100vh;
-  background: var(--color-bg);
+  background: var(--bg);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .badge {
   display: inline-block;
   margin: 0;
-  padding: 0.25rem 0.6rem;
-  border-radius: var(--radius);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .badge-ok {
-  background: var(--color-ok-bg);
-  color: var(--color-ok-text);
+  background: var(--ok-bg);
+  color: var(--ok-text);
 }
 
 .badge-error {
-  background: var(--color-error-bg);
-  color: var(--color-error-text);
+  background: var(--error-bg);
+  color: var(--error-text);
 }
 
 @media (prefers-reduced-motion: reduce) {

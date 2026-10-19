@@ -1,12 +1,20 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { INITIAL_FORM } from '../lib/form'
 import ConditionForm from './ConditionForm'
+
+// 폼 값은 App이 들고 있다. 테스트에서는 같은 일을 하는 얇은 껍데기를 쓴다.
+function Harness({ onSubmit, busy }: { onSubmit: () => void; busy: boolean }) {
+  const [values, setValues] = useState(INITIAL_FORM)
+  return <ConditionForm values={values} onChange={setValues} onSubmit={onSubmit} busy={busy} />
+}
 
 function setup(busy = false) {
   const onSubmit = vi.fn()
   const user = userEvent.setup()
-  render(<ConditionForm onSubmit={onSubmit} busy={busy} />)
+  render(<Harness onSubmit={onSubmit} busy={busy} />)
   return { onSubmit, user }
 }
 
@@ -29,7 +37,7 @@ describe('ConditionForm', () => {
   it('fixes the mode to subway and shows bus as not ready', () => {
     setup()
     expect(screen.getByRole('radio', { name: '지하철' })).toBeChecked()
-    expect(screen.getByRole('radio', { name: '버스 (준비 중)' })).toBeDisabled()
+    expect(screen.getByRole('radio', { name: '버스 준비 중' })).toBeDisabled()
   })
 
   it('shows accessible errors and focuses the first invalid field', async () => {
@@ -73,7 +81,7 @@ describe('ConditionForm', () => {
     expect(slider('통근')).toHaveAttribute('aria-valuetext', '반영 33%')
     expect(slider('역 접근성')).toHaveAttribute('aria-valuetext', '반영 33%')
     expect(slider('생활편의')).toHaveAttribute('aria-valuetext', '반영 0%')
-    expect(screen.getByText('합계 100%')).toBeInTheDocument()
+    expect(screen.getByText('합계 100')).toBeInTheDocument()
   })
 
   it('refuses all-zero importance', async () => {
