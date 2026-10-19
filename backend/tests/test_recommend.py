@@ -1,0 +1,187 @@
+"""S4 순수 함수: 하드 필터, 백분위, 가중합 순위, 빈 결과 사유, 템플릿 문장."""
+
+import random
+
+import pytest
+
+from sari.commute.calc import CommuteResult
+from sari.recommend import (
+    FACTORS,
+    AreaFacts,
+    RentFacts,
+    empty_reason,
+    hard_filter,
+    percentile_ranks,
+    rank,
+    reason_text,
+)
+
+
+def _facts(code, share=0.5, conv=60.0, amenity=50.0, transit=50.0, fallback="dong", n=100):
+    rent = None if share is None else RentFacts(n, share, 55.0, 1000.0, conv, fallback)
+    return AreaFacts(code, f"구 {code}", rent, amenity, transit, {"cafe": 3})
+
+
+def _commute(minutes, walk=5.0, far=False, transfers=0):
+    return CommuteResult(minutes, transfers, "S1", walk, far)
+
+
+def test_percentile_ranks_higher_is_better_and_ties_share_the_top_rank():
+    assert percentile_ranks([10, 20, 20, 40]) == [25.0, 75.0, 75.0, 100.0]
+    assert percentile_ranks([7]) == [100.0]
+    assert percentile_ranks([]) == []
+
+
+@pytest.mark.parametrize(
+    ("budget_ok", "commute_ok", "expected"),
+    [
+        (0, 5, "NO_AREA_IN_BUDGET"),
+        (5, 0, "NO_AREA_IN_COMMUTE"),
+        (0, 0, "NO_AREA_IN_BOTH"),
+        (3, 4, "NO_AREA_IN_BOTH"),  # 둘 다 있지만 겹치지 않는다
+    ],
+)
+def test_empty_reason(budget_ok, commute_ok, expected):
+    assert empty_reason(budget_ok, commute_ok) == expected
+
+
+def test_hard_filter_bounds_are_inclusive_and_missing_rent_fails_budget():
+    facts = {
+        "a": _facts("a", share=0.2),
+        "b": _facts("b", share=0.19),
+        "c": _facts("c", share=None),
+        "d": _facts("d", share=0.9),
+    }
+    commutes = {"a": _commute(40), "b": _commute(10), "c": _commute(10), "d": _commute(40.4)}
+
+    candidates, reason = hard_filter(facts, commutes, max_commute_min=40, min_share=0.2)
+
+    assert [c.facts.adm_cd10 for c in candidates] == ["a"]
+    assert reason is None
+
+
+def test_hard_filter_skips_dongs_without_commute_and_reports_reason():
+    facts = {"a": _facts("a", share=0.1), "b": _facts("b", share=0.9)}
+
+    candidates, reason = hard_filter(facts, {"a": _commute(5)}, max_commute_min=30, min_share=0.2)
+
+    assert candidates == []
+    assert reason == "NO_AREA_IN_BOTH"
+
+
+def _ranked_codes(facts, commutes, weights):
+    candidates, _ = hard_filter(facts, commutes, max_commute_min=120, min_share=0.0)
+    return [r.candidate.facts.adm_cd10 for r in rank(candidates, weights)]
+
+
+def test_rank_orders_by_weighted_percentiles_and_scale_of_weights_does_not_matter():
+    facts = {
+        "cheap": _facts("cheap", share=0.9, conv=40),
+        "near": _facts("near", share=0.3, conv=70),
+    }
+    commutes = {"cheap": _commute(40), "near": _commute(10)}
+
+    by_cost = _ranked_codes(
+        facts, commutes, {"cost": 80, "commute": 20, "station": 0, "amenity": 0}
+    )
+    scaled = _ranked_codes(facts, commutes, {"cost": 8, "commute": 2, "station": 0, "amenity": 0})
+    by_commute = _ranked_codes(
+        facts, commutes, {"cost": 20, "commute": 80, "station": 0, "amenity": 0}
+    )
+
+    assert by_cost == scaled == ["cheap", "near"]
+    assert by_commute == ["near", "cheap"]
+
+
+def test_rank_breakdown_and_score_are_0_to_100():
+    facts = {"a": _facts("a", share=0.9, conv=40), "b": _facts("b", share=0.3, conv=70)}
+    candidates, _ = hard_filter(facts, {"a": _commute(30), "b": _commute(10)}, 120, 0.0)
+
+    top = rank(candidates, {"cost": 25, "commute": 25, "station": 25, "amenity": 25})[0]
+
+    assert top.candidate.facts.adm_cd10 == "a"
+    assert top.breakdown == {"cost": 100.0, "commute": 50.0, "station": 100.0, "amenity": 100.0}
+    assert top.score == pytest.approx(87.5)
+
+
+def test_cost_uses_budget_share_only_when_conversion_rate_is_missing():
+    facts = {"a": _facts("a", share=0.5, conv=None), "b": _facts("b", share=0.6, conv=None)}
+    candidates, _ = hard_filter(facts, {"a": _commute(10), "b": _commute(10)}, 120, 0.0)
+
+    ranked = rank(candidates, {"cost": 100, "commute": 0, "station": 0, "amenity": 0})
+
+    assert [(r.candidate.facts.adm_cd10, r.breakdown["cost"]) for r in ranked] == [
+        ("b", 100.0),
+        ("a", 50.0),
+    ]
+
+
+def test_missing_dong_score_ranks_lowest_on_station_and_amenity():
+    facts = {"a": _facts("a", amenity=None, transit=None), "b": _facts("b", amenity=1, transit=1)}
+    candidates, _ = hard_filter(facts, {"a": _commute(10), "b": _commute(10)}, 120, 0.0)
+
+    ranked = {r.candidate.facts.adm_cd10: r for r in rank(candidates, dict.fromkeys(FACTORS, 1))}
+
+    assert ranked["a"].breakdown["station"] < ranked["b"].breakdown["station"]
+    assert ranked["a"].breakdown["amenity"] < ranked["b"].breakdown["amenity"]
+
+
+def _random_case(rng):
+    n = rng.randint(1, 30)
+    facts, commutes = {}, {}
+    for i in range(n):
+        code = f"{i:02d}"
+        facts[code] = _facts(
+            code,
+            share=rng.choice([0.2, 0.4, 0.6, rng.random()]),
+            conv=rng.choice([50.0, 60.0, rng.uniform(30, 90)]),
+            amenity=rng.choice([None, 50.0, rng.uniform(0, 100)]),
+            transit=rng.choice([None, 50.0, rng.uniform(0, 100)]),
+        )
+        commutes[code] = _commute(rng.choice([20.0, rng.uniform(5, 60)]))
+    weights = {f: rng.randint(0, 100) for f in FACTORS}
+    if not any(weights.values()):
+        weights["cost"] = 1
+    return facts, commutes, weights
+
+
+def _top5_mean(facts, commutes, weights, factor):
+    candidates, _ = hard_filter(facts, commutes, 120, 0.0)
+    top = rank(candidates, weights)[:5]
+    return sum(r.breakdown[factor] for r in top) / len(top)
+
+
+@pytest.mark.parametrize("factor", ["cost", "commute", "station", "amenity"])
+def test_property_raising_one_weight_never_lowers_its_top5_mean(factor):
+    rng = random.Random(f"s4-{factor}")  # noqa: S311 - 재현 가능한 속성 테스트 입력
+    for _ in range(300):
+        facts, commutes, weights = _random_case(rng)
+        before = _top5_mean(facts, commutes, weights, factor)
+        raised = {**weights, factor: min(100, weights[factor] + rng.randint(1, 60))}
+        assert _top5_mean(facts, commutes, raised, factor) >= before - 1e-9
+
+
+def test_reason_text_uses_only_computed_numbers():
+    facts = {"a": _facts("a", share=0.42, fallback="dong")}
+    candidates, _ = hard_filter(facts, {"a": _commute(33.6, walk=6.2, transfers=1)}, 120, 0.0)
+    ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
+
+    text = reason_text(ranked, "서울대입구")
+
+    assert "서울대입구역까지 걸어서 6분" in text
+    assert "지하철·도보로 34분(환승 1회)" in text
+    assert "42%" in text
+    assert "월세 중앙값은 55만원" in text
+    assert "구 값" not in text and "버스" not in text
+
+
+def test_reason_text_marks_fallback_and_far_station():
+    facts = {"a": _facts("a", fallback="gu")}
+    candidates, _ = hard_filter(facts, {"a": _commute(20, walk=19, far=True)}, 120, 0.0)
+    ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
+
+    text = reason_text(ranked, "신림역")
+
+    assert "신림역까지" in text and "신림역역" not in text
+    assert "구 전체 값" in text
+    assert "버스 이용 시 달라질 수 있습니다" in text
