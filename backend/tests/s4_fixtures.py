@@ -172,7 +172,12 @@ def _contracts(d: Dong) -> list[Contract]:
     return out
 
 
-CONTRACTS = [c for d in DONGS for c in _contracts(d)]
+CONTRACTS = [c for d in DONGS for c in _contracts(d)] + [
+    # S1b는 모든 (동 × 면적 구간) 'all' 값이 있어야 통계를 받아들인다(서울 단위 대체 포함).
+    # 페르소나가 쓰지 않는 60㎡ 초과 구간에도 서울 값이 생기도록 몇 건만 둔다.
+    Contract(DONGS[0].beop_cd10, "아파트", 75.0, 5000, 150, date(2026, 2, 1 + i))
+    for i in range(3)
+]
 
 
 def build_graph() -> Graph:
@@ -242,5 +247,5 @@ def seed(conn: psycopg.Connection) -> None:
             " VALUES (DATE '2026-07-01', %s, %s, 'test')",
             list(CONVERSION.items()),
         )
-    refresh_rent_stats(conn, AS_OF)
+    refresh_rent_stats(conn, AS_OF, expected_dongs=len(DONGS))
     conn.commit()
