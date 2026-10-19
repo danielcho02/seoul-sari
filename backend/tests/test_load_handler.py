@@ -6,6 +6,7 @@ S3는 download_file만 흉내 내는 가짜로 대신한다(moto 없이). 적재
 
 import json
 import logging
+import re
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -268,8 +269,19 @@ def test_missing_data_file_fails_and_cleans_tmp(tmp_path, work, monkeypatch):
     objects = _objects(_snapshot(tmp_path / "src"))
     del objects["raw/seoul-rent/2026-10-19/2026-09_1.json"]
 
-    with pytest.raises(FileNotFoundError):
+    missing = f"s3://{BUCKET}/raw/seoul-rent/2026-10-19/2026-09_1.json"
+    with pytest.raises(RuntimeError, match=re.escape(missing)) as info:
         load_object(FakeS3(objects), BUCKET, VALID, connect=_no_connect, tmp_dir=work)
+    assert isinstance(info.value.__cause__, FileNotFoundError)  # 원래 오류(boto3 ClientError)를 잇는다
+    assert list(work.iterdir()) == []
+
+
+@pytest.mark.parametrize("body", [b"[]", b'"manifest"', b"3"])
+def test_manifest_that_is_not_a_json_object_is_rejected(work, monkeypatch, body):
+    monkeypatch.setitem(LOADERS, "seoul-rent", _never_load)
+
+    with pytest.raises(ValueError, match="JSON 객체"):
+        load_object(FakeS3({VALID: body}), BUCKET, VALID, connect=_no_connect, tmp_dir=work)
     assert list(work.iterdir()) == []
 
 
@@ -304,6 +316,23 @@ def test_handler_decodes_key_and_returns_json(tmp_path, work, monkeypatch, root_
     assert len(calls) == 1
     assert list(work.iterdir()) == []
     assert root_logger.level == logging.INFO  # Lambda 기본(WARNING)이면 행 수 로그가 안 보인다
+
+
+def test_handler_url_decodes_the_key_before_loading(tmp_path, work, monkeypatch, root_logger):
+    """S3 알림의 키는 URL 인코딩돼 온다. 풀지 않으면 정상 스냅샷을 다른 출처로 읽고 거부한다."""
+    s3 = FakeS3(_objects(_snapshot(tmp_path / "src")))
+    calls = []
+    monkeypatch.setitem(LOADERS, "seoul-rent", _recording_loader(calls))
+    monkeypatch.setattr(boto3, "client", lambda service: s3)
+    monkeypatch.setattr(load_handler, "_connect", FakeConn)
+    monkeypatch.setattr(tempfile, "tempdir", str(work))
+    encoded = "raw/seoul%2Drent/2026%2D10%2D19/manifest.json"
+    event = {"Records": [{"s3": {"bucket": {"name": BUCKET}, "object": {"key": encoded}}}]}
+
+    [summary] = load_handler.handler(event, None)
+
+    assert (summary["status"], summary["source"]) == ("loaded", "seoul-rent")
+    assert s3.downloaded[0] == VALID
 
 
 @pytest.mark.parametrize(
