@@ -220,7 +220,7 @@ describe('interaction', () => {
     ])
 
     const gu = within(where).getByRole('button', { name: '관악구' })
-    fireEvent.focus(gu)
+    act(() => gu.focus())
     expect(viewBox()).toBe(boxString(focusBox(MAP, { level: 'gu', sgg: '11620' })))
     await user.click(gu)
     expect(gu).toHaveAttribute('aria-pressed', 'true')

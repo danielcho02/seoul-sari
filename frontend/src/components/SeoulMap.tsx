@@ -28,7 +28,7 @@ export default function SeoulMap(props: MapProps) {
     <div className={props.dimmed ? 'map is-dimmed' : 'map'}>
       {state.status === 'ready' && <MapCanvas {...props} map={state.map} />}
       {state.status === 'failed' && <p className="map-note">지도를 불러오지 못했습니다</p>}
-      <ul className="legend" aria-label="점수">
+      <ul className="legend" aria-label="점수 구간">
         {LEGEND.map((v, i) => (
           <li key={v} className={`s${i}`}>
             {v}
@@ -86,14 +86,16 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, onSelect, onHover
       <ol className="pins" aria-label="지도 핀">
         {pins.map((a) => {
           const shape = map.byCode.get(a.adm_cd10)
-          if (!shape) return null
+          const position = shape && pinPosition(shape, vb, size)
+          // 확대해서 화면 밖으로 나간 핀은 빼서 보이지 않는 탭 정지가 생기지 않게 한다.
+          if (!shape || !position) return null
           const selected = a.adm_cd10 === selectedId
           return (
-            <li key={a.adm_cd10} style={pinPosition(shape, vb, size)}>
+            <li key={a.adm_cd10} style={position}>
               <button
                 type="button"
                 className="pin"
-                aria-label={`${a.rank}위 ${a.name}`}
+                aria-label={`${a.rank}위 ${a.name}, ${a.rent.median_rent}만원`}
                 aria-pressed={selected}
                 data-state={selected ? 'selected' : a.adm_cd10 === hoveredId ? 'hover' : undefined}
                 onClick={() => onSelect(a.adm_cd10)}
@@ -146,6 +148,7 @@ function pinPosition(shape: DongShape, [x, y, w, h]: Box, size: { w: number; h: 
   const scale = Math.min(size.w / w, size.h / h)
   const px = (size.w - w * scale) / 2 + (lx - x) * scale
   const py = (size.h - h * scale) / 2 + (ly - y) * scale
+  if (px < 0 || py < 0 || px > size.w || py > size.h) return null
   return { transform: `translate(${px}px, ${py}px)` }
 }
 
@@ -153,7 +156,11 @@ function useElementSize(ref: RefObject<HTMLElement | null>) {
   const [size, setSize] = useState({ w: 0, h: 0 })
   useEffect(() => {
     const el = ref.current
-    if (!el || typeof ResizeObserver === 'undefined') return
+    if (!el) return
+    // 첫 그림부터 핀 자리가 맞도록 바로 한 번 잰다.
+    const rect = el.getBoundingClientRect()
+    setSize({ w: rect.width, h: rect.height })
+    if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(([entry]) => setSize({ w: entry.contentRect.width, h: entry.contentRect.height }))
     ro.observe(el)
     return () => ro.disconnect()

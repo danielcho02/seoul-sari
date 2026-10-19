@@ -17,23 +17,23 @@ interface Props {
 // 지도 아래에 붙는 결과 띠. 순서가 바뀌면 FLIP으로 제자리까지 미끄러진다.
 export default function ResultRail({ areas, selectedId, onSelect, onHover }: Props) {
   const list = useRef<HTMLOListElement>(null)
-  const before = useRef(new Map<string, DOMRect>())
+  const before = useRef(new Map<string, number>())
   const order = areas.map((a) => a.adm_cd10).join()
 
   useLayoutEffect(() => {
     const items = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-code]') ?? [])
     const animate = !prefersReducedMotion()
     for (const el of items) {
+      // offsetLeft는 띠의 가로 스크롤과 무관하다.
       const prev = before.current.get(el.dataset.code!)
-      const now = el.getBoundingClientRect()
-      const dx = prev ? prev.left - now.left : 0
+      const dx = prev === undefined ? 0 : prev - el.offsetLeft
       if (animate && dx && typeof el.animate === 'function')
         el.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], {
           duration: MOTION.normal,
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
         })
     }
-    before.current = new Map(items.map((el) => [el.dataset.code!, el.getBoundingClientRect()]))
+    before.current = new Map(items.map((el) => [el.dataset.code!, el.offsetLeft]))
   }, [order])
 
   return (
@@ -46,10 +46,9 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
             aria-pressed={a.adm_cd10 === selectedId}
             aria-label={`${a.rank}위 ${a.name} 월세 ${a.rent.median_rent}만원`}
             onClick={() => onSelect(a.adm_cd10)}
+            // 확대 미리보기는 포인터에만 붙인다. 키보드 초점은 순서대로 지나가며 지도를 흔들지 않는다.
             onPointerEnter={() => onHover(a.adm_cd10)}
             onPointerLeave={() => onHover(null)}
-            onFocus={() => onHover(a.adm_cd10)}
-            onBlur={() => onHover(null)}
           >
             <Thumb area={a} />
             <span className="rail-rank">{a.rank}</span>
