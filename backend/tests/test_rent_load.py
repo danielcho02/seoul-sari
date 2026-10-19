@@ -6,6 +6,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
+from sari.data.adm_dong import LoadHeldError
 from sari.data.rent import SOURCE, load_rent, refresh_rent_stats
 from sari.data.rent import main as rent_main
 from sari.data.snapshot import write_snapshot
@@ -211,19 +212,72 @@ def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
     assert _count(conn, "rent_contract") == 38
 
 
-def test_month_that_drops_by_more_than_half_is_held(conn, tmp_path):
+def test_month_that_drops_by_more_than_half_is_held_and_raises_after_commit(conn, tmp_path):
     may = [contract("1114010300", "20260510", 50) for _ in range(10)] + _other_bands()
     _load(conn, _snapshot(tmp_path, may))
 
     june = [contract("1114010300", "20260610", 60) for _ in range(3)]
-    result = _load(conn, _snapshot(tmp_path, may[:4] + june, collected=date(2026, 11, 19)))
+    with pytest.raises(LoadHeldError) as exc:
+        _load(conn, _snapshot(tmp_path, may[:4] + june, collected=date(2026, 11, 19)))
 
-    assert result.held == ["2026-05"]
-    assert result.replaced == ["2026-06"]
+    assert exc.value.result.held == ["2026-05"]
+    assert exc.value.result.replaced == ["2026-06"]
     months = dict(
         conn.execute("SELECT contract_month, count(*) FROM rent_contract GROUP BY 1").fetchall()
     )
-    assert months == {"2026-05": 12, "2026-06": 3}
+    assert months == {"2026-05": 12, "2026-06": 3}  # 6월은 커밋됐고 5월은 직전 그대로다
+
+
+def test_repeated_small_drops_cannot_ratchet_below_high_water_mark(conn, tmp_path):
+    def may(n_le33: int) -> list[dict]:
+        return [contract("1114010300", "20260510", 50) for _ in range(n_le33)] + _other_bands()
+
+    _load(conn, _snapshot(tmp_path / "1", may(8)))  # 10건
+    _load(conn, _snapshot(tmp_path / "2", may(4)))  # 6건: 최고 10건의 절반 이상이라 교체
+    # 4건은 직전 6건 기준이면 통과하지만 최고 10건의 절반 미만이라 막는다.
+    with pytest.raises(LoadHeldError):
+        _load(conn, _snapshot(tmp_path / "3", may(2)))
+
+    got = conn.execute(
+        "SELECT row_count, max_row_count FROM load_unit WHERE source = %s AND unit = '2026-05'",
+        (SOURCE,),
+    ).fetchone()
+    assert got == (6, 10)
+
+
+@pytest.mark.parametrize(
+    ("sizes", "totals"),
+    [
+        pytest.param([3], [4], id="missing-page"),
+        pytest.param([2, 1], [3, 4], id="total-changed-between-pages"),
+        pytest.param([3], [None], id="no-total"),
+    ],
+)
+def test_rows_must_match_api_total_per_month(conn, tmp_path, sizes, totals):
+    rows = [contract("1114010300", "20260510", 50), *_other_bands()]
+    files, start = {}, 0
+    for page, (size, total) in enumerate(zip(sizes, totals, strict=True), 1):
+        payload: dict = {"RESULT": {"CODE": "INFO-000"}, "row": rows[start : start + size]}
+        if total is not None:
+            payload["list_total_count"] = total
+        body = {"tbLnOpendataRentV": payload}
+        files[f"2026-05_{page:04d}.json"] = json.dumps(body, ensure_ascii=False).encode()
+        start += size
+    folder = write_snapshot(
+        tmp_path,
+        SOURCE,
+        COLLECTED,
+        files,
+        source_url="https://example.com",
+        base_date="2026-10-19",
+        row_count=len(rows),
+    )
+
+    with pytest.raises(ValueError, match="list_total_count") as exc:
+        _load(conn, folder)
+
+    assert exc.value.code == "total_mismatch"
+    assert _count(conn, "load_unit") == 0
 
 
 def test_month_that_cleans_to_zero_rows_is_rejected(conn, tmp_path):
@@ -374,7 +428,7 @@ def test_missing_dong_band_stats_roll_back_the_load(conn, tmp_path):
     assert exc.value.code == "stats_coverage"
 
 
-def test_held_month_keeps_previous_stats_and_cli_exits_nonzero(
+def test_held_month_keeps_previous_stats_and_cli_fails_loudly(
     conn, migrated_db, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("DATABASE_URL", migrated_db)
@@ -384,10 +438,10 @@ def test_held_month_keeps_previous_stats_and_cli_exits_nonzero(
     later = date(2026, 11, 19)
     june = [contract("1114010300", "20260610", 60) for _ in range(3)]
     folder = _snapshot(tmp_path, may[:4] + june, collected=later)
-    with pytest.raises(SystemExit) as exc:
+    # CLI는 잡지 않고 넘기므로 `python -m sari.data.rent`의 종료 코드는 1이다.
+    with pytest.raises(LoadHeldError):
         rent_main(["load", str(folder), "--expected-dongs", "3"])
 
-    assert exc.value.code == 1
     # 5월은 직전 10건 그대로, 6월 3건이 더해져 서울 값 n = 13
     assert _stats(conn)[("1114052000", "le33")] == ("seoul", 13, False)
 
