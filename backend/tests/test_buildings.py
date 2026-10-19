@@ -79,7 +79,13 @@ def world(migrated_db, tmp_path):
 
 
 def _load(w: World, **kw):
+    w.conn.commit()  # 적재기는 열린 트랜잭션이 없는 연결만 받는다
     return load_buildings(w.conn, w.raw_root, **kw)
+
+
+def _points(w: World, graph, sha: str, **kw):
+    w.conn.commit()
+    return compute_building_points(w.conn, graph, sha, **kw)
 
 
 def _count(conn, table: str) -> int:
@@ -147,11 +153,8 @@ def test_stats_percentiles_match_hand_computation(world):
     # 월세 40·50·60·70, 보증금 500·1000·1000·2000 → percentile_cont(선형 보간)
     assert [float(v) for v in got[:6]] == [47.5, 55, 62.5, 875, 1000, 1250]
     assert got[6:] == (4, date(2026, 5, 10), 2015, *PERIOD)
-    assert {(b, n, float(p)) for b, n, p in bands} == {
-        ("le33", 2, 85.0),
-        ("33to60", 1, 120.0),
-        ("gt60", 1, 150.0),
-    }
+    # A2는 구간마다 2·1·1건이라 후보 기준(3건) 미만 구간은 통계를 두지 않는다.
+    assert bands == []
 
 
 def test_display_name_falls_back_to_dong_jibun_and_type(world):
@@ -349,6 +352,7 @@ def scored(world):
     path = write_graph(world.tmp / "commute_graph_v1.json")
     graph = load_graph(path)
     compute_dong_scores(world.conn, station_points(graph), "test", expected_dongs=3)
+    world.conn.commit()
     return world, graph, file_sha256(path)
 
 
@@ -374,7 +378,7 @@ def _points_rows(conn) -> tuple[list, list]:
 def test_station_walk_is_stored_only_for_buildings_with_coordinates(scored):
     w, graph, sha = scored
 
-    result = compute_building_points(w.conn, graph, sha)
+    result = _points(w, graph, sha)
     walks, _ = _points_rows(w.conn)
 
     assert result.buildings == 3
@@ -393,7 +397,7 @@ def test_station_walk_is_stored_only_for_buildings_with_coordinates(scored):
 def test_scores_are_s3_scores_of_the_same_point(scored):
     w, graph, sha = scored
 
-    compute_building_points(w.conn, graph, sha)
+    _points(w, graph, sha)
     _, scores = _points_rows(w.conn)
     expected = score_points(w.conn, _geom_points(w.conn), station_points(graph))
 
@@ -418,25 +422,25 @@ def test_scores_are_s3_scores_of_the_same_point(scored):
 def test_point_chunks_give_the_same_rows_and_are_capped(scored):
     w, graph, sha = scored
 
-    small = compute_building_points(w.conn, graph, sha, chunk_size=1)
+    small = _points(w, graph, sha, chunk_size=1)
     rows = _points_rows(w.conn)
-    full = compute_building_points(w.conn, graph, sha)
+    full = _points(w, graph, sha)
 
     assert (small.chunks, full.chunks) == (3, 1)
     assert _points_rows(w.conn) == rows  # 다시 계산해도 행이 늘지 않는다
     for bad in (0, MAX_POINT_CHUNK + 1):
         with pytest.raises(ValueError, match="chunk_size"):
-            compute_building_points(w.conn, graph, sha, chunk_size=bad)
+            _points(w, graph, sha, chunk_size=bad)
 
 
 def test_points_refuse_to_run_without_dong_scores_and_keep_old_rows(scored):
     w, graph, sha = scored
-    compute_building_points(w.conn, graph, sha)
+    _points(w, graph, sha)
     w.conn.execute("DELETE FROM dong_score")
     w.conn.commit()
 
     with pytest.raises(ValueError, match="dong_score"):
-        compute_building_points(w.conn, graph, sha)
+        _points(w, graph, sha)
 
     assert _count(w.conn, "building_score") == 3
 
@@ -447,7 +451,7 @@ def test_points_refuse_to_run_without_dong_scores_and_keep_old_rows(scored):
 def test_report_counts_candidates_and_the_apartment_match_rate(scored):
     w, graph, sha = scored
     before = building_report(w.conn)
-    compute_building_points(w.conn, graph, sha)
+    _points(w, graph, sha)
 
     report = building_report(w.conn)
 
@@ -548,3 +552,71 @@ def test_api_role_reads_building_tables_but_cannot_write(migrated_db):
             assert _count(c, table) == 0
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(f"DELETE FROM {table}")  # noqa: S608
+
+
+# ── 동시 실행·트랜잭션·키 일관성(DB 리뷰) ─────────────────────
+
+
+def test_building_load_waits_for_a_running_rent_load(world):
+    # 월세 적재(S1b)가 같은 advisory lock을 쥐고 있으면 그 사이 rent_contract를 읽지 않는다.
+    with psycopg.connect(world.dsn) as rent_loader, rent_loader.transaction():
+        rent_loader.execute("SELECT pg_advisory_xact_lock(hashtext('seoul-rent'))")
+        world.conn.execute("SET lock_timeout = '300ms'")
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            _load(world)
+
+    assert _count(world.conn, "building") == 0
+
+
+def test_points_run_refuses_while_another_points_run_is_going(scored):
+    w, graph, sha = scored
+    with psycopg.connect(w.dsn, autocommit=True) as other:
+        other.execute("SELECT pg_advisory_lock(hashtext('building'))")
+        with pytest.raises(RuntimeError, match="점수 계산"):
+            _points(w, graph, sha)
+
+    assert _points(w, graph, sha).buildings == 3  # 잠금을 풀면 다시 돈다
+
+
+def test_failed_chunk_keeps_the_previous_rows_of_later_buildings(scored, monkeypatch):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    w.conn.execute("UPDATE building_score SET inputs_version = 'old'")
+    calls = []
+
+    def flaky(conn, points, stations):
+        calls.append(points)
+        if len(calls) == 2:
+            raise RuntimeError("두 번째 묶음 실패")
+        return score_points(conn, points, stations)
+
+    monkeypatch.setattr("sari.data.buildings.score_points", flaky)
+    with pytest.raises(RuntimeError, match="두 번째"):
+        _points(w, graph, sha, chunk_size=1)
+
+    versions = dict(w.conn.execute("SELECT building_key, inputs_version FROM building_score"))
+    assert versions[A1] != "old"  # 첫 묶음은 새 값으로 바뀌었다
+    assert versions[A2] == versions[A4] == "old"  # 나머지는 지우지 않고 예전 값 그대로
+    assert _count(w.conn, "building_station_walk") == 9
+
+
+def test_loads_refuse_a_connection_with_an_open_transaction(scored):
+    w, graph, sha = scored
+    w.conn.execute("SELECT 1")  # 묵시적 트랜잭션이 열린다
+
+    with pytest.raises(ValueError, match="트랜잭션"):
+        load_buildings(w.conn, w.raw_root)
+    with pytest.raises(ValueError, match="트랜잭션"):
+        compute_building_points(w.conn, graph, sha)
+    w.conn.rollback()
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["san = NOT san", "main_no = main_no + 1", "sub_no = 9", "housing_type = '오피스텔'"],
+)
+def test_building_key_must_match_its_columns(world, change):
+    _load(world)
+
+    with pytest.raises(psycopg.errors.CheckViolation), world.conn.transaction():
+        world.conn.execute(f"UPDATE building SET {change} WHERE building_key = %s", (R1,))  # noqa: S608

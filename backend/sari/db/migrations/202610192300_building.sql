@@ -43,6 +43,12 @@ CREATE TABLE building (
   match_confidence text CHECK (match_confidence IN ('high', 'medium')),
   -- 좌표를 못 붙인 아파트의 사유(보고서용). 다른 유형은 좌표를 찾지 않으므로 NULL이다.
   match_miss       text CHECK (match_miss IN ('no_complex', 'ambiguous_jibun', 'point_outside_beop')),
+  -- 키와 열이 어긋나지 않게 한다(필지구분·본번·부번·유형).
+  CHECK (san = (substr(building_key, 11, 1) = '2')
+         AND main_no = substr(building_key, 12, 4)::integer
+         AND sub_no = substr(building_key, 16, 4)::integer),
+  CHECK (right(building_key, 3) = CASE housing_type WHEN '아파트' THEN 'apt'
+                                  WHEN '오피스텔' THEN 'off' ELSE 'row' END),
   CHECK ((adm_cd10 IS NULL) = (adm_source = 'shared_beop')),
   CHECK (adm_source <> 'point_in_polygon' OR geom IS NOT NULL),
   CHECK (geom IS NULL OR housing_type = '아파트'),  -- D1
@@ -59,7 +65,8 @@ CREATE TABLE building_dong (
 );
 CREATE INDEX building_dong_adm_idx ON building_dong (adm_cd10);
 
--- 건물 × 면적 구간별 월세 신규 계약 통계(rent_stats와 같은 기간). n은 표본 수일 뿐 인기 지표가 아니다.
+-- 건물 × 면적 구간별 월세 신규 계약 통계(rent_stats와 같은 기간). 계약이 후보 기준(3건) 미만인
+-- 구간은 두지 않는다(1건의 "중앙값"을 보이지 않게). n은 표본 수일 뿐 인기 지표가 아니다.
 CREATE TABLE building_stats (
   building_key    text NOT NULL REFERENCES building (building_key) ON DELETE CASCADE,
   area_band       text NOT NULL CHECK (area_band IN ('le33', '33to60', 'gt60')),
