@@ -1,55 +1,93 @@
+/* 색·간격 토큰과 기본값. 화면 구성은 app.css. */
 :root {
   --color-bg: #f7f5f0;
+  --color-surface: #fffdf8;
   --color-text: #1d1b16;
   --color-muted: #5e5a50;
+  --color-line: #d8d1c2;
+  --color-strong-line: #1d1b16;
+  --color-accent: #1f4fbf;
+  --color-on-accent: #ffffff;
   --color-ok-bg: #dff3e4;
   --color-ok-text: #14532d;
   --color-error-bg: #fde2e1;
   --color-error-text: #7f1d1d;
+  --color-warn-bg: #fbeadf;
+  --color-warn-text: #8a3b12;
+
+  /* 네 가지 중요도 항목. 슬라이더·비중 막대·점수 막대가 같은 색을 쓴다. */
+  --factor-cost: #b4441f;
+  --factor-commute: #0f7a3d;
+  --factor-station: #1f5fbf;
+  --factor-amenity: #946500;
+
+  /* 점수 5단계(지도 색과 같은 순서). 순위 배지 테두리에 쓴다. */
+  --bucket-0: #c9c2b2;
+  --bucket-1: #9cc9ae;
+  --bucket-2: #5fae82;
+  --bucket-3: #2f8a5c;
+  --bucket-4: #0e6a41;
+
   --space: clamp(1rem, 0.8rem + 1vw, 2rem);
-  font-family: 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, sans-serif;
+  --radius: 0.5rem;
+  --duration: 240ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  font-family: 'Pretendard', 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', system-ui,
+    sans-serif;
+  line-height: 1.55;
   color: var(--color-text);
   background: var(--color-bg);
+  word-break: keep-all;
+  -webkit-text-size-adjust: 100%;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-bg: #16150f;
+    --color-bg: #15140f;
+    --color-surface: #1f1d17;
     --color-text: #f1eee6;
     --color-muted: #b7b2a5;
+    --color-line: #3d392f;
+    --color-strong-line: #f1eee6;
+    --color-accent: #8ab4ff;
+    --color-on-accent: #10213f;
     --color-ok-bg: #12351f;
     --color-ok-text: #bbf7d0;
     --color-error-bg: #3f1514;
     --color-error-text: #fecaca;
+    --color-warn-bg: #3a2114;
+    --color-warn-text: #ffc29e;
+
+    --factor-cost: #ff8f66;
+    --factor-commute: #5cd28c;
+    --factor-station: #8ab4ff;
+    --factor-amenity: #e8b54a;
+
+    --bucket-0: #4a4538;
+    --bucket-1: #3d6b52;
+    --bucket-2: #3f9a6c;
+    --bucket-3: #5cc28c;
+    --bucket-4: #8ee6b1;
   }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
   min-height: 100vh;
-}
-
-.shell {
-  max-width: 40rem;
-  margin: 0 auto;
-  padding: var(--space);
-}
-
-h1 {
-  font-size: clamp(2rem, 1.4rem + 3vw, 3.5rem);
-  letter-spacing: -0.03em;
-  margin: 0 0 0.25rem;
-}
-
-.tagline {
-  color: var(--color-muted);
-  margin: 0 0 var(--space);
+  background: var(--color-bg);
 }
 
 .badge {
   display: inline-block;
-  padding: 0.4rem 0.75rem;
-  border-radius: 0.5rem;
+  margin: 0;
+  padding: 0.25rem 0.6rem;
+  border-radius: var(--radius);
   font-weight: 600;
 }
 
@@ -61,4 +99,13 @@ h1 {
 .badge-error {
   background: var(--color-error-bg);
   color: var(--color-error-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }

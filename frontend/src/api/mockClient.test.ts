@@ -1,13 +1,11 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
 import { createMockRecommend, VALIDATION_ERROR_FIXTURE } from './mockClient'
 import type { AreaRequest } from './types'
 
 const recommend = createMockRecommend(0)
-const geojson = JSON.parse(
-  readFileSync(new URL('../../public/data/adm_dong_20260701.geojson', import.meta.url), 'utf8'),
-) as { features: { properties: { adm_cd10: string; name: string } }[] }
+const geojson = JSON.parse(geoRaw) as { features: { properties: { adm_cd10: string; name: string } }[] }
 const DONG_NAMES = new Map(geojson.features.map((f) => [f.properties.adm_cd10, f.properties.name]))
 
 // 부록 B 페르소나 입력

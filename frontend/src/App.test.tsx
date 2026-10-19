@@ -1,16 +1,12 @@
-import { readFileSync } from 'node:fs'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
 import App from './App'
 import { createMockRecommend, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
 import type { RecommendAreas } from './api/types'
 
-const GEO_ATTRIBUTION = (
-  JSON.parse(readFileSync(new URL('../public/data/adm_dong_20260701.geojson', import.meta.url), 'utf8')) as {
-    attribution: string
-  }
-).attribution
+const GEO_ATTRIBUTION = (JSON.parse(geoRaw) as { attribution: string }).attribution
 
 beforeEach(() => {
   // 푸터의 /health 확인은 이 테스트의 관심사가 아니다.
@@ -72,7 +68,7 @@ describe('App shell', () => {
     expect(screen.getByText('통근시간은 지하철 기준')).toBeInTheDocument()
     const footer = screen.getByRole('contentinfo')
     expect(within(footer).getByText(GEO_ATTRIBUTION)).toBeInTheDocument()
-    expect(within(footer).getByText(/공공누리/)).toBeInTheDocument()
+    expect(footer).toHaveTextContent('공공누리 제1유형')
     expect(within(footer).getByRole('status')).toHaveTextContent(/API/)
   })
 
