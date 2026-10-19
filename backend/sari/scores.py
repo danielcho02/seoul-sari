@@ -13,8 +13,10 @@ measure_points를 거치므로 같은 위치면 같은 점수가 나온다.
 import json
 import logging
 import math
+from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import NewType
 
 import psycopg
 
@@ -41,6 +43,13 @@ WEIGHTS = {"walk": 0.40, "stations": 0.15, "lines": 0.20, "bus": 0.25}
 REP_NO_STORE = "no_store_600m"
 REP_FAR_STATION = "station_over_2km"
 REP_FAR_STATION_M = 2000
+
+# 임의 좌표 점수는 배치 작업이다(S6a가 건물 점수를 미리 계산해 저장한다). 한 번에 이만큼씩
+# 나눠 부른다. 문장 하나가 짧게 끝나야 Lambda·statement_timeout 안에 든다.
+MAX_POINTS_PER_CALL = 5000
+
+# 카테고리 → 행정동 개수 분포(오름차순). sort_reference로만 만든다.
+SortedReference = NewType("SortedReference", dict[str, list[int]])
 
 
 @dataclass(frozen=True)
@@ -79,9 +88,8 @@ class PointScore:
 class DongScoreReport:
     dongs: int
     zero_by_category: dict[str, list[str]]  # 자료가 있는 카테고리 → 600m 안 시설이 0인 행정동
-    inactive_categories: list[
-        str
-    ]  # 서울 전체가 0이라 평균에서 뺀 카테고리(inputs_version에도 남김)
+    # 서울 전체가 0이라 평균에서 뺀 카테고리(inputs_version에도 남김)
+    inactive_categories: list[str]
     inputs_version: str
 
 
@@ -105,27 +113,32 @@ class RepPointProposal:
 # ── 순수 함수 ──────────────────────────────────────────────
 
 
-def percentile(value: int, reference: Sequence[int]) -> float:
-    """기준 분포에서 value 이하 비율 × 100. 동률은 모두 같은 (가장 높은) 순위를 받는다.
+def sort_reference(reference: Mapping[str, Iterable[int]]) -> SortedReference:
+    """카테고리별 기준 분포를 한 번만 정렬한다. 점마다 427개를 훑지 않고 이분 탐색한다."""
+    return SortedReference({c: sorted(reference.get(c, ())) for c in CATEGORIES})
 
-    0건은 기준 분포와 상관없이 0점이다(시설이 없으면 편의도 없다).
+
+def percentile(value: int, sorted_reference: Sequence[int]) -> float:
+    """오름차순 기준 분포에서 value 이하 비율 × 100(= 100 × #{r ≤ value} / n).
+
+    동률은 모두 같은 (가장 높은) 순위를 받는다. 0건은 기준 분포와 상관없이 0점이다
+    (시설이 없으면 편의도 없다).
     """
-    if value <= 0 or not reference:
+    if value <= 0 or not sorted_reference:
         return 0.0
-    return 100.0 * sum(r <= value for r in reference) / len(reference)
+    return 100.0 * bisect_right(sorted_reference, value) / len(sorted_reference)
 
 
-def _active(reference: Mapping[str, Sequence[int]]) -> list[str]:
+def _active(reference: SortedReference) -> list[str]:
     """기준 분포에 시설이 하나라도 있는 카테고리. 나머지는 자료가 없어 모르는 카테고리다."""
-    return [c for c in CATEGORIES if any(reference.get(c, ()))]
+    # 개수는 0 이상이고 오름차순이라 마지막 값만 보면 된다.
+    return [c for c in CATEGORIES if (values := reference.get(c)) and values[-1] > 0]
 
 
-def amenity_score(
-    counts: Mapping[str, int], reference: Mapping[str, Sequence[int]]
-) -> float | None:
+def amenity_score(counts: Mapping[str, int], reference: SortedReference) -> float | None:
     """카테고리별 백분위의 평균. 서울 전체가 0인 카테고리는 정보가 없으므로 평균에서 뺀다.
 
-    남는 카테고리가 없으면 0점이 아니라 None(모름)이다.
+    남는 카테고리가 없으면 0점이 아니라 None(모름)이다. reference는 sort_reference로 만든다.
     """
     active = _active(reference)
     if not active:
@@ -275,7 +288,9 @@ def compute_dong_scores(
     _check_inputs(conn, stations, expected_dongs)
     points = _dong_rep_points(conn)
     measured = measure_points(conn, points, stations)
-    reference = {c: [m.counts.get(c, 0) for m in measured.values()] for c in CATEGORIES}
+    reference = sort_reference(
+        {c: [m.counts.get(c, 0) for m in measured.values()] for c in CATEGORIES}
+    )
     active = _active(reference)
     inactive = [c for c in CATEGORIES if c not in active]
     snapshots = conn.execute(
@@ -326,12 +341,20 @@ def score_points(
     points: Sequence[tuple[str, float, float]],
     stations: Sequence[StationPoint],
 ) -> dict[str, PointScore]:
-    """임의 좌표(건물 등)의 점수. 생활편의 백분위는 dong_score의 행정동 분포를 기준으로 한다."""
+    """임의 좌표(건물 등)의 점수. 생활편의 백분위는 dong_score의 행정동 분포를 기준으로 한다.
+
+    배치 작업이다. S6a가 건물 점수를 미리 계산해 저장하고, S6b API는 요청마다 부르지 않고
+    저장된 점수를 읽는다. 한 번에 MAX_POINTS_PER_CALL개까지 나눠서 부른다.
+    """
+    if len(points) > MAX_POINTS_PER_CALL:
+        raise ValueError(
+            f"점 {len(points)}개를 한 번에 낼 수 없다. {MAX_POINTS_PER_CALL}개씩 나눠서 부른다"
+        )
     stored = conn.execute("SELECT amenity_counts FROM dong_score").fetchall()
     if not stored:
         raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
     # 자료가 없던 카테고리는 null로 저장돼 있다. 0으로 읽으면 기준 분포가 모두 0이라 빠진다.
-    reference = {c: [row[0].get(c) or 0 for row in stored] for c in CATEGORIES}
+    reference = sort_reference({c: [row[0].get(c) or 0 for row in stored] for c in CATEGORIES})
     return {
         key: PointScore(
             amenity_score(m.counts, reference), transit_score(m.transit), m.counts, m.transit
