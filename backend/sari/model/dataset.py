@@ -30,14 +30,15 @@ BUILDING_FEATURES = ("station_walk_min", "build_year")  # S6a가 건물 키별�
 
 _CONTRACTS = (
     "SELECT beop_cd10, housing_type, jibun_main, jibun_sub, floor, build_year, area_m2::float8,"
-    " deposit_man, rent_man, contract_date FROM rent_contract WHERE rent_kind = 'wolse'"
+    " deposit_man, rent_man, contract_date FROM rent_contract"
+    " WHERE rent_kind = 'wolse' AND new_renewal = '신규'"
     " ORDER BY contract_date, natural_key"
 )
 _RATES = "SELECT month, size_band, rate_pct::float8 FROM conversion_rate WHERE region = '서울'"
 
 
 def load_contracts(conn: psycopg.Connection) -> pd.DataFrame:
-    """정제된 신규 월세 계약(S1b rent_contract). 전세는 읽지 않는다."""
+    """신규 월세 계약만 읽는다. 전세·갱신·신규갱신 빈 값은 뺀다(데이터 규칙 4)."""
     return pd.DataFrame(conn.execute(_CONTRACTS).fetchall(), columns=list(CONTRACT_COLUMNS))
 
 

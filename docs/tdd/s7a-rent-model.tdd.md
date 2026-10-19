@@ -33,6 +33,12 @@
 | DB에서 월세 계약(전세 제외)과 전환율을 읽는다. 전환율이 비면 CLI가 실패한다 | 데이터 계약 | `test_db_reader_returns_wolse_contracts_and_rates`, `test_cli_fails_loudly_when_conversion_rate_is_not_loaded` |
 | API는 scikit-learn·pandas를 import하지 않는다 | 3장 Lambda 패키지 한도 | `test_api_does_not_import_the_model_stack` |
 | 합성 데이터는 rent_contract 모양이고, 2025-09-30부터 건수가 절반 수준이며, seed가 같으면 같다 | 데이터 규칙 4 | `test_synthetic_rows_look_like_rent_contract`, `test_synthetic_counts_drop_to_about_half_from_2025_09_30`, `test_synthetic_generator_is_seeded` |
+| 결정은 내보내는 모집단(건물 키가 있는 시험 행)으로 재고, 표본 30건 이상 유형에서 모델이 기준선보다 나쁘면 기준선 | 리뷰 H2 | `test_structured_world_adopts_the_model`, `test_a_housing_type_where_the_model_loses_is_reported` |
+| 미완성 최근 달은 내보내기 바이트를 바꾸지 못하고, 다시 학습은 시험 기간까지 쓰며, 최근 12개월에 계약이 있는 건물만 내보낸다 | 리뷰 H1 | `test_export_ignores_incomplete_recent_months_and_refits_on_all_complete_months` |
+| 기준선으로 결정되면 `source = baseline` 예측을 내보내고 보증금 단계마다 오르지 않는다 | 리뷰 H1, D5 기본 경로 | `test_baseline_decision_exports_baseline_predictions` |
+| 내보내기에 입력 지문(행 수·첫·마지막 계약일·sha256)과 sklearn·numpy·pandas 버전을 남기고, 내용이 다른 스냅샷을 `--force` 없이 덮어쓰지 않는다(같은 내용은 그대로) | 리뷰 H3 | `test_export_records_an_input_fingerprint`, `test_export_refuses_to_overwrite_a_different_snapshot` |
+| 기준선 MAE 0 이하, 결정 시험 행 100건 미만, 마지막 계약일이 as-of보다 31일 넘게 이르면 결정하지 않고 실패한다 | 리뷰 M2 | `test_decision_fails_closed_without_a_positive_baseline_mae`, `test_evaluation_fails_closed_with_too_few_test_rows`, `test_evaluation_fails_closed_when_data_stops_long_before_as_of` |
+| DB에서 갱신·신규갱신 빈 값 계약은 읽지 않는다 | 리뷰 M5, 데이터 규칙 4 | `test_db_reader_returns_wolse_contracts_and_rates` |
 | 거래 건수를 인기 지표·특징으로 쓰지 않는다 | 데이터 규칙 4 | 리뷰 항목. 특징 목록(`FEATURES`)에 건수가 없다 |
 
 ## TDD 증거
@@ -49,6 +55,11 @@
 4. pyright(`2c9d8f2`): `uv run --group model pyright sari`가 18개 오류(pandas 3 인라인 타입: `frame[mask]`가 `Series | DataFrame`, `.any()`가 `Series | bool` 등)에서 0개가 됐다. `# type: ignore` 없이 `.loc`, `bool()`, numpy 배열로 고쳤다.
 5. 전체: `uv run --group model pytest --cov=sari --cov-report=term-missing --cov-fail-under=80` → 131개 통과, 전체 92.95%. `dataset.py` 97%, `rent_model.py` 97%, `synthetic.py` 100%. 덮지 않은 줄은 빈 계약 입력, 건물 키 중복 오류, 학습에 없던 전환율 구간 오류, 기준선 내보내기 분기, `__main__`이다.
 
+6. MLE 리뷰(`ecc:mle-reviewer`, HEAD `09787fe`): CRITICAL 0, HIGH 3(H1 내보내기 누설 방지 무검증, H2 결정 모집단·유형 점검, H3 입력 버전·덮어쓰기), MEDIUM 6, LOW 3, 판정 BLOCK.
+   - RED(`c094081`): M2 테스트 3개 `DID NOT RAISE ValueError`, M5 `assert [55, 60, 65] == [55]`, 모듈 수집 단계 `ImportError: building_slices_that_regress`.
+   - GREEN: `tests/test_rent_model.py` 43개 통과. 전체 139개 통과, 커버리지 93.26%, pyright 0, ruff 통과. L2(threadpoolctl을 `model` 그룹에 선언)·L3(CLAUDE.md `uv sync --group model`)도 고쳤다. `requirements.txt`는 그대로다.
+   - 합성 seed 7 결정 지표(건물 행 322건): 모델 MAE 8.44, 기준선 15.00 → 모델. 기준선 가정 세계: 9.17 vs 9.07, 아파트·오피스텔 악화 → 기준선.
+
 ## 가정
 
 - 원본 수집일(`--as-of`)은 S1b 스냅샷 manifest의 `collected`다. 통계와 같은 "최근 2개월 제외" 규칙을 쓴다.
@@ -57,6 +68,17 @@
 - 시험 기간 계약의 계약월은 학습 범위 밖이라 트리가 마지막 학습 달처럼 다룬다. 계약월 자체는 예측 시점에 아는 값이다.
 
 ## 남은 일
+
+리뷰 후속(MEDIUM·LOW, 이번 PR에서 고치지 않음):
+
+- M1 내보내기 점검: 빈 격자·NaN·inf면 실패, 0으로 잘린 높은 보증금 예측 표시(`extrapolated`), 기준선 대체 수준 열
+- M3 기준선 창: 기준선 중앙값을 S1b와 같은 12개월로, 학습 기간 상한(24개월) 두기. 합성 데이터에서는 효과를 확인하지 못했다
+- M4 전환율 신선도: 이어 쓰는 기간 상한(약 3개월), 쓴 전환율 달을 보고서에 기록, 기준선 전환율을 학습 행이 아니라 `conversion_rate` 표에서 가져오기
+- M6 S6a 건물 표 연결 시 매칭률 기록, 거의 0이면 실패
+- L1 `train` 명령: 아무것도 남기지 않고 학습 적합도만 보여 준다. 빼거나 시험 지표를 보이게 한다
+- 코드 SHA를 보고서에 넣기(지금은 입력 지문·라이브러리 버전만 있다)
+
+실데이터 쪽:
 
 - 실데이터 실행과 모델 카드 수치 교체(`docs/eval/rent-model.md`)
 - R-ONE 전환율 수집·`conversion_rate` 적재(테이블만 있다)

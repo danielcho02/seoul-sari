@@ -10,11 +10,12 @@ uv run python -m sari.model.rent_model train|evaluate|export --as-of <수집일>
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import os
 from dataclasses import asdict, dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -25,8 +26,9 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 
 from sari.data.adm_dong import REPO_ROOT
 from sari.data.rent import EXCLUDE_RECENT_MONTHS, MIN_SAMPLE, WINDOW_MONTHS, stats_period
-from sari.data.snapshot import write_snapshot
+from sari.data.snapshot import MANIFEST, write_snapshot
 from sari.model.dataset import (
+    CONTRACT_COLUMNS,
     DEPOSIT,
     FEATURES,
     TARGET,
@@ -47,6 +49,9 @@ SOURCE = "rent-model"
 MODEL, BASELINE = "model", "baseline"
 MIN_GAIN = 0.10  # 시험 MAE가 기준선보다 이만큼 이상 낮아야 모델을 쓴다(plan S7a)
 DEPOSIT_STEPS = (500, 1000, 2000, 3000, 5000)  # 내보내는 기준 보증금(만원)
+MIN_TEST_ROWS = 100  # 결정에 쓰는 시험 건수 하한. 몇 건으로 결정이 뒤집히지 않게 한다
+MIN_SLICE_N = 30  # 유형별로 모델이 기준선보다 나쁜지 볼 표본 하한(S1b 대체 기준과 같다)
+MAX_DATA_LAG = timedelta(days=31)  # 마지막 계약일이 as_of보다 이보다 이르면 오래된 DB다
 EXPORT_COLUMNS = (
     "building_key", "beop_cd10", "housing_type", "area_band", DEPOSIT, "rent_pred_man", "source",
 )  # fmt: skip
@@ -139,7 +144,18 @@ def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
 
 def decide(model_mae: float, baseline_mae: float, min_gain: float = MIN_GAIN) -> str:
     """시험 MAE가 기준선보다 min_gain 이상 낮을 때만 모델을 쓴다. 아니면 기준선(D5 기본 경로)."""
+    if not baseline_mae > 0:  # NaN도 걸린다
+        raise ValueError(f"기준선 MAE가 양수가 아니다({baseline_mae}). 시험 데이터를 확인한다")
     return MODEL if model_mae <= (1 - min_gain) * baseline_mae else BASELINE
+
+
+def building_slices_that_regress(
+    by_type: dict[str, dict[str, float]], min_n: int = MIN_SLICE_N
+) -> list[str]:
+    """표본이 min_n 이상인데 모델 MAE가 기준선보다 큰 유형. 하나라도 있으면 기준선을 쓴다."""
+    return sorted(
+        t for t, s in by_type.items() if s["n"] >= min_n and s["model_mae"] > s["baseline_mae"]
+    )
 
 
 @dataclass(frozen=True)
@@ -147,26 +163,52 @@ class Evaluation:
     periods: Periods
     n_train: int
     n_test: int
+    n_gate: int  # 결정에 쓴 시험 건수: 건물 키가 있는 행(내보내는 모집단, 단독다가구 제외)
     model: dict[str, float]
     baseline: dict[str, float]
     decision: str
-    by_type: dict[str, dict[str, float]]  # 유형별 n·MAE(오류 분석용. 결정에는 전체 MAE만 쓴다)
+    by_type: dict[str, dict[str, float]]  # 결정 모집단의 유형별 n·MAE
+    regressed: list[str]  # 모델이 기준선보다 나쁜 유형(있으면 결정은 기준선)
 
 
 def evaluate(frame: pd.DataFrame, as_of: date, config: ModelConfig = DEFAULT_CONFIG) -> Evaluation:
-    """학습 기간으로 모델·기준선을 학습해 시험 기간 MAE·MAPE를 재고 결정 규칙을 적용한다."""
+    """학습 기간으로 모델·기준선을 학습해 시험 기간 MAE·MAPE를 재고 결정 규칙을 적용한다.
+
+    결정은 내보내는 모집단(건물 키가 있는 시험 행)으로 잰다. 데이터가 as_of보다 한참 앞에서
+    끝나거나 시험 건수가 MIN_TEST_ROWS보다 적으면 결정하지 않고 실패한다.
+    """
+    latest = str(frame["contract_date"].to_numpy().max())[:10]
+    if latest < (as_of - MAX_DATA_LAG).isoformat():
+        raise ValueError(f"마지막 계약일 {latest}이 --as-of {as_of}보다 한 달 넘게 이르다")
     periods = split_periods(as_of)
     train, test = split(frame, periods)
-    y = test[TARGET].to_numpy(dtype="float64")
-    by_model = predict_model(fit_model(train, config), test)
-    by_baseline = fit_baseline(train, config.baseline_min_n).predict(test)
-    scored = test.assign(model=np.abs(y - by_model), baseline=np.abs(y - by_baseline))
+    gate = test.loc[test["building_key"].notna()]
+    if len(gate) < MIN_TEST_ROWS:
+        raise ValueError(f"결정에 쓸 시험 건수 {len(gate)}가 {MIN_TEST_ROWS}보다 적다")
+    y = gate[TARGET].to_numpy(dtype="float64")
+    by_model = predict_model(fit_model(train, config), gate)
+    by_baseline = fit_baseline(train, config.baseline_min_n).predict(gate)
+    scored = gate.assign(model=np.abs(y - by_model), baseline=np.abs(y - by_baseline))
     by_type = {
         str(t): {"n": len(g), "model_mae": g["model"].mean(), "baseline_mae": g["baseline"].mean()}
         for t, g in scored.groupby("housing_type")
     }
     m, b = metrics(y, by_model), metrics(y, by_baseline)
-    return Evaluation(periods, len(train), len(test), m, b, decide(m["mae"], b["mae"]), by_type)
+    regressed = building_slices_that_regress(by_type)
+    decision = BASELINE if regressed else decide(m["mae"], b["mae"])
+    return Evaluation(periods, len(train), len(test), len(gate), m, b, decision, by_type, regressed)
+
+
+def _fingerprint(full: pd.DataFrame) -> dict[str, object]:
+    """다시 학습에 쓴 입력의 지문. rent_contract는 바뀌므로 같은 입력이었는지 나중에 확인한다."""
+    cols = [*CONTRACT_COLUMNS, "rate_pct", "station_walk_min"]
+    data = full.loc[:, cols].to_csv(index=False, lineterminator="\n").encode()
+    return {
+        "rows": len(full),
+        "first_contract": str(full["contract_date"].to_numpy().min())[:10],
+        "last_contract": str(full["contract_date"].to_numpy().max())[:10],
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
 
 
 def _grid(full: pd.DataFrame, as_of: date) -> pd.DataFrame:
@@ -197,9 +239,17 @@ def _grid(full: pd.DataFrame, as_of: date) -> pd.DataFrame:
 
 
 def export(
-    frame: pd.DataFrame, as_of: date, root: Path, config: ModelConfig = DEFAULT_CONFIG
+    frame: pd.DataFrame,
+    as_of: date,
+    root: Path,
+    config: ModelConfig = DEFAULT_CONFIG,
+    *,
+    force: bool = False,
 ) -> Path:
-    """평가로 고른 쪽을 완전한 달 전체로 다시 학습해 `<root>/derived/rent-model/<as_of>/`에 쓴다."""
+    """평가로 고른 쪽을 완전한 달 전체로 다시 학습해 `<root>/derived/rent-model/<as_of>/`에 쓴다.
+
+    같은 폴더에 내용이 다른 스냅샷이 있으면 force 없이는 덮어쓰지 않는다(적재기가 읽었을 수 있다).
+    """
     result = evaluate(frame, as_of, config)
     full = frame.loc[frame["contract_date"] <= pd.Timestamp(result.periods.test_end)]
     grid = _grid(full, as_of)
@@ -214,18 +264,29 @@ def export(
         "config": asdict(config),
         "features": list(FEATURES),
         "deposit_steps": list(DEPOSIT_STEPS),
-        "sklearn": sklearn.__version__,
+        "input": _fingerprint(full),
+        "versions": {
+            "sklearn": sklearn.__version__,
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+        },
     }
+    files = {
+        "predictions.csv": csv.encode(),
+        "evaluation.json": json.dumps(report, ensure_ascii=False, indent=2, default=str).encode(),
+    }
+    folder = root / "derived" / SOURCE / as_of.isoformat()
+    if (folder / MANIFEST).exists():
+        old = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))["files"]
+        if old == {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}:
+            return folder
+        if not force:
+            raise FileExistsError(f"{folder}에 다른 예측이 있다. 바꾸려면 --force")
     return write_snapshot(
         root,
         SOURCE,
         as_of,
-        {
-            "predictions.csv": csv.encode(),
-            "evaluation.json": json.dumps(
-                report, ensure_ascii=False, indent=2, default=str
-            ).encode(),
-        },
+        files,
         source_url="sari.model.rent_model (rent_contract, conversion_rate)",
         base_date=result.periods.test_end.isoformat(),
         row_count=len(out),
@@ -250,6 +311,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--synthetic", type=int, metavar="SEED", help="DB 대신 합성 데이터")
     parser.add_argument("--seed", type=int, default=DEFAULT_CONFIG.seed)
     parser.add_argument("--root", type=Path, default=REPO_ROOT / "data")
+    parser.add_argument("--force", action="store_true", help="다른 내보내기를 덮어쓴다")
     args = parser.parse_args(argv)
     config = replace(DEFAULT_CONFIG, seed=args.seed)
     frame = _load(args)
@@ -264,7 +326,8 @@ def main(argv: list[str] | None = None) -> None:
         result = asdict(evaluate(frame, args.as_of, config))
         logger.info("evaluation: %s", json.dumps(result, ensure_ascii=False, default=str))
     else:
-        logger.info("exported: %s", export(frame, args.as_of, args.root, config))
+        folder = export(frame, args.as_of, args.root, config, force=args.force)
+        logger.info("exported: %s", folder)
 
 
 if __name__ == "__main__":

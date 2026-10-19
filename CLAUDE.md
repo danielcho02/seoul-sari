@@ -39,7 +39,7 @@
 
 CI(`.github/workflows/ci.yml`)가 PR마다 아래 검사를 모두 돌린다. 배포는 `docs/deploy.md`.
 
-- 백엔드(`backend/`): `uv sync` · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
+- 백엔드(`backend/`): `uv sync --group model`(CI와 같다. 빼면 `sari.model` 테스트가 import 오류) · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
 - DB(로컬): `docker compose up -d db` · `uv run python -m sari.db.migrate` · 행정동 `uv run python -m sari.data.adm_dong fetch|load <스냅샷 폴더>|export-map`, 행정동↔법정동 `uv run python -m sari.data.kikmix fetch|load <스냅샷 폴더>`(adm_dong 다음에). DB 테스트는 `TEST_DATABASE_URL`이 있어야 돈다(`.env.example`). 마이그레이션 파일은 `backend/sari/db/migrations/YYYYMMDDHHMM_설명.sql`
 - 예상 월세 모델(S7a, 로컬 배치 전용): `uv sync --group model` · `uv run python -m sari.model.rent_model train|evaluate|export --as-of <원본 수집일>`(DB는 `DATABASE_URL`, `--synthetic <seed>`면 합성 데이터). 결과는 `data/derived/rent-model/<수집일>/`. scikit-learn·pandas는 `model` 그룹에만 있고 `requirements.txt`(API Lambda)에는 넣지 않는다. 모델 카드 `docs/eval/rent-model.md`
 - 의존성을 바꾸면: `uv export --no-dev --no-hashes --no-emit-project -o requirements.txt`(SAM 빌드용, CI가 일치를 검사한다)
