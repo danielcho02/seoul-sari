@@ -27,7 +27,7 @@
 | `backend/sari/eval/kpi.py` | KPI 1~3, 지배 비율, 부트스트랩 95% 신뢰구간, 판정, R-ONE·법정 상한 두 시나리오 요약 |
 | `backend/sari/eval/charts.py` | Vega-Lite 명세 4개(그리지 않는다) |
 | `backend/sari/eval/run.py` | 역↔행정동·구 인접(PostGIS), 예산 표본, 엔진(API와 같은 함수), CSV/JSON 내보내기, 명령행 |
-| `backend/tests/test_eval_*.py` | 5개 파일, 87개 테스트 |
+| `backend/tests/test_eval_*.py` | 5개 파일, 96개 테스트 |
 | `docs/eval/kpi-protocol.md` | 사전 등록 계획서(D6 조건, 판정 기준, 위협 요인, 참가자 절차·동의, 서명표) |
 
 ## 4. 작업별 RED → GREEN 기록
@@ -37,6 +37,8 @@
 | `9e36d49` | RED | `uv run pytest tests/test_eval_fare.py … tests/test_eval_run.py` | 수집 오류 5건, 모두 `ModuleNotFoundError: No module named 'sari.eval'` |
 | `2b58609` | GREEN(일부) | `uv run pytest tests/test_eval_fare.py tests/test_eval_personas.py` | 39 통과. kpi·charts·run 테스트는 아직 RED |
 | `12d9326` | GREEN | `uv run pytest tests/test_eval_*.py` → `uv run pytest --cov=sari --cov-fail-under=80` | 87 통과 → 전체 437 통과, 커버리지 96.24% |
+| `896d905` | RED(리뷰 지적) | `uv run pytest tests/test_eval_*.py` | 13 실패 / 83 통과. 실패는 모두 아래 7장 지적 항목이다 |
+| `15bbe27` | GREEN | `uv run pytest tests/test_eval_*.py` → `uv run pytest --cov=sari --cov-fail-under=80` | 96 통과 → 전체 446 통과, 커버리지 96.29% |
 
 ## 5. 보장 목록
 
@@ -61,14 +63,39 @@
 | 17 | 차트마다 수치 축 하나·행 축 하나, 색은 검증된 테마에서만, 추정값마다 직접 라벨, 짝 없는 행은 0으로 그리지 않음, JSON으로 직렬화된다 | `test_eval_charts.py` 8개 | 단위 | PASS |
 | 18 | 예산 표본 = 통계 기간의 신규 월세 계약. 역↔폴리곤과 구 인접이 합성 폴리곤에서 손으로 센 값과 같다 | `test_budgets_are_…`, `test_world_maps_…` | 통합(DB) | PASS |
 | 19 | 합성 DB에서 실제 엔진으로 끝까지 돌고, 엔진 1위가 API 1위와 같다(12명) | `test_simulation_runs_…`, `test_engine_arm_equals_the_api_top_result`, `test_engine_picks_meet_…` | 통합(DB) | PASS |
-| 20 | CSV(Excel용 BOM)·JSON·차트 명세 내보내기와 명령행 조정용 실행 | `test_results_are_exported_…`, `test_cli_runs_a_tuning_split` | 통합(DB) | PASS |
+| 20 | CSV(Excel용 BOM)·JSON·차트 명세 내보내기와 명령행 조정용 실행 | `test_results_are_exported_…`, `test_cli_runs_a_tuning_split_and_records_the_data_vintage` | 통합(DB) | PASS |
+| 21 | 음수 시드는 거부한다(`Random(-s)` = `Random(s)`라 검증용을 우회할 수 있다). 검증용 시드는 2**40 이상이어야 한다 | `test_negative_seeds_are_rejected`(2가지), `test_heldout_seed_must_be_too_large_…` | 단위 | PASS |
+| 22 | 사전 등록 해시는 소문자 16진수 64자여야 한다(대문자·공백이면 조정용 거부가 꺼진다) | `test_settings_need_a_lowercase_hex_sha256_commitment`(3가지) | 단위 | PASS |
+| 23 | 엔진 전환율이 없으면 멈춘다. 예산 표본은 API 입력 범위 안이다 | `test_missing_engine_conversion_rate_stops_the_run`, `test_budgets_stay_inside_the_api_input_range` | 통합(DB) | PASS |
+| 24 | `summary.json`에 데이터 기준(통계 기간·계산일·엔진 전환율·예산 표본 수·그래프 sha256)이 남는다. 맞닿은 구가 없는 구는 경고한다 | `test_cli_runs_a_tuning_split_and_records_the_data_vintage` | 통합(DB) | PASS |
+| 25 | 판정 옆에 빈 추천 비율이 있다 | `test_decisions_follow_the_preregistered_rules` | 단위 | PASS |
+| 26 | 내보내기가 중간에 실패하면 폴더가 남지 않는다(검증용 "한 번만" 검사를 막지 않는다). 기준선은 행 축을 물려받지 않는다 | `test_a_failed_export_leaves_no_partial_output`, `test_every_chart_has_one_…` | 통합·단위 | PASS |
 
 E2E(Playwright)는 해당 없다. 화면 없는 배치 분석이다.
 
 ## 6. 커버리지와 남은 일
 
-- `uv run pytest --cov=sari --cov-fail-under=80`: 437 통과, 전체 96.24%. `sari/eval`은 kpi·fare·charts·baselines 100%, personas 99%, protocol 98%, run 96%다. run의 미커버 줄은 빈 DB 오류 3곳과 명령행 진입점이다.
+- `uv run pytest --cov=sari --cov-fail-under=80`: 446 통과, 전체 96.29%.
+  - `sari/eval`은 kpi·fare·charts·baselines 100%, personas 99%, protocol 98%, run 97%다.
+  - run의 미커버 줄은 빈 DB 오류 3곳, 경고 출력, 명령행 진입점이다.
 - `uv run ruff check .`, `uv run ruff format --check .`: 통과. `uv run pyright sari`: 0 errors.
 - 차트 색: dataviz `validate_palette.js`로 `#2a78d6`(라이트, 바탕 `#fcfcfb`)와 `#3987e5`(다크, 바탕 `#1a1a19`)를 검사해 ALL CHECKS PASS를 받았다(계열 하나라 CVD 쌍 검사는 해당 없음).
 - 남은 일(팀): 계획서 7장 TODO 채우기, 팀 밖 기준선 검토, 서명표, 참가자 과제 문구, 실데이터에서 30개 역·25개 구 인접 확인.
 - 남은 일(S8b): 검증용 1회 실행, 차트 그리기, 참가자 원자료 분석 코드(KPI 4, SUS, 통근 외부 정답).
+
+## 7. 코드 리뷰(python-reviewer)
+
+CRITICAL·HIGH는 없었다. MEDIUM·LOW는 아래처럼 처리했다(`896d905` RED → `15bbe27` GREEN).
+
+| 등급 | 지적 | 처리 |
+|---|---|---|
+| MEDIUM | 음수 시드는 같은 수열을 내 검증용 시드 거부를 우회한다 | 음수 시드 거부 |
+| MEDIUM | 작은 정수 시드는 해시로 되돌릴 수 있다. 해시 형식을 검사하지 않는다 | 검증용 시드 2**40 이상(`secrets.randbits(64)`로 고름), 해시는 소문자 16진수 64자 |
+| MEDIUM | 엔진 전환율이 비면 주거비 점수가 조용히 바뀐다 | 멈춘다. 엔진 전환율은 `data.engine_rate`에 남긴다(엔진은 배포본처럼 DB 최신값, KPI 1은 고정값. 계획서 2.1) |
+| MEDIUM | API가 거부할 예산의 페르소나 | 예산 표본을 API 입력 범위로 거른다 |
+| MEDIUM | `summary.json`만으로는 어떤 데이터로 돌렸는지 모른다 | `data` 블록 추가 |
+| MEDIUM | 판정이 빈 추천을 가린다 | `decisions.engine_empty_share` 추가. 빈 추천은 이미 지배 비율·KPI 3에서 실패로 센다 |
+| LOW | 실패한 내보내기가 반쯤 쓴 폴더를 남긴다 | 다 만든 뒤에 쓴다 |
+| LOW | 구 인접 허용치가 실데이터에 너무 작으면 기준선 ②가 조용히 좁아진다 | 맞닿은 구가 없는 구를 경고한다. 계획서 7장 확인 항목에도 넣었다 |
+| LOW | 기준선 층이 행 축을 물려받아 행마다 끊겨 그려질 수 있다 | 행 축을 데이터 층에만 둔다 |
+| LOW | 운임 거리는 가장 가까운 역 기준이고, 통근은 가까운 역 3개 중 가장 빠른 역 기준이다 | 모든 방법에 같은 규칙이라 그대로 두고 계획서 5장에 한계로 적었다 |
