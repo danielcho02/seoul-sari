@@ -103,6 +103,9 @@ describe('shell and input screen', () => {
     expect(guide).toHaveTextContent('공공누리 제1유형')
     expect(guide).toHaveTextContent('치안')
     expect(guide).toHaveTextContent('16:10으로 자르고 WebP로 바꿨습니다')
+    // 번들에 넣어 배포하는 글꼴(OFL-1.1)의 저작권·라이선스 고지.
+    expect(guide).toHaveTextContent('Pretendard — Copyright (c) 2021 Kil Hyung-jin, with Reserved Font Name Pretendard.')
+    expect(within(guide).getByRole('link', { name: 'SIL Open Font License 1.1' })).toHaveAttribute('href', 'https://openfontlicense.org')
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(opener).toHaveFocus()
@@ -370,7 +373,7 @@ describe('request states', () => {
     const { user } = setup(recommend)
     await search(user, { ...P1, commute: '10' })
 
-    expect(await within(stage()).findByText('통근시간 안 동네가 없어요')).toBeInTheDocument()
+    await waitFor(() => expect(status()).toHaveTextContent('통근시간 안 동네가 없어요'))
     const relax = screen.getByRole('group', { name: '조건 넓히기' })
     expect(within(relax).getAllByRole('button').map((b) => b.textContent)).toEqual(['월세 +10만 · 통근 +10분 → 6곳', '통근 +10분 → 5곳'])
     await user.click(within(relax).getByRole('button', { name: '통근 +10분 → 5곳' }))
@@ -382,7 +385,7 @@ describe('request states', () => {
   it('offers 조건 바꾸기 when no relaxation would help', async () => {
     const { user } = setup()
     await search(user, { ...P1, deposit: '0', rent: '10', commute: '10' })
-    expect(await within(stage()).findByText('예산과 통근을 함께 맞는 동네가 없어요')).toBeInTheDocument()
+    await waitFor(() => expect(status()).toHaveTextContent('예산과 통근을 함께 맞는 동네가 없어요'))
     await user.click(within(screen.getByRole('group', { name: '조건 넓히기' })).getByRole('button', { name: '조건 바꾸기' }))
     expect(screen.getByRole('dialog', { name: '조건' })).toBeInTheDocument()
   })

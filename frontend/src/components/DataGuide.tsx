@@ -43,6 +43,20 @@ export default function DataGuide({ meta }: { meta: AreaMeta | null }) {
           <PhotoCredits />
         </dd>
       </div>
+      <div>
+        <dt>글꼴</dt>
+        <dd>
+          {/* 글꼴 파일을 번들에 넣어 배포하므로 OFL-1.1 고지를 함께 둔다. */}
+          Pretendard — Copyright (c) 2021 Kil Hyung-jin, with Reserved Font Name Pretendard.{' '}
+          <a href="https://openfontlicense.org" target="_blank" rel="noopener noreferrer">
+            SIL Open Font License 1.1
+          </a>{' '}
+          ·{' '}
+          <a href="https://github.com/orioncactus/pretendard" target="_blank" rel="noopener noreferrer">
+            원본
+          </a>
+        </dd>
+      </div>
     </dl>
   )
 }
