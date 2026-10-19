@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import psycopg
 import pytest
+from threadpoolctl import threadpool_limits
 
 from sari.data.snapshot import read_snapshot
 from sari.model.dataset import (
@@ -60,6 +61,13 @@ def contracts(*rows: dict) -> pd.DataFrame:
         "contract_date": date(2026, 5, 12),
     }
     return pd.DataFrame([base | r for r in rows])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _one_thread():
+    """합성 데이터는 작아서 OpenMP 스레드 기동이 학습보다 비싸다(16스레드 4.6초 → 1스레드 0.9초)."""
+    with threadpool_limits(limits=1):
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -206,7 +214,9 @@ def test_test_period_and_later_data_cannot_change_predictions(syn, frame):
         predict_model(fit_model(train1, config), test1),
         predict_model(fit_model(train2, config), test2),
     )
-    np.testing.assert_array_equal(fit_baseline(train1).predict(test1), fit_baseline(train2).predict(test2))
+    np.testing.assert_array_equal(
+        fit_baseline(train1).predict(test1), fit_baseline(train2).predict(test2)
+    )
 
 
 # --- 기준선·지표·결정 규칙 ---
@@ -237,7 +247,13 @@ def test_baseline_falls_back_to_gu_then_seoul_then_overall():
             {"beop_cd10": a, "rent_man": 60, "deposit_man": 0},
             {"beop_cd10": b, "rent_man": 70, "deposit_man": 0},
             {"beop_cd10": c, "rent_man": 100, "deposit_man": 0},
-            {"beop_cd10": c, "housing_type": "오피스텔", "area_m2": 84, "rent_man": 200, "deposit_man": 0},
+            {
+                "beop_cd10": c,
+                "housing_type": "오피스텔",
+                "area_m2": 84,
+                "rent_man": 200,
+                "deposit_man": 0,
+            },
         ),
         RATES,
     )
@@ -339,8 +355,10 @@ def test_export_writes_snapshot_manifest_with_building_band_deposit_grid(
 
 
 def test_export_is_reproducible(frame, tmp_path):
-    first, _ = read_snapshot(export(frame, AS_OF, tmp_path / "a"))
-    second, _ = read_snapshot(export(frame, AS_OF, tmp_path / "b"))
+    config = ModelConfig(max_iter=50)
+
+    first, _ = read_snapshot(export(frame, AS_OF, tmp_path / "a", config))
+    second, _ = read_snapshot(export(frame, AS_OF, tmp_path / "b", config))
 
     assert first["files"] == second["files"]
 
