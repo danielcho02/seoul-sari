@@ -2,6 +2,11 @@
 
 uv run python -m sari.commute.build <스냅샷 폴더...> --out data/derived/commute_graph_v1.json
     [--dong-walk]   # DATABASE_URL의 adm_dong 대표점으로 dong_station_walk_v1.json도 만든다
+    [--min-stations N --min-lines N --min-edges N]   # 최소 개수(기본값은 Minimums)
+
+보고의 failures가 비어 있지 않으면(최소 개수 미달, 고립 역, 역사마스터와 맞지 않는 역간 소요시간
+행) 종료 코드 1이고 파일을 쓰지 않는다. API는 load_dong_walk에 지금 그래프 파일의 file_sha256과
+adm_dong 대표점을 넘긴다. 어느 쪽이든 만들 때와 다르면 StaleDongWalkError다.
 
 - 역: 역사마스터(전 노선)가 기준이다. 환승역 하나로 묶는 규칙은 셋이다. 같은 역명(괄호·"역"
   제거)이고 300m 안, 이름이 다른 알려진 환승역(TRANSFER_ALIASES)이고 1km 안, 다른 노선이고
@@ -58,6 +63,8 @@ COORD_TOLERANCE_M = 200  # 두 원천의 역 좌표 차이 허용치(큰 역은 
 MORNING = (7 * 60, 9 * 60)  # 평일 출근 시간대 [07:00, 09:00)
 SEOUL_BBOX = (37.413, 37.715, 126.734, 127.270)  # 서울시 경계 상자(위도·경도 최소·최대)
 DONG_WALK_VERSION = 1
+REP_POINT_TOLERANCE_DEG = 1e-7  # 약 1cm. 이보다 다르면 대표점을 옮긴 것으로 본다
+REBUILD_HINT = "python -m sari.commute.build <스냅샷...> --dong-walk로 그래프와 함께 다시 만든다"
 DONG_WALK_FILE = "dong_station_walk_v1.json"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = REPO_ROOT / "data" / "derived" / "commute_graph_v1.json"
@@ -70,6 +77,21 @@ SOURCES: dict[str, Callable[[bytes], list[Any]]] = {
 }
 
 Segment = tuple[str, str, str]  # (노선, 역 코드 작은 쪽, 큰 쪽)
+
+
+@dataclass(frozen=True)
+class Minimums:
+    """실데이터 최소 개수. 빈 응답(INFO-200)·잘린 페이지로 만든 그래프를 막는다."""
+
+    stations: int = (
+        500  # 역사마스터 784행(2026-10-19 샘플 list_total_count), 환승역을 묶어도 600 안팎
+    )
+    lines: int = 9  # 1~9호선만으로 9개
+    edges: int = 250  # 1~8호선 서울교통공사 구간만 약 280개
+
+
+class StaleDongWalkError(ValueError):
+    """dong_station_walk가 지금과 다른 그래프나 대표점으로 만들어졌다."""
 
 
 @dataclass(frozen=True)
@@ -94,10 +116,12 @@ class BuildReport:
     uncovered_lines: dict[str, list[tuple[str, str]]]
     # 역간 소요시간 구간 중 좌표 직선거리가 적힌 km보다 훨씬 긴 것(행 순서 가정이 깨졌을 수 있다)
     interval_suspect: list[tuple[str, str, str, float, float]]  # (노선, 역, 역, km, 직선 km)
+    # 그래프를 쓰지 않을 이유(최소 개수 미달, 고립 역, 맞지 않는 역간 소요시간 행). 비어야 ok.
+    failures: list[str]
 
     @property
     def ok(self) -> bool:
-        return not self.isolated
+        return not self.failures
 
 
 def _meters(a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> float:
@@ -204,7 +228,7 @@ def line_headways(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[str
 def interval_edges(
     rows: list[IntervalRow], code_of: Mapping[tuple[str, str], str]
 ) -> tuple[dict[Segment, tuple[float, float]], list[tuple[str, str]]]:
-    """역간 소요시간 행(노선 순서) → 구간별 (분, km). 노선이 바뀌거나 0/0 행이면 새 구간이다."""
+    """역간 소요시간 행(노선 순서) → 구간별 (분, km). 노선이 바뀌거나 0/0·빈 칸 행이면 새 구간."""
     edges: dict[Segment, tuple[float, float]] = {}
     unmatched: list[tuple[str, str]] = []
     prev: tuple[str, str] | None = None  # (노선, 역 코드)
@@ -214,7 +238,10 @@ def interval_edges(
             unmatched.append((r.line, r.name))
             prev = None
             continue
-        if prev is not None and prev[0] == r.line and (r.minutes, r.km) != (0, 0):
+        if r.minutes is None or r.km is None or (r.minutes, r.km) == (0, 0):
+            prev = (r.line, code)  # 노선·지선의 첫 역
+            continue
+        if prev is not None and prev[0] == r.line:
             lo, hi = sorted((prev[1], code))
             edges[(r.line, lo, hi)] = (r.minutes, r.km)
         prev = (r.line, code)
@@ -254,11 +281,70 @@ def _in_seoul(lat: float, lng: float) -> bool:
     return lat0 <= lat <= lat1 and lng0 <= lng <= lng1
 
 
+def _edge_list(
+    segments: Mapping[Segment, tuple[float, float | None]],
+    by_code: Mapping[str, MasterRow],
+    complex_of: Mapping[str, str],
+) -> tuple[list[dict[str, Any]], list[tuple[str, str, str, float, float]]]:
+    edges, suspect = [], []
+    for (line, a, b), (minutes, km) in sorted(segments.items()):
+        src, dst = complex_of[a], complex_of[b]
+        straight = haversine_km(by_code[a].lat, by_code[a].lng, by_code[b].lat, by_code[b].lng)
+        if km is None:  # 시간표 구간: 좌표 직선거리 근사
+            km = straight
+        elif straight > km * INTERVAL_SUSPECT_FACTOR + INTERVAL_SUSPECT_SLACK_KM:
+            suspect.append((line, a, b, km, round(straight, 3)))
+        if src != dst:
+            edges.append({"from": src, "to": dst, "line": line, "minutes": minutes, "km": km})
+    return edges, suspect
+
+
+def _station_list(
+    master: list[MasterRow], by_code: Mapping[str, MasterRow], complex_of: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    members: dict[str, list[MasterRow]] = defaultdict(list)
+    for r in master:
+        members[complex_of[r.code]].append(r)
+    return [
+        {
+            "id": cid,
+            "name": by_code[cid].name,
+            "lat": statistics.fmean(r.lat for r in rows),
+            "lng": statistics.fmean(r.lng for r in rows),
+            "lines": sorted({r.line for r in rows}),
+        }
+        for cid, rows in sorted(members.items())
+    ]
+
+
+def _failures(
+    graph_dict: Mapping[str, Any],
+    isolated: list[str],
+    interval_unmatched: list[tuple[str, str]],
+    minimums: Minimums,
+) -> list[str]:
+    counts = {
+        "역 수": (len(graph_dict["stations"]), minimums.stations),
+        "노선 수": (len(graph_dict["lines"]), minimums.lines),
+        "간선 수": (len(graph_dict["edges"]), minimums.edges),
+    }
+    failures = [f"{what}: {n} < 최소 {least}" for what, (n, least) in counts.items() if n < least]
+    if isolated:
+        failures.append(f"고립 역 {len(isolated)}개")
+    if interval_unmatched:  # 행 순서로 간선을 이으므로 하나만 빠져도 구간이 끊긴다
+        failures.append(f"역사마스터와 맞지 않는 역간 소요시간 행: {interval_unmatched}")
+    return failures
+
+
+DEFAULT_MINIMUMS = Minimums()
+
+
 def build_graph(
     master: list[MasterRow],
     coords: list[CoordRow],
     intervals: list[IntervalRow],
     stops: list[StopTime],
+    minimums: Minimums = DEFAULT_MINIMUMS,
 ) -> tuple[dict[str, Any], BuildReport]:
     by_code, code_of = _index(master)
     line_of = {code: r.line for code, r in by_code.items()}
@@ -274,30 +360,8 @@ def build_graph(
         if not (seg[1] in covered and seg[2] in covered)
     }
     segments.update(measured)
-    edges, suspect = [], []
-    for (line, a, b), (minutes, km) in sorted(segments.items()):
-        src, dst = complex_of[a], complex_of[b]
-        straight = haversine_km(by_code[a].lat, by_code[a].lng, by_code[b].lat, by_code[b].lng)
-        if km is None:  # 시간표 구간: 좌표 직선거리 근사
-            km = straight
-        elif straight > km * INTERVAL_SUSPECT_FACTOR + INTERVAL_SUSPECT_SLACK_KM:
-            suspect.append((line, a, b, km, round(straight, 3)))
-        if src != dst:
-            edges.append({"from": src, "to": dst, "line": line, "minutes": minutes, "km": km})
-
-    members: dict[str, list[MasterRow]] = defaultdict(list)
-    for r in master:
-        members[complex_of[r.code]].append(r)
-    stations = [
-        {
-            "id": cid,
-            "name": by_code[cid].name,
-            "lat": statistics.fmean(r.lat for r in rows),
-            "lng": statistics.fmean(r.lng for r in rows),
-            "lines": sorted({r.line for r in rows}),
-        }
-        for cid, rows in sorted(members.items())
-    ]
+    edges, suspect = _edge_list(segments, by_code, complex_of)
+    stations = _station_list(master, by_code, complex_of)
     headways = line_headways(stops, line_of)
     line_ids = sorted(set(line_of.values()))
     lines = [
@@ -305,13 +369,14 @@ def build_graph(
         for lid in line_ids
     ]
     graph_dict = {"version": GRAPH_VERSION, "lines": lines, "stations": stations, "edges": edges}
+    isolated = isolated_stations(parse_graph(graph_dict))  # 0분 간선 같은 형식 오류도 여기서 멈춘다
 
     mismatches, coord_unmatched = cross_check_coords(master, coords)
     report = BuildReport(
         stations=len(stations),
         edges=len(edges),
         lines=len(lines),
-        isolated=isolated_stations(parse_graph(graph_dict)),
+        isolated=isolated,
         lines_without_wait=[lid for lid in line_ids if lid not in headways],
         coord_mismatches=mismatches,
         coord_unmatched=coord_unmatched,
@@ -323,6 +388,7 @@ def build_graph(
         merges=merges,
         near_unmerged=[(a, b, m) for a, b, m in near if complex_of[a] != complex_of[b]],
         uncovered_lines=_uncovered_lines(master, {line for line, _, _ in segments}),
+        failures=_failures(graph_dict, isolated, interval_unmatched, minimums),
     )
     return graph_dict, report
 
@@ -363,10 +429,14 @@ def rep_points(conn: psycopg.Connection) -> dict[str, tuple[float, float]]:
     return {code: (lat, lng) for code, lat, lng in rows}
 
 
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def write_dong_walk(
     path: Path, points: Mapping[str, tuple[float, float]], graph: Graph, graph_sha256: str
 ) -> None:
-    """대표점별 가까운 역 k개와 도보 분. 그래프가 바뀌면 다시 만든다(graph_sha256로 짝을 남긴다)."""
+    """대표점별 가까운 역 k개와 도보 분. 만든 그래프의 sha256과 대표점을 함께 남긴다."""
     walks = dong_station_walk(points, graph.stations.values())
     payload = {
         "version": DONG_WALK_VERSION,
@@ -385,19 +455,57 @@ def write_dong_walk(
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-def load_dong_walk(path: Path) -> dict[str, DongWalk]:
+def _rep_point_changes(
+    stored: Mapping[str, DongWalk], current: Mapping[str, tuple[float, float]]
+) -> list[str]:
+    moved = sorted(
+        code
+        for code in stored.keys() & current.keys()
+        if abs(stored[code].lat - current[code][0]) > REP_POINT_TOLERANCE_DEG
+        or abs(stored[code].lng - current[code][1]) > REP_POINT_TOLERANCE_DEG
+    )
+    changes = {
+        "옮김": moved,
+        "새 동": sorted(current.keys() - stored.keys()),
+        "없어진 동": sorted(stored.keys() - current.keys()),
+    }
+    return [f"{what} {codes[:5]}" for what, codes in changes.items() if codes]
+
+
+def load_dong_walk(
+    path: Path, *, graph_sha256: str, rep_points: Mapping[str, tuple[float, float]]
+) -> dict[str, DongWalk]:
+    """graph_sha256 = 지금 그래프 파일의 file_sha256, rep_points = 지금 adm_dong 대표점.
+
+    만들 때와 하나라도 다르면 StaleDongWalkError다. 예전 도보 분을 조용히 쓰지 않는다.
+    """
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("version") != DONG_WALK_VERSION:
         raise ValueError(f"dong_station_walk 버전 {data.get('version')!r}을 모른다")
-    return {
-        code: DongWalk(
-            float(d["lat"]),
-            float(d["lng"]),
-            tuple((str(sid), float(minutes)) for sid, minutes in d["stations"]),
-            float(d["nearest_km"]),
+    built_for = data.get("graph_sha256")
+    if built_for != graph_sha256:
+        raise StaleDongWalkError(
+            f"{path.name}: 다른 그래프(sha256 {built_for!r})로 만들었다"
+            f"(지금 {graph_sha256!r}). {REBUILD_HINT}"
         )
-        for code, d in data["dongs"].items()
-    }
+    try:
+        walks = {
+            code: DongWalk(
+                float(d["lat"]),
+                float(d["lng"]),
+                tuple((str(sid), float(minutes)) for sid, minutes in d["stations"]),
+                float(d["nearest_km"]),
+            )
+            for code, d in data["dongs"].items()
+        }
+    except (KeyError, TypeError) as e:
+        raise ValueError(f"{path.name} 형식 오류: {e!r}") from e
+    changes = _rep_point_changes(walks, rep_points)
+    if changes:
+        raise StaleDongWalkError(
+            f"{path.name}: 대표점이 만들 때와 다르다({'; '.join(changes)}). {REBUILD_HINT}"
+        )
+    return walks
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -405,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("snapshots", nargs="+", type=Path)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--dong-walk", action="store_true")
+    parser.add_argument("--min-stations", type=int, default=DEFAULT_MINIMUMS.stations)
+    parser.add_argument("--min-lines", type=int, default=DEFAULT_MINIMUMS.lines)
+    parser.add_argument("--min-edges", type=int, default=DEFAULT_MINIMUMS.edges)
     args = parser.parse_args(argv)
 
     rows = load_sources(args.snapshots)
@@ -413,18 +524,19 @@ def main(argv: list[str] | None = None) -> int:
         rows["seoul-metro-coords"],
         rows["seoul-metro-intervals"],
         rows["seoul-timetable"],
+        Minimums(args.min_stations, args.min_lines, args.min_edges),
     )
     print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
     if not report.ok:
         return 1
     text = json.dumps(graph_dict, ensure_ascii=False, separators=(",", ":"))
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(text, encoding="utf-8")
+    args.out.write_bytes(text.encode("utf-8"))  # 읽는 쪽이 같은 바이트로 file_sha256을 낸다
     if args.dong_walk:
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             points = rep_points(conn)
-        sha = hashlib.sha256(text.encode()).hexdigest()
-        write_dong_walk(args.out.parent / DONG_WALK_FILE, points, parse_graph(graph_dict), sha)
+        graph = parse_graph(graph_dict)
+        write_dong_walk(args.out.parent / DONG_WALK_FILE, points, graph, file_sha256(args.out))
     return 0
 
 
