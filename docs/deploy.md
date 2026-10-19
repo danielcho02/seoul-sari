@@ -83,6 +83,10 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 ## 4. 되돌리기
 
 - 코드: `git revert` → 이전 커밋에서 2·3단계를 다시 실행한다.
+- DB 스키마: 마이그레이션은 **전진 전용**이다(되돌림 파일이 없고, 적용한 파일은 고치지 않는다 — 고치면 적용기가 sha256 불일치로 멈춘다). 되돌릴 때는 반대 작업을 하는 새 마이그레이션 파일을 추가하고 마이그레이션 Lambda를 다시 부른다.
+- DB 데이터: 적재는 멱등이고 원본은 S3 `raw/`에 남아 있으므로, 잘못 들어간 데이터는 해당 스냅샷을 다시 적재해 덮어쓴다(`docs/plan.md` 1장 규칙 7).
+- 최후 수단(스키마·데이터가 함께 망가진 경우): RDS 자동 백업(보존 1일)으로 시점 복원한다. 새 인스턴스로 복원되므로 `aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <DB 식별자> --target-db-instance-identifier <DB 식별자>-restore --restore-time <UTC 시각>` 뒤 스택을 지우고 새로 배포하는 편이 단순하다. 복원은 수십 분 걸리고 그동안 과금된다.
+- 마이그레이션 순서: 병렬 PR 때문에 "이미 적용한 최신 파일보다 앞 순서" 파일이 생기면 적용기가 거부한다. 공유 DB에서는 병합 순서를 맞춰 다시 적용하고, 로컬 개발 DB에서만 `SARI_ALLOW_UNORDERED_MIGRATIONS=1`로 허용한다.
 - 전부 지우기: `aws s3 rm s3://<SiteBucketName> --recursive` 후 `sam delete --stack-name seoul-sari`. 버킷이 비어 있지 않으면 스택 삭제가 실패한다.
 
 ## 비용 메모
