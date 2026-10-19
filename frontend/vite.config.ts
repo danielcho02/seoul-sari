@@ -12,6 +12,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // 개발자의 .env.local 값이 테스트 결과를 바꾸지 않게 고정한다.
+    env: { VITE_API_BASE_URL: '' },
     setupFiles: ['./src/test-setup.ts'],
     coverage: { include: ['src/**/*.{ts,tsx}'], exclude: ['src/main.tsx', 'src/**/*.test.*'] },
   },
