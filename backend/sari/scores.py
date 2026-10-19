@@ -171,30 +171,54 @@ def transit_score(t: TransitInputs) -> float | None:
 # ── SQL 측정 ───────────────────────────────────────────────
 
 # 임시 테이블 없이 unnest CTE만 쓴다. 읽기 전용 트랜잭션(sari_api, S6b)에서도 돈다.
-# 역은 인자로 받은 수백 개라 인덱스 없이 EPSG:5186(중부원점, 미터) 평면 거리로 다룬다.
+# 역은 인자로 받은 수백 개라 인덱스가 없다. EPSG:5186(중부원점, 미터) 평면 거리로 다룬다.
 # 서울은 중앙자오선 127° 근처라 측지 거리와의 차이가 0.01% 안이다.
-# 가장 가까운 역은 평면 KNN(<->)으로 하나만 고르고, 그 역만 회전타원체 거리를 잰다.
+# 점마다 역 전체를 훑지 않도록 평면을 한 변 STATION_GRID_M인 칸으로 나눠, 점이 속한 칸과
+# 둘레 8칸의 역만 후보로 해시 조인한다(임시 테이블·인덱스 없이 한 문장, 읽기 전용).
+# - 반경 800m 안의 역은 모두 후보다(칸 한 변 ≥ 반경).
+# - 후보 중 최근접 역이 한 변 안이면 그 역이 전체 최근접이다. 아니면(역이 먼 점, 서울 외곽
+#   약 1%) 그 점만 전체를 평면 KNN(<->)으로 훑는다. 고른 역 하나만 회전타원체 거리를 잰다.
+STATION_GRID_M = 2 * STATION_RADIUS_M
+
 _MEASURE = """
-WITH t AS (
-  SELECT k AS key, ST_SetSRID(ST_MakePoint(x, y), 4326) AS geom
+WITH t AS MATERIALIZED (
+  SELECT k AS key, p AS geom, p::geography AS geog, g,
+         floor(ST_X(g) / %(cell)s)::int AS cx, floor(ST_Y(g) / %(cell)s)::int AS cy
   FROM unnest(%(keys)s::text[], %(xs)s::float8[], %(ys)s::float8[]) AS u(k, x, y)
+  CROSS JOIN LATERAL (SELECT ST_SetSRID(ST_MakePoint(x, y), 4326) AS p) a
+  CROSS JOIN LATERAL (SELECT ST_Transform(p, 5186) AS g) b
 ), s AS MATERIALIZED (
-  SELECT k AS station_key, l AS line, p AS geom, ST_Transform(p, 5186) AS g
+  SELECT k AS station_key, l AS line, p AS geom, g,
+         floor(ST_X(g) / %(cell)s)::int AS cx, floor(ST_Y(g) / %(cell)s)::int AS cy
   FROM unnest(%(st_keys)s::text[], %(st_lines)s::text[], %(st_xs)s::float8[],
               %(st_ys)s::float8[]) AS u(k, l, x, y)
-  CROSS JOIN LATERAL (SELECT ST_SetSRID(ST_MakePoint(x, y), 4326) AS p) pt
+  CROSS JOIN LATERAL (SELECT ST_SetSRID(ST_MakePoint(x, y), 4326) AS p) a
+  CROSS JOIN LATERAL (SELECT ST_Transform(p, 5186) AS g) b
+), near AS (
+  SELECT t.key, s.station_key, s.line, s.geom, ST_Distance(s.g, t.g) AS d
+  FROM t
+  CROSS JOIN (VALUES (-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0),
+                     (1, 1)) AS o(dx, dy)
+  JOIN s ON s.cx = t.cx + o.dx AND s.cy = t.cy + o.dy
+), agg AS (
+  SELECT key, count(DISTINCT station_key) FILTER (WHERE d <= %(station_m)s) AS n_st,
+         count(DISTINCT line) FILTER (WHERE d <= %(station_m)s) AS n_line
+  FROM near GROUP BY key
+), best AS (
+  SELECT DISTINCT ON (key) key, geom, d FROM near ORDER BY key, d
 )
 SELECT t.key,
   coalesce((SELECT jsonb_object_agg(c.category, c.n) FROM (
       SELECT a.category, count(*) AS n FROM amenity a
       WHERE ST_DWithin(a.geom::geography, t.geog, %(amenity_m)s) GROUP BY a.category) c),
     '{}'::jsonb),
-  (SELECT ST_Distance(n.geom::geography, t.geog) FROM (
-      SELECT s.geom FROM s ORDER BY s.g <-> t.g LIMIT 1) n),
-  (SELECT count(DISTINCT s.station_key) FROM s WHERE ST_DWithin(s.g, t.g, %(station_m)s)),
-  (SELECT count(DISTINCT s.line) FROM s WHERE ST_DWithin(s.g, t.g, %(station_m)s)),
+  CASE WHEN best.d <= %(cell)s THEN ST_Distance(best.geom::geography, t.geog)
+       ELSE (SELECT ST_Distance(n.geom::geography, t.geog) FROM (
+               SELECT s.geom FROM s ORDER BY s.g <-> t.g LIMIT 1) n) END,
+  coalesce(agg.n_st, 0),
+  coalesce(agg.n_line, 0),
   (SELECT count(*) FROM bus_stop b WHERE ST_DWithin(b.geom::geography, t.geog, %(bus_m)s))
-FROM (SELECT key, geom::geography AS geog, ST_Transform(geom, 5186) AS g FROM t) t
+FROM t LEFT JOIN agg USING (key) LEFT JOIN best USING (key)
 """
 
 
@@ -227,6 +251,7 @@ def measure_points(
             "amenity_m": AMENITY_RADIUS_M,
             "station_m": STATION_RADIUS_M,
             "bus_m": BUS_RADIUS_M,
+            "cell": STATION_GRID_M,
         },
     ).fetchall()
     return {
