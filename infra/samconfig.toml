@@ -1,0 +1,12 @@
+# 비밀값은 여기에 적지 않는다(docs/plan.md 3장). 키는 배포 때 --parameter-overrides로 넘긴다.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "seoul-sari"
+region = "us-east-1"
+
+[default.deploy.parameters]
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = false
+fail_on_empty_changeset = false
