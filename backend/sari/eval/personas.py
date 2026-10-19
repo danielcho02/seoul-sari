@@ -17,6 +17,7 @@ from sari.commute.graph import Graph, Station
 from sari.commute.sources import normalize_name
 
 Split = Literal["tuning", "heldout"]
+HELDOUT_MIN_SEED = 2**40
 
 
 @dataclass(frozen=True)
@@ -48,11 +49,15 @@ def seed_digest(seed: int) -> str:
 
 
 def _check_seed(split: str, seed: int, heldout_sha256: str | None) -> None:
+    if seed < 0:  # random.Random(-s)는 Random(s)와 같은 수열이라 검증용 시드를 우회할 수 있다
+        raise ValueError(f"시드는 0 이상이어야 한다: {seed}")
     digest = seed_digest(seed)
     if split == "tuning":
         if digest == heldout_sha256:
             raise ValueError("검증용 시드는 조정에 쓸 수 없다(결과 보고 때 한 번만 쓴다)")
     elif split == "heldout":
+        if seed < HELDOUT_MIN_SEED:  # 작은 정수는 해시를 무차별 대입으로 되돌릴 수 있다
+            raise ValueError("검증용 시드는 2**40 이상이어야 한다(secrets.randbits(64)로 고른다)")
         if heldout_sha256 is None or digest != heldout_sha256:
             raise ValueError("검증용 시드가 사전 등록한 해시와 다르다(해시가 없으면 먼저 등록한다)")
     else:

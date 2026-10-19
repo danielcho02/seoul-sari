@@ -11,8 +11,10 @@ uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
 
 import argparse
 import csv
+import io
 import json
 import os
+import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
@@ -22,7 +24,8 @@ from typing import Any
 import psycopg
 
 from sari.api.areas import CommuteData, load_commute_data
-from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, rep_points
+from sari.api.schemas import MAX_DEPOSIT_MAN, MAX_RENT_MAN
+from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, file_sha256, rep_points
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.commute.graph import Graph
 from sari.eval import protocol
@@ -35,6 +38,7 @@ from sari.eval.protocol import Settings
 from sari.recommend import (
     HOUSING_TYPES,
     MIN_BUDGET_SHARE,
+    SIZE_BAND,
     AreaFacts,
     fetch_area_facts,
     hard_filter,
@@ -61,12 +65,24 @@ WITH gu AS (SELECT left(adm_cd10, 5) AS gu, ST_Union(geom) AS geom FROM adm_dong
 SELECT a.gu, b.gu FROM gu a JOIN gu b ON ST_DWithin(a.geom, b.geom, %(tol)s)
 """
 # 예산 표본: 통계 기간(rent_stats)의 신규 월세 계약 전체. 순서를 고정해 시드만으로 재현된다.
+# API 입력 상한 밖 계약은 뺀다(그 예산의 페르소나는 실제 서비스에서 422를 받는다).
 _BUDGETS = """
 SELECT area_band, deposit_man, rent_man FROM rent_contract
 WHERE rent_kind = 'wolse'
   AND contract_date BETWEEN (SELECT min(period_start) FROM rent_stats)
                         AND (SELECT max(period_end) FROM rent_stats)
+  AND deposit_man <= %(max_deposit)s AND rent_man <= %(max_rent)s
 ORDER BY natural_key
+"""
+# 실행에 쓴 데이터의 기준(재현용). 엔진 전환율은 recommend와 같이 규모 구간별 최신 달이다.
+_VINTAGE = """
+SELECT (SELECT min(period_start) FROM rent_stats), (SELECT max(period_end) FROM rent_stats),
+       (SELECT max(computed_at)::date FROM rent_stats),
+       (SELECT max(computed_at)::date FROM dong_score)
+"""
+_ENGINE_RATES = """
+SELECT DISTINCT ON (size_band) size_band, month, rate_pct FROM conversion_rate
+WHERE region = '서울' ORDER BY size_band, month DESC
 """
 
 
@@ -97,10 +113,31 @@ def load_world(conn: psycopg.Connection, data: CommuteData) -> World:
 
 
 def load_budgets(conn: psycopg.Connection) -> list[Budget]:
-    budgets = [Budget(*row) for row in conn.execute(_BUDGETS)]
+    bounds = {"max_deposit": MAX_DEPOSIT_MAN, "max_rent": MAX_RENT_MAN}
+    budgets = [Budget(*row) for row in conn.execute(_BUDGETS, bounds)]
     if not budgets:
         raise ValueError("통계 기간의 신규 월세 계약이 없다(S1b 적재 먼저)")
     return budgets
+
+
+def _day(value: Any) -> str | None:
+    return None if value is None else value.isoformat()
+
+
+def data_vintage(conn: psycopg.Connection) -> dict[str, Any]:
+    """어떤 데이터로 돌렸는지(페르소나 예산·엔진 결과가 DB 내용에 달려 있다)."""
+    start, end, rent_computed, scores_computed = conn.execute(_VINTAGE).fetchone() or (None,) * 4
+    rates = {band: (month, pct) for band, month, pct in conn.execute(_ENGINE_RATES)}
+    return {
+        "rent_period": [_day(start), _day(end)],
+        "rent_computed": _day(rent_computed),
+        "scores_computed": _day(scores_computed),
+        "engine_rate": {
+            band: {"month": f"{rates[size][0]:%Y-%m}", "pct": float(rates[size][1])}
+            for band, size in SIZE_BAND.items()
+            if size in rates
+        },
+    }
 
 
 def engine_pick(
@@ -136,6 +173,8 @@ def evaluate(
         )
         if src.period_start is None:  # 빈 DB를 "예산 안 동이 없다"로 세지 않는다
             raise ValueError("월세 통계가 없다(S1b 적재 먼저)")
+        if src.rate_pct is None:  # 엔진의 주거비 점수가 조용히 예산 비율만으로 바뀐다
+            raise ValueError(f"엔진 전환율이 없다({p.area_band}). R-ONE 전환율을 먼저 적재한다")
         dest_gu = world.station_dong[p.station][0][:5]
         picks = {
             "engine": engine_pick(facts, batch.dongs, p, s.weights),
@@ -181,16 +220,16 @@ def _outcome_rows(results: Iterable[PersonaResult]) -> list[dict[str, Any]]:
     return rows
 
 
-def _write_csv(path: Path, columns: Sequence[str], rows: Iterable[Mapping[str, Any]]) -> None:
-    # 한국어 Windows Excel에서 바로 열리게 BOM을 붙인다. 빈 추천 행의 값 칸은 비운다.
-    with path.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=columns, restval="")
-        writer.writeheader()
-        writer.writerows(rows)
+def _csv_text(columns: Sequence[str], rows: Iterable[Mapping[str, Any]]) -> str:
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=columns, restval="")  # 빈 추천 행의 값 칸은 비운다
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
 
 
-def _write_json(path: Path, data: Any) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), "utf-8")
+def _json_text(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
 
 
 def write_results(
@@ -199,14 +238,21 @@ def write_results(
     results: Sequence[PersonaResult],
     summary: Mapping[str, Any],
 ) -> None:
-    """personas.csv · outcomes.csv(페르소나 × 4방법) · summary.json · charts.json(라이트·다크)."""
+    """personas.csv · outcomes.csv(페르소나 × 4방법) · summary.json · charts.json(라이트·다크).
+
+    내용을 모두 만든 뒤에 폴더를 만든다. 중간에 실패하면 반쯤 쓴 검증용 폴더가 남지 않는다.
+    """
+    files = {
+        "personas.csv": _csv_text([f.name for f in fields(Persona)], [asdict(p) for p in personas]),
+        "outcomes.csv": _csv_text(_OUTCOME_COLUMNS, _outcome_rows(results)),
+        "summary.json": _json_text(summary),
+        "charts.json": _json_text({theme: chart_specs(summary, theme) for theme in THEMES}),
+    }
     out.mkdir(parents=True, exist_ok=True)
-    _write_csv(
-        out / "personas.csv", [f.name for f in fields(Persona)], [asdict(p) for p in personas]
-    )
-    _write_csv(out / "outcomes.csv", _OUTCOME_COLUMNS, _outcome_rows(results))
-    _write_json(out / "summary.json", summary)
-    _write_json(out / "charts.json", {theme: chart_specs(summary, theme) for theme in THEMES})
+    for name, text in files.items():
+        # CSV는 한국어 Windows Excel에서 바로 열리게 BOM을 붙인다.
+        encoding = "utf-8-sig" if name.endswith(".csv") else "utf-8"
+        (out / name).write_text(text, encoding=encoding, newline="")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -224,17 +270,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
         world = load_world(conn, load_commute_data(graph_path, walk_path, rep_points(conn)))
+        lonely = sorted(gu for gu, near in world.gu_neighbors.items() if near == {gu})
+        if lonely:  # 실데이터에서는 0개여야 한다. 있으면 기준선 ②가 목적지 구만 본다
+            print(f"경고: 맞닿은 구가 없는 구 {lonely} (GU_TOUCH_DEG 확인)", file=sys.stderr)
+        budgets = load_budgets(conn)
         personas = generate(
             args.split,
             args.seed,
             s.n_personas,
             resolve_destinations(world.graph, protocol.DESTINATIONS),
-            load_budgets(conn),
+            budgets,
             s.max_commute_choices,
             heldout_sha256=protocol.HELDOUT_SEED_SHA256,
         )
         results = evaluate(conn, world, personas, s)
-    summary = summarize(results, s)
+        data = data_vintage(conn) | {
+            "budget_pool": len(budgets),
+            "graph_sha256": file_sha256(graph_path),
+            "dong_walk_sha256": file_sha256(walk_path),
+        }
+    summary = summarize(results, s) | {"data": data}
     summary["settings"] |= {"split": args.split, "seed": args.seed}
     write_results(args.out, personas, results, summary)
     print(f"{args.split} seed={args.seed}: 페르소나 {len(personas)}명 → {args.out}")
