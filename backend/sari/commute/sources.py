@@ -23,6 +23,38 @@ MASTER_SERVICE = "subwayStationMaster"
 MASTER_CODE = "BLDN_ID"  # 시간표의 STATION_CD와 같은 값(예: 서울역 1호선 0150)
 MASTER_NAME = "BLDN_NM"
 MASTER_LINE = "ROUTE"  # 예: "1호선". 1~9호선 밖 노선의 표기는 미확인(샘플은 앞 5행만 준다)
+# 그래프·경로(legs)의 노선 id는 프런트 노선 id다(노선 색·범례 키, 2026-10-19 합의).
+FRONTEND_LINE_IDS = frozenset(
+    {
+        *map(str, range(1, 10)),
+        "신분당",
+        "경의중앙",
+        "공항철도",
+        "수인분당",
+        "경춘",
+        "우이신설",
+        "신림",
+    }
+)
+# 번호 없는 노선 표기 → 프런트 id. 실제 ROUTE 표기는 미확인이라 운행 이름과 흔한 법정·옛 이름을
+# 함께 둔다(경의선·중앙선 = 경의중앙선, 분당선·수인선 = 수인분당선). 모르는 표기는 그대로 두고
+# 빌드 보고 unmapped_lines에 남는다.
+LINE_ALIASES = {
+    "신분당선": "신분당",
+    "경의중앙선": "경의중앙",
+    "경의선": "경의중앙",
+    "중앙선": "경의중앙",
+    "공항철도1호선": "공항철도",
+    "공항철도선": "공항철도",
+    "수인분당선": "수인분당",
+    "분당선": "수인분당",
+    "수인선": "수인분당",
+    "경춘선": "경춘",
+    "우이신설선": "우이신설",
+    "우이신설경전철": "우이신설",
+    "신림선": "신림",
+    "신림경전철": "신림",
+}
 MASTER_LAT = "LAT"
 MASTER_LNG = "LOT"
 
@@ -101,10 +133,13 @@ def normalize_name(name: str) -> str:
 
 
 def normalize_line(line: str) -> str:
-    """번호 노선 표기를 맞춘다("01호선"·"1" → "1호선"). 번호 없는 노선 이름은 그대로 둔다."""
+    """노선 표기 → 프런트 노선 id("01호선"·"1호선"·"1" → "1", "경의선" → "경의중앙").
+
+    모든 원천이 이 함수를 거치므로 원천 사이 노선 대조와 그래프 노선 id가 같은 값을 쓴다.
+    """
     line = line.strip()
     m = _NUMBERED_LINE.match(line)
-    return f"{m.group(1)}호선" if m else line
+    return m.group(1) if m else LINE_ALIASES.get(line, line)
 
 
 def _api_rows(raw: bytes) -> list[dict]:

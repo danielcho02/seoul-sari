@@ -21,7 +21,7 @@ from sari.commute.build import (
     load_dong_walk,
     timetable_minutes,
 )
-from sari.commute.calc import commute_minutes, dong_station_walk, haversine_km
+from sari.commute.calc import commute_minutes, dong_station_walk, haversine_km, route_legs
 from sari.commute.graph import parse_graph
 from sari.commute.sources import CoordRow, IntervalRow, MasterRow, StopTime
 from sari.data.snapshot import write_snapshot
@@ -256,6 +256,30 @@ def test_cli_fails_on_an_empty_station_master(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["failures"]
 
 
+def test_split_route_names_become_one_frontend_line_and_unknown_lines_are_reported():
+    def row(code: str, name: str, route: str, lat: float) -> dict:
+        return {
+            sources.MASTER_CODE: code,
+            sources.MASTER_NAME: name,
+            sources.MASTER_LINE: route,
+            sources.MASTER_LAT: str(lat),
+            sources.MASTER_LNG: "126.9645",
+        }
+
+    rows = [
+        row("1201", "용산", "중앙선", 37.5299),
+        row("1251", "용산", "경의선", 37.5300),  # 같은 역이 두 법정 노선에 나뉘어 있어도
+        row("1202", "이촌", "중앙선", 37.5221),
+        row("4801", "원시", "서해선", 37.3000),
+    ]
+    payload = {sources.MASTER_SERVICE: {"RESULT": {"CODE": "INFO-000"}, "row": rows}}
+    master = sources.parse_station_master(json.dumps(payload, ensure_ascii=False).encode())
+    graph_dict, report = build_graph(master, [], [], [])
+    yongsan = [s for s in graph_dict["stations"] if s["name"] == "용산"]
+    assert [s["lines"] for s in yongsan] == [["경의중앙"]]  # 한 환승역·한 노선으로 묶인다
+    assert report.unmapped_lines == ["서해선"]
+
+
 def test_timetable_skip_pair_between_interval_stations_is_dropped():
     # 시청 시간표가 빠져 열차가 서울역→종각으로 건너뛴 것처럼 보여도 역간 소요시간 구간이 우선이다.
     skip = _trip("01호선", "K9", [("0150", _hm(7, 40)), ("0152", _hm(7, 44))])
@@ -346,8 +370,21 @@ def test_cli_builds_graph_json_from_snapshots(tmp_path, capsys):
     assert build.main([*map(str, dirs), "--out", str(out), *SMALL]) == 0
     graph = parse_graph(json.loads(out.read_text(encoding="utf-8")))
     assert len(graph.stations) == 6
+    assert set(graph.lines) == {"1", "9"}  # 역사마스터 ROUTE "1호선"·"9호선" → 프런트 id
     printed = json.loads(capsys.readouterr().out)
     assert printed["isolated"] == []
+    assert printed["unmapped_lines"] == []
+
+    # 서대문 근처 동 → 종각: 9호선 서대문→시청, 환승, 1호선 시청→종각. 역 이름은 표시 이름이다.
+    walks = dong_station_walk({"d": (37.5658, 126.9660)}, graph.stations.values())
+    batch = commute_minutes(graph, 37.5703, 126.9830, walks)
+    legs = route_legs(graph, batch, ["d"])["d"]
+    assert [leg["mode"] for leg in legs] == ["walk", "ride", "transfer", "ride", "walk"]
+    rides = [leg for leg in legs if leg["mode"] == "ride"]
+    assert [(r["line"], r["from_station"], r["to_station"], r["stops"]) for r in rides] == [
+        ("9", "서대문", "시청", 1),
+        ("1", "시청", "종각", 1),
+    ]
 
 
 def test_cli_fails_and_writes_nothing_when_a_station_is_isolated(tmp_path, capsys):
