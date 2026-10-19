@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
-import { createMockRecommend, VALIDATION_ERROR_FIXTURE } from './mockClient'
-import type { AreaRequest } from './types'
+import { COMMUTES } from './fixtures'
+import { createMockRecommend, recommendNow, VALIDATION_ERROR_FIXTURE } from './mockClient'
+import { LINE_IDS, type AreaRequest } from './types'
 
 const recommend = createMockRecommend(0)
 const geojson = JSON.parse(geoRaw) as { features: { properties: { adm_cd10: string; name: string } }[] }
@@ -17,7 +18,7 @@ const P2: AreaRequest = {
   budget: { max_deposit: 3000, max_rent: 80 },
   max_commute_min: 45,
   weights: { cost: 20, commute: 50, station: 20, amenity: 10 },
-  area_band: '33_60',
+  area_band: '33to60',
 }
 const P3: AreaRequest = {
   ...P1,
@@ -64,13 +65,52 @@ describe('mock recommendAreas', () => {
   })
 
   it('scales rent for larger area bands', async () => {
-    const small = await recommend({ ...P2, budget: { max_deposit: 9000, max_rent: 300 }, area_band: 'le33' })
-    const large = await recommend({ ...P2, budget: { max_deposit: 9000, max_rent: 300 }, area_band: 'gt60' })
-    if (!small.success || !large.success) throw new Error('expected success')
+    const budget = { max_deposit: 9000, max_rent: 300 }
+    const [small, mid, large] = await Promise.all(
+      (['le33', '33to60', 'gt60'] as const).map((area_band) => recommend({ ...P2, budget, area_band })),
+    )
+    if (!small.success || !mid.success || !large.success) throw new Error('expected success')
     const first = small.data.areas[0]
-    const same = large.data.areas.find((a) => a.adm_cd10 === first.adm_cd10)
-    expect(same?.rent.median_rent).toBeGreaterThan(first.rent.median_rent)
-    expect(same?.rent.median_deposit).toBeGreaterThan(first.rent.median_deposit)
+    const [m, l] = [mid, large].map((r) => r.data.areas.find((a) => a.adm_cd10 === first.adm_cd10)!)
+    expect(m.rent.median_rent).toBeGreaterThan(first.rent.median_rent)
+    expect(l.rent.median_rent).toBeGreaterThan(m.rent.median_rent)
+    expect(l.rent.median_deposit).toBeGreaterThan(m.rent.median_deposit)
+  })
+
+  // 예산·통근 조건을 풀어 목적지별 통근표의 모든 동을 받는다.
+  const everyArea = (req: AreaRequest) => {
+    const res = recommendNow({ ...req, budget: { max_deposit: 50_000, max_rent: 500 }, max_commute_min: 90, limit: 50 })
+    if (!res.success) throw new Error('expected success')
+    return res.data.areas
+  }
+
+  it.each([
+    ['P1', P1, 0],
+    ['P2', P2, 1],
+    ['P3', P3, 2],
+  ] as const)('derives every %s commute from its route legs', (_, req, i) => {
+    const areas = everyArea(req)
+    expect(areas).toHaveLength(Object.keys(COMMUTES[i]).length)
+    expect(areas.some((a) => a.commute.mode === 'walk_only')).toBe(true)
+    for (const a of areas) {
+      const { minutes, transfers, mode, legs } = a.commute
+      expect(minutes).toBe(legs.reduce((s, l) => s + l.minutes, 0))
+      expect(transfers).toBe(legs.filter((l) => l.mode === 'transfer').length)
+      expect(LINE_IDS).toEqual(expect.arrayContaining(a.nearest_station.lines))
+      if (mode === 'walk_only') {
+        expect(legs).toEqual([{ mode: 'walk', minutes }])
+        expect(a.reason.text).toContain(`목적지까지 걸어서 ${minutes}분`)
+      } else {
+        expect(mode).toBe('subway')
+        expect(legs[0]).toMatchObject({ mode: 'walk', minutes: a.nearest_station.walk_min })
+        expect(a.reason.text).toContain(`목적지까지 지하철로 ${minutes}분(환승 ${transfers}회)`)
+      }
+    }
+  })
+
+  it('flags only the dongs whose nearest station is over 1km away', () => {
+    const far = [P1, P2, P3].flatMap(everyArea).filter((a) => a.nearest_station.far_from_station)
+    expect(new Set(far.map((a) => a.name))).toEqual(new Set(['관악구 난곡동', '강동구 강일동']))
   })
 
   it('respects limit', async () => {
