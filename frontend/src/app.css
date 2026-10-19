@@ -885,6 +885,11 @@ fieldset {
   top: 0;
 }
 
+/* 점은 알약 위 층: 맨 앞·펼친 알약이 점을 덮어도 점을 누를 수 있다. */
+.pins li.is-dot {
+  z-index: 1;
+}
+
 .pin {
   position: relative;
   pointer-events: auto;
@@ -903,6 +908,26 @@ fieldset {
   transition-property: transform, background-color;
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--ease-out);
+}
+
+/* 겹쳐서 접힌 핀: 작은 점(누르면 펼친다). 보이는 크기는 14px, 누르는 자리는 아래 ::after로 40px. */
+.pin.is-dot {
+  width: 14px;
+  min-height: 14px;
+  height: 14px;
+  padding: 0;
+  border: 2px solid var(--surface);
+  background: var(--ink);
+  transform: translate(-50%, -50%);
+}
+
+.pin.is-dot:hover,
+.pin.is-dot[data-state='hover'] {
+  transform: translate(-50%, -50%) scale(1.15);
+}
+
+.pin.is-dot::after {
+  inset: -13px;
 }
 
 /* 보이는 알약은 28px, 누르는 자리는 위아래로 넓혀 40px 이상(make-interfaces-feel-better). */
@@ -945,7 +970,8 @@ fieldset {
 .legend {
   position: absolute;
   right: 16px;
-  bottom: 112px;
+  /* 두 줄짜리 순위 띠(약 104px) 위로 띄운다. */
+  bottom: 136px;
   display: flex;
   gap: 2px;
   margin: 0;
@@ -1036,11 +1062,12 @@ fieldset {
   position: relative;
   display: grid;
   grid-template-columns: 16px 40px minmax(0, 1fr) auto;
-  /* 둘째 줄(구 단위 표시)이 없으면 첫 줄이 높이를 다 써서 이름·가격이 썸네일 가운데에 온다. */
-  grid-template-rows: 1fr auto;
+  /* 첫 줄: 이름·월세, 둘째 줄: 통근·역 도보, 셋째 줄(있을 때): 구 단위·역 1km+ */
+  grid-template-rows: auto auto auto;
+  row-gap: 2px;
   column-gap: 10px;
   align-items: center;
-  width: 232px;
+  width: 248px;
   min-height: 72px;
   padding: 12px 16px;
   text-align: left;
@@ -1112,10 +1139,24 @@ fieldset {
   text-align: right;
 }
 
-.rail-item .tag {
+.rail-meta {
   grid-column: 3 / -1;
-  justify-self: start;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.rail-tags {
+  grid-column: 3 / -1;
+  display: flex;
+  gap: 4px;
   margin-top: 4px;
+}
+
+.rail-rank,
+.rail-item .thumb-ph {
+  grid-row: 1 / span 2;
+  align-self: center;
 }
 
 .rail-skeleton .rail-item {
@@ -1776,6 +1817,27 @@ img.media {
   margin-left: auto;
 }
 
+/* 저절로 하는 /health 확인: 작은 점 + 짧은 이름. 오프라인도 회색(경고 아님). */
+.health-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.health-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--control);
+}
+
+.health-status.is-online .health-dot {
+  background: var(--accent);
+}
+
 /* ── 모바일(≤1023px) ─────────────────────── */
 @media (max-width: 1023px) {
   .app {
@@ -1906,11 +1968,6 @@ img.media {
   .map-reset {
     top: 12px;
     right: 12px;
-  }
-
-  /* 좁은 화면에서는 핀을 상위 5개만 둔다. 나머지는 목록에 모두 있다. */
-  .pins li:nth-child(n + 6) {
-    display: none;
   }
 
   .rail {

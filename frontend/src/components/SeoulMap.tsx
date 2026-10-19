@@ -4,7 +4,8 @@ import { useDongMap } from '../hooks/useDongMap'
 import { useViewBoxTween } from '../hooks/useMotion'
 import { scoreBucket } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
-import { focusBox, focusCodes, type Box, type MapFocus } from '../lib/mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
+import { layoutPins } from '../lib/pins'
 
 export interface MapProps {
   areas: Area[]
@@ -45,12 +46,31 @@ export default function SeoulMap(props: MapProps) {
 function MapCanvas({ map, areas, selectedId, hoveredId, focus, onSelect, onHover, onClear }: MapProps & { map: ProjectedMap }) {
   const frame = useRef<HTMLDivElement>(null)
   const size = useElementSize(frame)
+  const [revealed, setRevealed] = useState<string | null>(null)
   const target: MapFocus = focus ?? (selectedId ? { level: 'dong', code: selectedId } : { level: 'seoul' })
-  const vb = useViewBoxTween(besidePanel(focusBox(map, target), !!selectedId))
+  // 크기를 알면 지도 위에 뜬 것들이 덮는 가장자리를 빼고 맞춘다(테스트 환경처럼 크기를 모르면 그대로).
+  const insets = size.w && size.h ? overlayInsets(!!selectedId) : null
+  const box = focusBox(map, target)
+  const vb = useViewBoxTween(insets ? fitToSafeArea(box, size, insets) : box)
   const scores = useMemo(() => new Map(areas.map((a) => [a.adm_cd10, a.score])), [areas])
   const bright = focusCodes(map, target)
   const highlight = [...new Set([...bright, selectedId, hoveredId])].filter((c): c is string => !!c && map.byCode.has(c))
-  const pins = [...areas].sort((a, b) => a.rank - b.rank).slice(0, PIN_COUNT)
+  // 덮이는 가장자리 밖·화면 밖 핀은 빼고, 겹치는 핀은 순위가 낮은 쪽을 점으로 접는다.
+  const pins = [...areas]
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, PIN_COUNT)
+    .flatMap((a) => {
+      const shape = map.byCode.get(a.adm_cd10)
+      const at = shape && pinPlacement(shape, vb, size, insets)
+      return at ? [{ area: a, at, label: `${a.rank} · ${a.rent.median_rent}만` }] : []
+    })
+  const pinned = new Set([selectedId, hoveredId, revealed].filter((c): c is string => !!c))
+  const expanded = insets
+    ? layoutPins(
+        pins.map((p) => ({ id: p.area.adm_cd10, x: p.at.x ?? 0, y: p.at.y ?? 0, label: p.label })),
+        pinned,
+      )
+    : null
   const zoomed = target.level !== 'seoul'
 
   const codeOf = (e: MouseEvent | PointerEvent) => (e.target as Element).getAttribute('data-code')
@@ -88,26 +108,24 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, onSelect, onHover
         </g>
       </svg>
 
+      {/* 핀은 순위 순서의 버튼이라 Tab으로 차례로 지나간다. 점으로 접힌 핀은 한 번 누르면 펼치고, 펼친 핀을 누르면 고른다. */}
       <ol className="pins" aria-label="지도 핀">
-        {pins.map((a) => {
-          const shape = map.byCode.get(a.adm_cd10)
-          const position = shape && pinPosition(shape, vb, size)
-          // 확대해서 화면 밖으로 나간 핀은 빼서 보이지 않는 탭 정지가 생기지 않게 한다.
-          if (!shape || !position) return null
+        {pins.map(({ area: a, at, label }) => {
           const selected = a.adm_cd10 === selectedId
+          const collapsed = !!expanded && !expanded.has(a.adm_cd10)
           return (
-            <li key={a.adm_cd10} style={position}>
+            <li key={a.adm_cd10} className={collapsed ? 'is-dot' : undefined} style={at.style}>
               <button
                 type="button"
-                className="pin"
+                className={collapsed ? 'pin is-dot' : 'pin'}
                 aria-label={`${a.rank}위 ${a.name}, ${a.rent.median_rent}만원`}
                 aria-pressed={selected}
                 data-state={selected ? 'selected' : a.adm_cd10 === hoveredId ? 'hover' : undefined}
-                onClick={() => onSelect(a.adm_cd10)}
+                onClick={() => (collapsed ? setRevealed(a.adm_cd10) : onSelect(a.adm_cd10))}
                 onPointerEnter={() => onHover(a.adm_cd10)}
                 onPointerLeave={() => onHover(null)}
               >
-                {a.rank} · {a.rent.median_rent}만
+                {collapsed ? null : label}
               </button>
             </li>
           )
@@ -174,22 +192,24 @@ function GuLabels({ gus, scale }: { gus: GuShape[]; scale: number }) {
   )
 }
 
-// 데스크톱에서는 상세 패널이 지도 오른쪽 약 1/3을 덮으므로 초점을 왼쪽으로 민다(모바일은 아래 시트라 그대로).
-const PANEL_SHARE = 0.34
-function besidePanel([x, y, w, h]: Box, panelOpen: boolean): Box {
-  const wide = typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches
-  return panelOpen && wide ? [x + (w * PANEL_SHARE) / 2, y, w, h] : [x, y, w, h]
+// 지도 위에 뜬 것들이 덮는 가장자리(px). 데스크톱: 위 요약 줄·제목·정렬(136), 아래 순위 띠(124), 열린 상세 패널(오른쪽 420).
+// 모바일: 지도 칸 안에는 위의 "전체 보기"와 아래 범례만 뜬다.
+const WIDE_QUERY = '(min-width: 1024px)'
+function overlayInsets(panelOpen: boolean): Insets {
+  const wide = typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
+  return wide ? { top: 136, right: panelOpen ? 420 : 24, bottom: 124, left: 24 } : { top: 64, right: 16, bottom: 48, left: 16 }
 }
 
 // 핀은 SVG 밖 HTML 버튼이라 viewBox 변환을 직접 계산한다(meet: 짧은 쪽에 맞추고 가운데 정렬).
-function pinPosition(shape: DongShape, [x, y, w, h]: Box, size: { w: number; h: number }) {
+// 덮이는 가장자리나 화면 밖이면 null(보이지 않는 탭 정지를 만들지 않는다).
+function pinPlacement(shape: DongShape, [x, y, w, h]: Box, size: { w: number; h: number }, insets: Insets | null) {
   const [lx, ly] = shape.label
-  if (!size.w || !size.h) return { left: `${((lx - x) / w) * 100}%`, top: `${((ly - y) / h) * 100}%` }
+  if (!size.w || !size.h || !insets) return { style: { left: `${((lx - x) / w) * 100}%`, top: `${((ly - y) / h) * 100}%` } }
   const scale = Math.min(size.w / w, size.h / h)
   const px = (size.w - w * scale) / 2 + (lx - x) * scale
   const py = (size.h - h * scale) / 2 + (ly - y) * scale
-  if (px < 0 || py < 0 || px > size.w || py > size.h) return null
-  return { transform: `translate(${px}px, ${py}px)` }
+  if (px < insets.left || py < insets.top || px > size.w - insets.right || py > size.h - insets.bottom) return null
+  return { x: px, y: py, style: { transform: `translate(${px}px, ${py}px)` } }
 }
 
 function useElementSize(ref: RefObject<HTMLElement | null>) {

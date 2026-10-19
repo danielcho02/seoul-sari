@@ -1,10 +1,8 @@
 import { useLayoutEffect, useRef, type CSSProperties } from 'react'
 import type { Area } from '../api/types'
-import { dongName } from '../lib/format'
+import { dongName, isFarFromStation } from '../lib/format'
 import { MOTION, prefersReducedMotion } from '../lib/motion'
-import { hasGuPhoto, sggOf } from '../media/media'
 import { Num } from './Icon'
-import { GuPhoto } from './Media'
 import Silhouette from './Silhouette'
 
 interface Props {
@@ -47,19 +45,28 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
             type="button"
             className="rail-item"
             aria-pressed={a.adm_cd10 === selectedId}
-            aria-label={`${a.rank}위 ${a.name} 월세 ${a.rent.median_rent}만원`}
+            aria-label={railLabel(a)}
             onClick={() => onSelect(a.adm_cd10)}
             // 확대 미리보기는 포인터에만 붙인다. 키보드 초점은 순서대로 지나가며 지도를 흔들지 않는다.
             onPointerEnter={() => onHover(a.adm_cd10)}
             onPointerLeave={() => onHover(null)}
           >
             <span className="rail-rank num">{a.rank}</span>
-            <Thumb area={a} />
+            {/* 같은 구가 여러 번 나와도 겹치지 않게, 목록에는 구 사진 대신 그 동의 경계 모양을 둔다. */}
+            <Silhouette admCd10={a.adm_cd10} className="thumb-ph" />
             <span className="rail-name">{dongName(a.name)}</span>
             <span className="rail-price num">
               <Num value={a.rent.median_rent} />만
             </span>
-            {a.rent.fallback !== 'dong' && <span className="tag">구 단위</span>}
+            <span className="rail-meta num">
+              통근 {a.commute.minutes}분 · 역 도보 {a.nearest_station.walk_min}분
+            </span>
+            {(a.rent.fallback !== 'dong' || isFarFromStation(a)) && (
+              <span className="rail-tags">
+                {a.rent.fallback !== 'dong' && <span className="tag">구 단위</span>}
+                {isFarFromStation(a) && <span className="tag">역 1km+</span>}
+              </span>
+            )}
           </button>
         </li>
       ))}
@@ -67,9 +74,8 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
   )
 }
 
-// 40×40 썸네일: 구 대표 사진, 없으면 옅은 원 위의 동 실루엣.
-function Thumb({ area }: { area: Area }) {
-  const sgg = sggOf(area.adm_cd10)
-  if (hasGuPhoto(sgg)) return <GuPhoto sgg5={sgg} variant="thumb" />
-  return <Silhouette admCd10={area.adm_cd10} className="thumb-ph" />
+// "1위 관악구 낙성대동 월세 48만원, 통근 11분, 역 도보 7분"(+ 역에서 1km 넘게 멂)
+function railLabel(a: Area): string {
+  const far = isFarFromStation(a) ? ', 역에서 1km 넘게 멂' : ''
+  return `${a.rank}위 ${a.name} 월세 ${a.rent.median_rent}만원, 통근 ${a.commute.minutes}분, 역 도보 ${a.nearest_station.walk_min}분${far}`
 }
