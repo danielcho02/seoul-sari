@@ -1,0 +1,21 @@
+# 로컬 개발·테스트용 PostGIS. CI(.github/workflows/ci.yml)도 같은 이미지를 쓴다.
+# 비밀번호는 로컬 전용 값이다. RDS 비밀번호는 배포 때 SAM 파라미터로만 넣는다.
+services:
+  db:
+    image: postgis/postgis:16-3.5
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: sari
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d sari"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:

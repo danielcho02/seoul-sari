@@ -1,0 +1,240 @@
+"""행정동 경계(vuski/admdongkor ver20260701) 수집·적재·지도용 내보내기 (S1a).
+
+uv run python -m sari.data.adm_dong fetch                # raw/admdongkor/<오늘>/ 스냅샷
+uv run python -m sari.data.adm_dong load <스냅샷 폴더>   # adm_dong 적재(멱등)
+uv run python -m sari.data.adm_dong export-map           # 프런트용 단순화 GeoJSON
+"""
+
+import argparse
+import json
+import logging
+import os
+import re
+import urllib.request
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import psycopg
+
+from sari.data.guard import plan_unit_replacements
+from sari.data.snapshot import read_snapshot, write_snapshot
+
+logger = logging.getLogger(__name__)
+
+SOURCE = "admdongkor"
+BASE_DATE = "2026-07-01"  # CLAUDE.md 데이터 규칙 3: 행정동 코드·경계 기준일 고정
+BOUNDARY_FILE = "HangJeongDong_ver20260701.geojson"
+SOURCE_URL = (
+    "https://raw.githubusercontent.com/vuski/admdongkor/master/ver20260701/" + BOUNDARY_FILE
+)
+EXPECTED_DONGS = 427
+EXPECTED_GU = 25
+ATTRIBUTION = (
+    "행정동 경계: vuski/admdongkor ver20260701 (CC BY 4.0), "
+    "원자료 통계청 SGIS 행정구역 경계(공공누리 제1유형)"
+)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MAP_OUT = REPO_ROOT / "frontend" / "public" / "data" / "adm_dong_20260701.geojson"
+MAP_TOLERANCE_DEG = 0.0001  # 약 10m. 동 경계 판별에는 충분하고 1MB 목표를 맞춘다.
+
+_ADM_CD10 = re.compile(r"^11\d{8}$")
+_ADM_CD8 = re.compile(r"^\d{8}$")
+_SGG = re.compile(r"^11\d{3}$")
+
+
+class LoadHeldError(RuntimeError):
+    """행 수가 직전 적재보다 급감해 교체하지 않았다."""
+
+
+@dataclass(frozen=True)
+class DongRow:
+    adm_cd10: str
+    adm_cd8: str
+    sgg_cd5: str
+    gu_name: str
+    dong_name: str
+    geometry: str  # GeoJSON 문자열
+
+
+@dataclass(frozen=True)
+class LoadResult:
+    rows: int
+    gu_count: int
+    repaired: int
+    checksum: str
+
+
+def parse_seoul_dongs(raw: bytes) -> list[DongRow]:
+    rows = []
+    for feature in json.loads(raw)["features"]:
+        props = feature["properties"]
+        if props.get("sido") != "11":
+            continue
+        code10, code8, sgg = props["adm_cd2"], props["adm_cd"], props["sgg"]
+        if not (_ADM_CD10.match(code10) and _ADM_CD8.match(code8) and _SGG.match(sgg)):
+            raise ValueError(f"코드 형식 오류: adm_cd2={code10!r} adm_cd={code8!r} sgg={sgg!r}")
+        rows.append(
+            DongRow(
+                adm_cd10=code10,
+                adm_cd8=code8,
+                sgg_cd5=sgg,
+                gu_name=props["sggnm"],
+                dong_name=props["adm_nm"].split()[-1],
+                geometry=json.dumps(feature["geometry"]),
+            )
+        )
+    return rows
+
+
+def _row_values(r: DongRow) -> tuple[str, str, str, str, str]:
+    return (r.adm_cd10, r.adm_cd8, r.sgg_cd5, r.gu_name, r.dong_name)
+
+
+_UPSERT = """
+INSERT INTO adm_dong
+  (adm_cd10, adm_cd8, sgg_cd5, gu_name, dong_name, geom, rep_point, code_base_date)
+SELECT %s, %s, %s, %s, %s, g, ST_PointOnSurface(g), %s
+FROM (SELECT ST_Multi(ST_CollectionExtract(
+        ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326)), 3)) AS g) s
+ON CONFLICT (adm_cd10) DO UPDATE SET
+  adm_cd8 = EXCLUDED.adm_cd8,
+  sgg_cd5 = EXCLUDED.sgg_cd5,
+  gu_name = EXCLUDED.gu_name,
+  dong_name = EXCLUDED.dong_name,
+  geom = EXCLUDED.geom,
+  code_base_date = EXCLUDED.code_base_date,
+  rep_point = CASE WHEN adm_dong.rep_point_source = 'point_on_surface'
+                   THEN EXCLUDED.rep_point ELSE adm_dong.rep_point END
+"""
+
+_CHECKSUM = """
+SELECT md5(string_agg(
+  adm_cd10 || adm_cd8 || sgg_cd5 || gu_name || dong_name || encode(ST_AsEWKB(geom), 'hex'),
+  ',' ORDER BY adm_cd10))
+FROM adm_dong
+"""
+
+
+def load_adm_dong(
+    conn: psycopg.Connection,
+    snapshot_dir: Path,
+    expected_dongs: int = EXPECTED_DONGS,
+    expected_gu: int = EXPECTED_GU,
+) -> LoadResult:
+    manifest, files = read_snapshot(snapshot_dir)
+    if manifest["base_date"] != BASE_DATE:
+        raise ValueError(f"기준일이 {BASE_DATE}가 아니다: {manifest['base_date']}")
+    rows = parse_seoul_dongs(files[BOUNDARY_FILE])
+    gu_count = len({r.sgg_cd5 for r in rows})
+    if len(rows) != expected_dongs or gu_count != expected_gu:
+        raise ValueError(
+            f"행정동 수 {len(rows)}·구 수 {gu_count}가 "
+            f"기대값 {expected_dongs}·{expected_gu}와 다르다"
+        )
+
+    snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
+    with conn.transaction():
+        previous = conn.execute(
+            "SELECT row_count FROM load_unit WHERE source = %s AND unit = %s",
+            (SOURCE, BASE_DATE),
+        ).fetchone()
+        before = previous[0] if previous else 0
+        plan = plan_unit_replacements({BASE_DATE: before}, {BASE_DATE: len(rows)})
+        if plan.held:
+            raise LoadHeldError(f"{SOURCE} {BASE_DATE}: 행 수 {before} → {len(rows)}")
+
+        geometries = [r.geometry for r in rows]
+        repaired = conn.execute(
+            "SELECT count(*) FROM unnest(%s::text[]) AS g"
+            " WHERE NOT ST_IsValid(ST_GeomFromGeoJSON(g))",
+            (geometries,),
+        ).fetchone()[0]
+        with conn.cursor() as cur:
+            cur.executemany(
+                _UPSERT,
+                [(*_row_values(r), BASE_DATE, r.geometry) for r in rows],
+            )
+        conn.execute(
+            "DELETE FROM adm_dong WHERE NOT (adm_cd10 = ANY(%s))", ([r.adm_cd10 for r in rows],)
+        )
+        invalid_sql = "SELECT count(*) FROM adm_dong WHERE NOT ST_IsValid(geom)"
+        invalid = conn.execute(invalid_sql).fetchone()[0]
+        if invalid:
+            raise ValueError(f"보정 후에도 유효하지 않은 경계 {invalid}개")
+        checksum = conn.execute(_CHECKSUM).fetchone()[0]
+        conn.execute(
+            "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+            " VALUES (%s, %s, %s, %s, %s)"
+            " ON CONFLICT (source, unit) DO UPDATE SET row_count = EXCLUDED.row_count,"
+            " checksum = EXCLUDED.checksum, snapshot = EXCLUDED.snapshot, loaded_at = now()",
+            (SOURCE, BASE_DATE, len(rows), checksum, snapshot),
+        )
+    result = LoadResult(rows=len(rows), gu_count=gu_count, repaired=repaired, checksum=checksum)
+    logger.info("adm_dong loaded: %s", result)
+    return result
+
+
+def export_map(conn: psycopg.Connection, tolerance: float = MAP_TOLERANCE_DEG) -> dict[str, Any]:
+    return conn.execute(
+        """
+        SELECT json_build_object(
+          'type', 'FeatureCollection',
+          'attribution', %s::text,
+          'base_date', %s::text,
+          'features', json_agg(json_build_object(
+            'type', 'Feature',
+            'properties', json_build_object(
+              'adm_cd10', adm_cd10, 'name', gu_name || ' ' || dong_name),
+            'geometry', ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, %s), 5)::json
+          ) ORDER BY adm_cd10))
+        FROM adm_dong
+        """,
+        (ATTRIBUTION, BASE_DATE, tolerance),
+    ).fetchone()[0]
+
+
+def fetch(root: Path, today: date) -> Path:
+    # 고정 https URL만 연다.
+    with urllib.request.urlopen(SOURCE_URL, timeout=120) as res:  # noqa: S310
+        raw = res.read()
+    count = len(json.loads(raw)["features"])
+    return write_snapshot(
+        root,
+        SOURCE,
+        today,
+        {BOUNDARY_FILE: raw},
+        source_url=SOURCE_URL,
+        base_date=BASE_DATE,
+        row_count=count,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m sari.data.adm_dong")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_fetch = sub.add_parser("fetch")
+    p_fetch.add_argument("--root", type=Path, default=REPO_ROOT / "data")
+    p_load = sub.add_parser("load")
+    p_load.add_argument("snapshot", type=Path)
+    p_map = sub.add_parser("export-map")
+    p_map.add_argument("--out", type=Path, default=MAP_OUT)
+    args = parser.parse_args(argv)
+
+    if args.cmd == "fetch":
+        logger.info("snapshot written: %s", fetch(args.root, date.today()))
+        return
+    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+        if args.cmd == "load":
+            load_adm_dong(conn, args.snapshot)
+        else:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            text = json.dumps(export_map(conn), ensure_ascii=False, separators=(",", ":"))
+            args.out.write_text(text, encoding="utf-8")
+            logger.info("map written: %s (%d bytes)", args.out, len(text.encode()))
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()

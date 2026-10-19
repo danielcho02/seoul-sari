@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.147.0",
     "mangum>=0.22.0",
+    "psycopg[binary]>=3.3.6",
 ]
 
 [dependency-groups]
@@ -27,7 +28,7 @@ select = ["E", "F", "I", "B", "UP", "S"]
 known-first-party = ["sari"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105", "S106"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

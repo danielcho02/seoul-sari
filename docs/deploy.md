@@ -21,16 +21,28 @@ CI는 배포하지 않는다. Learner Lab 자격 증명이 세션마다 바뀌�
 aws sts get-caller-identity
 ```
 
-## 2. API와 버킷 배포
+## 2. API·DB·버킷 배포
+
+`.env`에 `DB_MASTER_PASSWORD`, `SARI_API_DB_PASSWORD`, `SARI_LOADER_DB_PASSWORD`(영문·숫자 12자 이상)를 채운 뒤:
 
 ```bash
 cd infra
+set -a; . ../.env; set +a
 sam build
-sam deploy
+sam deploy --parameter-overrides DbMasterPassword=$DB_MASTER_PASSWORD ApiDbPassword=$SARI_API_DB_PASSWORD LoaderDbPassword=$SARI_LOADER_DB_PASSWORD
 ```
 
+- RDS 생성 때문에 첫 배포는 10~15분 걸린다. RDS는 켜져 있는 동안 과금된다(`docs/plan.md` 8장). 안 쓰는 주에는 `aws rds stop-db-instance --db-instance-identifier <id>`로 멈춘다(7일 뒤 자동으로 켜진다).
+- 첫 배포 뒤와 마이그레이션 파일이 늘 때마다 마이그레이션 Lambda를 부른다. RDS는 밖에서 접속할 수 없다.
+
+```bash
+aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
+```
+
+`{"applied": [...], "login_roles": ["sari_api", "sari_loader"]}`가 나오면 `curl -s <ApiUrl>/health/db`가 PostGIS 버전을 돌려준다.
+
 - 설정은 `infra/samconfig.toml`에 있다(스택 이름 `seoul-sari`, 리전 `us-east-1`). 값을 바꾸려면 `--parameter-overrides`를 쓴다.
-- CloudFront가 막혀 있으면(점검 ①) `sam deploy --parameter-overrides EnableCloudFront=false`.
+- CloudFront가 막혀 있으면(점검 ①) 위 명령의 `--parameter-overrides` 뒤에 `EnableCloudFront=false`를 덧붙인다.
 - 로컬 프런트(5173)에서 배포된 API를 부르려면 개발 스택에만 `DevOrigin=http://localhost:5173`을 준다.
 - 실패하면 `aws cloudformation describe-stack-events --stack-name seoul-sari --max-items 10`으로 원인을 본다. `ROLLBACK_COMPLETE` 상태면 스택을 지우고 다시 배포한다.
 

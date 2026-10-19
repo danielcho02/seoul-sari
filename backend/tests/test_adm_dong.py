@@ -1,0 +1,135 @@
+import json
+from datetime import date
+
+import psycopg
+import pytest
+
+from sari.data.adm_dong import BOUNDARY_FILE, LoadHeldError, export_map, load_adm_dong
+from sari.data.snapshot import write_snapshot
+
+
+def _square(x: float, y: float, size: float = 0.01) -> list:
+    return [[[x, y], [x + size, y], [x + size, y + size], [x, y + size], [x, y]]]
+
+
+def _feature(adm_cd2: str, adm_cd: str, sgg: str, sggnm: str, dong: str, rings: list) -> dict:
+    sido = adm_cd2[:2]
+    return {
+        "type": "Feature",
+        "properties": {
+            "adm_nm": f"서울특별시 {sggnm} {dong}",
+            "adm_cd2": adm_cd2,
+            "sgg": sgg,
+            "sido": sido,
+            "sidonm": "서울특별시",
+            "sggnm": sggnm,
+            "adm_cd": adm_cd,
+        },
+        "geometry": {"type": "MultiPolygon", "coordinates": [rings]},
+    }
+
+
+BOWTIE = [[[127.00, 37.50], [127.01, 37.51], [127.01, 37.50], [127.00, 37.51], [127.00, 37.50]]]
+
+FEATURES = [
+    _feature("1111000001", "11010001", "11110", "종로구", "가동", _square(126.97, 37.57)),
+    _feature("1111000002", "11010002", "11110", "종로구", "나동", _square(126.98, 37.57)),
+    _feature("1114000001", "11020001", "11140", "중구", "다동", BOWTIE),
+    _feature("2611000001", "21010001", "26110", "중구", "부산동", _square(129.03, 35.10)),
+]
+
+
+def _snapshot(tmp_path, features=FEATURES, base_date="2026-07-01", collected=date(2026, 10, 19)):
+    raw = json.dumps({"type": "FeatureCollection", "features": features}).encode()
+    return write_snapshot(
+        tmp_path,
+        "admdongkor",
+        collected,
+        {BOUNDARY_FILE: raw},
+        source_url="https://example.com",
+        base_date=base_date,
+        row_count=len(features),
+    )
+
+
+def _load(conn, folder, **kw):
+    return load_adm_dong(conn, folder, expected_dongs=kw.get("dongs", 3), expected_gu=2)
+
+
+def test_loads_only_seoul_dongs_with_valid_geometry(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        result = _load(conn, _snapshot(tmp_path))
+        rows = conn.execute(
+            "SELECT count(*), count(DISTINCT sgg_cd5), bool_and(ST_IsValid(geom)),"
+            " bool_and(ST_Intersects(geom, rep_point)), min(code_base_date)::text FROM adm_dong"
+        ).fetchone()
+
+    assert (result.rows, result.gu_count, result.repaired) == (3, 2, 1)
+    assert rows == (3, 2, True, True, "2026-07-01")
+
+
+def test_rejects_wrong_base_date(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(ValueError, match="기준일"):
+            _load(conn, _snapshot(tmp_path, base_date="2025-07-01"))
+        assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 0
+
+
+def test_rejects_unexpected_dong_count(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(ValueError, match="행정동 수"):
+            _load(conn, _snapshot(tmp_path), dongs=427)
+
+
+def test_reloading_same_snapshot_is_idempotent(migrated_db, tmp_path):
+    folder = _snapshot(tmp_path)
+    with psycopg.connect(migrated_db) as conn:
+        first = _load(conn, folder)
+        second = _load(conn, folder)
+        units = conn.execute("SELECT count(*) FROM load_unit").fetchone()[0]
+        count = conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0]
+
+    assert first.checksum == second.checksum
+    assert (count, units) == (3, 1)
+
+
+def test_reload_keeps_manually_moved_rep_point(migrated_db, tmp_path):
+    folder = _snapshot(tmp_path)
+    moved = "SRID=4326;POINT(126.975 37.575)"
+    with psycopg.connect(migrated_db) as conn:
+        _load(conn, folder)
+        conn.execute(
+            "UPDATE adm_dong SET rep_point = %s::geometry, rep_point_source = 'store_median'"
+            " WHERE adm_cd10 = '1111000001'",
+            (moved,),
+        )
+        _load(conn, folder)
+        point = conn.execute(
+            "SELECT ST_AsEWKT(rep_point) FROM adm_dong WHERE adm_cd10 = '1111000001'"
+        ).fetchone()[0]
+
+    assert point == moved
+
+
+def test_sharp_row_drop_is_held_and_existing_rows_kept(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        _load(conn, _snapshot(tmp_path))
+        conn.execute("UPDATE load_unit SET row_count = 1000")
+        conn.commit()
+        with pytest.raises(LoadHeldError):
+            _load(conn, _snapshot(tmp_path, collected=date(2026, 10, 20)))
+        assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 3
+
+
+def test_export_map_has_attribution_and_all_dongs(migrated_db, tmp_path):
+    with psycopg.connect(migrated_db) as conn:
+        _load(conn, _snapshot(tmp_path))
+        collection = export_map(conn)
+
+    assert collection["type"] == "FeatureCollection"
+    assert "CC BY 4.0" in collection["attribution"]
+    assert [f["properties"] for f in collection["features"]] == [
+        {"adm_cd10": "1111000001", "name": "종로구 가동"},
+        {"adm_cd10": "1111000002", "name": "종로구 나동"},
+        {"adm_cd10": "1114000001", "name": "중구 다동"},
+    ]
