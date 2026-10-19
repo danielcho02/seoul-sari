@@ -1,0 +1,253 @@
+import math
+
+import psycopg
+import pytest
+from s3_fixtures import center, insert_dongs
+
+from sari.scores import (
+    RepPointProposal,
+    StationPoint,
+    TransitInputs,
+    amenity_score,
+    apply_rep_point,
+    compute_dong_scores,
+    find_rep_point_issues,
+    percentile,
+    propose_rep_points,
+    score_points,
+    transit_score,
+    walk_minutes,
+)
+
+A, B, C = "1111000001", "1111000002", "1114000001"
+
+# ── 순수 함수 ──────────────────────────────────────────────
+
+
+def test_percentile_ties_share_the_upper_rank():
+    reference = [0, 2, 2, 5]
+    assert percentile(2, reference) == 75.0
+    assert percentile(5, reference) == 100.0
+    assert percentile(3, reference) == 75.0
+    assert percentile(9, reference) == 100.0  # 기준 분포보다 큰 임의 좌표
+
+
+def test_percentile_zero_count_is_zero_even_when_everyone_has_zero():
+    assert percentile(0, [0, 0, 0]) == 0.0
+    assert percentile(0, [0, 1, 2]) == 0.0
+    assert percentile(1, []) == 0.0
+
+
+def test_amenity_score_with_a_single_category_uses_only_that_category():
+    reference = {"cafe": [0, 1, 3]}
+    assert amenity_score({"cafe": 3}, reference) == 100.0
+    assert amenity_score({"cafe": 1}, reference) == pytest.approx(200 / 3)
+    assert amenity_score({}, reference) == 0.0
+
+
+def test_amenity_score_averages_active_categories():
+    reference = {"cafe": [0, 1, 3], "pharmacy": [1, 1, 2], "clinic": [0, 0, 0]}
+    # cafe 3 → 100, pharmacy 1 → 66.7, clinic는 서울 전체가 0이라 평균에서 뺀다
+    assert amenity_score({"cafe": 3, "pharmacy": 1}, reference) == pytest.approx(250 / 3)
+
+
+def test_amenity_score_without_any_facility_is_zero():
+    assert amenity_score({"cafe": 0}, {"cafe": [0, 0]}) == 0.0
+
+
+def test_walk_minutes_uses_detour_and_speed():
+    assert walk_minutes(750) == pytest.approx(750 * 1.3 / 75)
+
+
+def test_transit_score_bounds_and_midpoint():
+    best = TransitInputs(nearest_station_m=0, stations_800=3, lines_800=4, bus_300=6)
+    none = TransitInputs(nearest_station_m=None, stations_800=0, lines_800=0, bus_300=0)
+    far = TransitInputs(nearest_station_m=5000, stations_800=0, lines_800=0, bus_300=0)
+    capped = TransitInputs(nearest_station_m=10, stations_800=9, lines_800=9, bus_300=99)
+    # 도보 12.5분 → 0.5, 역 1/3, 노선 2/4, 정류장 3/6
+    mid = TransitInputs(nearest_station_m=12.5 * 75 / 1.3, stations_800=1, lines_800=2, bus_300=3)
+    assert transit_score(best) == 100.0
+    assert transit_score(capped) == 100.0
+    assert transit_score(none) == 0.0
+    assert transit_score(far) == 0.0
+    assert transit_score(mid) == pytest.approx(47.5)
+
+
+# ── DB: 합성 3개 동 ────────────────────────────────────────
+
+# 역 st1은 환승역(1·2호선)으로 A 대표점에서 동쪽 약 260m, st2는 B 대표점에서 북쪽 약 560m.
+STATIONS = [
+    StationPoint("st1", "1", center(A)[0] + 0.003, center(A)[1]),
+    StationPoint("st1", "2", center(A)[0] + 0.003, center(A)[1]),
+    StationPoint("st2", "2", center(B)[0], center(B)[1] + 0.005),
+]
+CORNER_C = [(127.027, 37.587), (127.028, 37.588), (127.029, 37.586)]
+
+
+def _insert_amenity(conn, rows, prefix="t"):
+    for i, (category, lon, lat) in enumerate(rows):
+        conn.execute(
+            "INSERT INTO amenity (source, source_id, category, name, geom, base_date)"
+            " VALUES ('test', %s, %s, 'x', ST_SetSRID(ST_MakePoint(%s, %s), 4326),"
+            " DATE '2026-06-30')",
+            (f"{prefix}{i}", category, lon, lat),
+        )
+
+
+def _seed(conn):
+    insert_dongs(conn)
+    ax, ay = center(A)
+    bx, by = center(B)
+    _insert_amenity(
+        conn,
+        [
+            ("convenience_store", ax + 0.001, ay),
+            ("convenience_store", ax, ay + 0.001),
+            ("cafe", ax - 0.001, ay),
+            ("convenience_store", bx + 0.001, by),
+            ("convenience_store", bx, by - 0.001),
+        ]
+        + [("restaurant", x, y) for x, y in CORNER_C],
+    )
+    for i, (lon, lat) in enumerate([(ax, ay + 0.0005), (ax - 0.0005, ay)]):
+        conn.execute(
+            "INSERT INTO bus_stop (id, name, geom, base_date)"
+            " VALUES (%s, 'b', ST_SetSRID(ST_MakePoint(%s, %s), 4326), DATE '2026-06-30')",
+            (f"b{i}", lon, lat),
+        )
+    conn.commit()
+
+
+@pytest.fixture
+def seeded(migrated_db):
+    with psycopg.connect(migrated_db) as conn:
+        _seed(conn)
+        yield conn
+
+
+def test_every_dong_gets_both_scores(seeded):
+    report = compute_dong_scores(seeded, STATIONS, station_version="test-v1")
+    rows = seeded.execute(
+        "SELECT adm_cd10, amenity_score, transit_score, amenity_counts, transit_inputs,"
+        " inputs_version FROM dong_score ORDER BY adm_cd10"
+    ).fetchall()
+
+    assert report.dongs == 3
+    assert [r[0] for r in rows] == [A, B, C]
+    assert all(0 <= r[1] <= 100 and 0 <= r[2] <= 100 for r in rows)
+    scores = {r[0]: r[1] for r in rows}
+    assert scores == {A: 100.0, B: 50.0, C: 0.0}
+    assert rows[0][3]["convenience_store"] == 2
+    inputs = rows[0][4]
+    # st1은 1·2호선 환승역이라 역 1개·노선 2개로 센다.
+    assert (inputs["stations_800"], inputs["lines_800"], inputs["bus_300"]) == (1, 2, 2)
+    assert inputs["nearest_station_m"] == pytest.approx(265, abs=5)
+    assert inputs["walk_min"] == pytest.approx(walk_minutes(inputs["nearest_station_m"]))
+    assert rows[0][2] > rows[1][2] > rows[2][2] == 0.0
+    assert rows[0][5].startswith("stations=test-v1")
+
+
+def test_report_lists_zero_count_dongs_and_inactive_categories(seeded):
+    report = compute_dong_scores(seeded, STATIONS, station_version="v")
+
+    assert report.zero_by_category["cafe"] == [B, C]
+    assert report.zero_by_category["convenience_store"] == [C]
+    assert set(report.inactive_categories) == {"supermarket", "restaurant", "clinic", "pharmacy"}
+
+
+def test_recompute_replaces_previous_scores(seeded):
+    compute_dong_scores(seeded, STATIONS, station_version="v1")
+    compute_dong_scores(seeded, [], station_version="v2")
+    rows = seeded.execute("SELECT count(*), min(inputs_version) FROM dong_score").fetchone()
+    assert rows[0] == 3
+    assert rows[1].startswith("stations=v2")
+
+
+def test_arbitrary_point_scores_match_dong_at_same_location(seeded):
+    compute_dong_scores(seeded, STATIONS, station_version="v")
+    dong = seeded.execute(
+        "SELECT amenity_score, transit_score FROM dong_score WHERE adm_cd10 = %s", (A,)
+    ).fetchone()
+
+    result = score_points(seeded, [("bldg-1", *center(A)), ("empty", 127.025, 37.572)], STATIONS)
+
+    assert (result["bldg-1"].amenity_score, result["bldg-1"].transit_score) == pytest.approx(dong)
+    assert result["bldg-1"].counts["convenience_store"] == 2
+    assert result["empty"].amenity_score == 0.0
+
+
+def test_point_scoring_needs_dong_reference(seeded):
+    with pytest.raises(ValueError, match="dong_score"):
+        score_points(seeded, [("p", *center(A))], STATIONS)
+
+
+def test_rejects_non_finite_coordinates(seeded):
+    compute_dong_scores(seeded, STATIONS, station_version="v")
+    with pytest.raises(ValueError, match="좌표"):
+        score_points(seeded, [("p", math.nan, 37.58)], STATIONS)
+    with pytest.raises(ValueError, match="좌표"):
+        compute_dong_scores(seeded, [StationPoint("x", "1", math.inf, 37.5)], station_version="v")
+
+
+# ── 대표점 점검 ────────────────────────────────────────────
+
+
+def test_rep_point_issues_flag_no_store_and_far_station(seeded):
+    issues = {i.adm_cd10: i for i in find_rep_point_issues(seeded, STATIONS)}
+    assert list(issues) == [C]
+    assert issues[C].reasons == ("no_store_600m",)
+
+    far = [StationPoint("far", "9", 127.10, 37.65)]
+    issues = {i.adm_cd10: i for i in find_rep_point_issues(seeded, far)}
+    assert set(issues) == {A, B, C}
+    assert issues[A].reasons == ("station_over_2km",)
+    assert issues[C].reasons == ("no_store_600m", "station_over_2km")
+
+
+def test_proposal_moves_to_store_median_and_apply_marks_source(seeded):
+    proposals = propose_rep_points(seeded, [C])
+
+    assert proposals == [RepPointProposal(C, 127.028, 37.587, 3, "store_median")]
+    before = seeded.execute(
+        "SELECT ST_X(rep_point), rep_point_source FROM adm_dong WHERE adm_cd10 = %s", (C,)
+    ).fetchone()
+    assert before == (pytest.approx(center(C)[0]), "point_on_surface")  # 제안만으로는 안 바뀐다
+
+    apply_rep_point(seeded, proposals[0])
+    after = seeded.execute(
+        "SELECT ST_X(rep_point), ST_Y(rep_point), rep_point_source FROM adm_dong"
+        " WHERE adm_cd10 = %s",
+        (C,),
+    ).fetchone()
+    assert after == (127.028, 37.587, "store_median")
+    issues = find_rep_point_issues(seeded, STATIONS)
+    assert all("no_store_600m" not in i.reasons for i in issues)
+
+
+def test_proposal_falls_back_to_nearest_store_when_median_is_outside(seeded):
+    # C를 ㄴ자로 바꾸고(오른쪽 위를 비움) 상가 4개를 두 팔에 둔다. 중앙점은 빈 곳에 떨어진다.
+    seeded.execute("DELETE FROM amenity WHERE category = 'restaurant'")
+    seeded.execute(
+        "UPDATE adm_dong SET rep_point = ST_SetSRID(ST_MakePoint(127.012, 37.572), 4326),"
+        " geom = ST_Multi(ST_GeomFromText('POLYGON((127.01 37.57, 127.03 37.57, 127.03 37.578,"
+        " 127.018 37.578, 127.018 37.59, 127.01 37.59, 127.01 37.57))', 4326))"
+        " WHERE adm_cd10 = %s",
+        (C,),
+    )
+    pts = [(127.029, 37.575), (127.025, 37.571), (127.012, 37.588), (127.014, 37.586)]
+    _insert_amenity(seeded, [("restaurant", x, y) for x, y in pts], prefix="L")
+
+    proposals = propose_rep_points(seeded, [C])
+
+    assert proposals == [RepPointProposal(C, 127.014, 37.586, 4, "store_nearest_median")]
+
+
+def test_no_proposal_for_dong_without_stores(migrated_db):
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        assert propose_rep_points(conn, [A, B, C]) == []
+
+
+def test_apply_rejects_point_outside_the_dong(seeded):
+    with pytest.raises(ValueError, match="경계"):
+        apply_rep_point(seeded, RepPointProposal(C, 126.98, 37.58, 1, "store_median"))
