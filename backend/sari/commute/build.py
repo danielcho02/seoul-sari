@@ -3,8 +3,9 @@
 uv run python -m sari.commute.build <스냅샷 폴더...> --out data/derived/commute_graph_v1.json
     [--dong-walk]   # DATABASE_URL의 adm_dong 대표점으로 dong_station_walk_v1.json도 만든다
 
-- 역: 역사마스터(전 노선)가 기준이다. 같은 역명(괄호·"역" 제거)이고 300m 안이면 환승역 하나로
-  묶는다. 환승 도보는 graph.py 기본값(params)을 쓴다(역별 실측값이 아직 없다).
+- 역: 역사마스터(전 노선)가 기준이다. 환승역 하나로 묶는 규칙은 셋이다. 같은 역명(괄호·"역"
+  제거)이고 300m 안, 이름이 다른 알려진 환승역(TRANSFER_ALIASES)이고 1km 안, 다른 노선이고
+  100m 안. 묶은 쌍과 규칙은 보고에 남긴다. 환승 도보는 graph.py 기본값(params)을 쓴다.
 - 간선: 1~8호선 서울교통공사 구간은 역간 소요시간(15057802)의 분·km를 쓴다. 나머지(코레일 1호선
   구간, 9호선, 신분당선 등)는 평일 07~09시 일반열차의 연속 정차 시각 차이의 중앙값이고, km는
   두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다.
@@ -44,6 +45,13 @@ from sari.commute.sources import (
 from sari.data.snapshot import read_snapshot
 
 COMPLEX_RADIUS_M = 300  # 같은 이름 승강장을 환승역 하나로 볼 최대 거리
+PROXIMITY_M = 100  # 이름이 달라도 다른 노선 승강장이 이만큼 가까우면 같은 환승역이다
+ALIAS_MAX_M = 1000  # 별칭 환승역 거리 상한(같은 이름의 엉뚱한 역을 막는 안전장치)
+# 노선마다 이름이 다른 환승역: 정규화 역명 → 대표 정규화 역명. 확실한 것만 넣고 근거를 단다.
+# 확실하지 않은 쌍은 넣지 않고 보고의 near_unmerged(300m 안 다른 노선 미병합 쌍)로 확인한다.
+TRANSFER_ALIASES = {
+    "이수": "총신대입구",  # 4호선 총신대입구(이수)·7호선 이수: 공식 환승역(서울교통공사 노선도)
+}
 # 역간 소요시간 행 순서 가정 점검: 직선거리 > 적힌 km × 배수 + 여유면 보고한다.
 INTERVAL_SUSPECT_FACTOR, INTERVAL_SUSPECT_SLACK_KM = 2.0, 0.3
 COORD_TOLERANCE_M = 200  # 두 원천의 역 좌표 차이 허용치(큰 역은 출입구·역사 중심이 다르다)
@@ -78,6 +86,12 @@ class BuildReport:
     outside_seoul: list[str]  # 서울 경계 상자 밖 역(경기 구간은 정상일 수 있다)
     # 역간 소요시간도 시간표도 없는 역. 시간표가 빠진 역은 열차가 건너뛴 것처럼 보인다.
     stations_without_timetable: list[str]
+    # 묶은 환승역 쌍 (역, 역, 규칙 same_name·alias·proximity, 거리 m)
+    merges: list[tuple[str, str, str, float]]
+    # 300m 안 다른 노선인데 묶이지 않은 쌍 (역, 역, 거리 m). 별칭 후보를 사람이 확인한다.
+    near_unmerged: list[tuple[str, str, float]]
+    # 간선이 하나도 없는 노선(역간 소요시간·시간표 없음) → 그 노선 역 (코드, 이름)
+    uncovered_lines: dict[str, list[tuple[str, str]]]
     # 역간 소요시간 구간 중 좌표 직선거리가 적힌 km보다 훨씬 긴 것(행 순서 가정이 깨졌을 수 있다)
     interval_suspect: list[tuple[str, str, str, float, float]]  # (노선, 역, 역, km, 직선 km)
 
@@ -90,8 +104,42 @@ def _meters(a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> float:
     return haversine_km(a_lat, a_lng, b_lat, b_lng) * 1000
 
 
-def group_complexes(rows: list[MasterRow], radius_m: float = COMPLEX_RADIUS_M) -> dict[str, str]:
-    """역 코드 → 환승역 id(묶음에서 가장 작은 코드). 같은 정규화 역명이고 radius_m 안이면 묶는다."""
+def _canonical(name: str) -> str:
+    return TRANSFER_ALIASES.get(name, name)
+
+
+def _merge_rule(a: MasterRow, b: MasterRow, meters: float) -> str | None:
+    na, nb = normalize_name(a.name), normalize_name(b.name)
+    if na == nb:
+        return "same_name" if meters <= COMPLEX_RADIUS_M else None
+    if _canonical(na) == _canonical(nb) and meters <= ALIAS_MAX_M:
+        return "alias"
+    if a.line != b.line and meters <= PROXIMITY_M:
+        return "proximity"
+    return None
+
+
+def _scan_pairs(
+    rows: list[MasterRow],
+) -> tuple[list[tuple[str, str, str, float]], list[tuple[str, str, float]]]:
+    """모든 역 쌍을 한 번 훑어 (묶을 쌍, 300m 안 다른 노선인데 규칙에 안 걸린 쌍)을 낸다."""
+    merges, near = [], []
+    for i, a in enumerate(rows):
+        for b in rows[i + 1 :]:
+            meters = _meters(a.lat, a.lng, b.lat, b.lng)
+            rule = _merge_rule(a, b, meters)
+            if rule:
+                merges.append((a.code, b.code, rule, round(meters, 1)))
+            elif a.line != b.line and meters <= COMPLEX_RADIUS_M:
+                near.append((a.code, b.code, round(meters, 1)))
+    return merges, near
+
+
+def complex_merges(rows: list[MasterRow]) -> list[tuple[str, str, str, float]]:
+    return _scan_pairs(rows)[0]
+
+
+def _union(rows: list[MasterRow], merges: list[tuple[str, str, str, float]]) -> dict[str, str]:
     parent = {r.code: r.code for r in rows}
 
     def find(code: str) -> str:
@@ -100,16 +148,15 @@ def group_complexes(rows: list[MasterRow], radius_m: float = COMPLEX_RADIUS_M) -
             code = parent[code]
         return code
 
-    by_name: dict[str, list[MasterRow]] = defaultdict(list)
-    for r in rows:
-        by_name[normalize_name(r.name)].append(r)
-    for same in by_name.values():
-        for i, a in enumerate(same):
-            for b in same[i + 1 :]:
-                if _meters(a.lat, a.lng, b.lat, b.lng) <= radius_m:
-                    ra, rb = find(a.code), find(b.code)
-                    parent[max(ra, rb)] = min(ra, rb)
+    for a, b, _, _ in merges:
+        ra, rb = find(a), find(b)
+        parent[max(ra, rb)] = min(ra, rb)
     return {code: find(code) for code in parent}
+
+
+def group_complexes(rows: list[MasterRow]) -> dict[str, str]:
+    """역 코드 → 환승역 id(묶음에서 가장 작은 코드)."""
+    return _union(rows, complex_merges(rows))
 
 
 def _usable(stop: StopTime) -> bool:
@@ -215,7 +262,8 @@ def build_graph(
 ) -> tuple[dict[str, Any], BuildReport]:
     by_code, code_of = _index(master)
     line_of = {code: r.line for code, r in by_code.items()}
-    complex_of = group_complexes(master)
+    merges, near = _scan_pairs(master)
+    complex_of = _union(master, merges)
 
     measured, interval_unmatched = interval_edges(intervals, code_of)
     covered = {code for _, a, b in measured for code in (a, b)}
@@ -272,8 +320,21 @@ def build_graph(
         outside_seoul=[s["id"] for s in stations if not _in_seoul(s["lat"], s["lng"])],
         stations_without_timetable=sorted(by_code.keys() - covered - {s.station for s in stops}),
         interval_suspect=suspect,
+        merges=merges,
+        near_unmerged=[(a, b, m) for a, b, m in near if complex_of[a] != complex_of[b]],
+        uncovered_lines=_uncovered_lines(master, {line for line, _, _ in segments}),
     )
     return graph_dict, report
+
+
+def _uncovered_lines(
+    master: list[MasterRow], covered_lines: set[str]
+) -> dict[str, list[tuple[str, str]]]:
+    out: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for r in master:
+        if r.line not in covered_lines:
+            out[r.line].append((r.code, r.name))
+    return dict(sorted(out.items()))
 
 
 def load_sources(folders: Iterable[Path]) -> dict[str, list[Any]]:

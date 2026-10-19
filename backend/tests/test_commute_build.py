@@ -95,6 +95,40 @@ def test_same_name_within_300m_is_one_complex_but_2km_apart_is_not():
     assert complex_of["0150"] != complex_of["0151"]
 
 
+ISU = [
+    MasterRow("0433", "총신대입구(이수)", "4호선", 37.4868, 126.9817),
+    MasterRow("2734", "이수", "7호선", 37.4855, 126.9820),  # 약 150m: 근접 규칙 밖, 별칭으로 묶음
+]
+
+
+def test_alias_and_100m_proximity_merge_differently_named_stations():
+    rows = [
+        *ISU,
+        MasterRow("9001", "가", "1호선", 37.6000, 127.0),
+        MasterRow("9002", "나", "2호선", 37.6005, 127.0),  # 약 56m, 다른 노선 → 근접 규칙
+        MasterRow("9003", "다", "3호선", 37.6200, 127.0),
+        MasterRow("9004", "라", "4호선", 37.6215, 127.0),  # 약 167m → 묶지 않음(후보로만 보고)
+        MasterRow("9005", "마", "5호선", 37.6300, 127.0),
+        MasterRow("9006", "바", "5호선", 37.6305, 127.0),  # 같은 노선은 가까워도 묶지 않음
+        MasterRow("9007", "사", "6호선", 37.6500, 127.0),
+        MasterRow("9008", "사", "경의중앙선", 37.6572, 127.0),  # 같은 이름 약 800m → 따로
+    ]
+    merges = build.complex_merges(rows)
+    assert [(a, b, rule) for a, b, rule, _ in merges] == [
+        ("0433", "2734", "alias"),
+        ("9001", "9002", "proximity"),
+    ]
+    complex_of = group_complexes(rows)
+    assert complex_of["0433"] == complex_of["2734"] == "0433"
+    assert len({complex_of[c] for c in ("9003", "9004", "9005", "9006", "9007", "9008")}) == 6
+
+
+def test_every_alias_names_two_different_normalized_stations():
+    for name, canonical in build.TRANSFER_ALIASES.items():
+        assert name != canonical
+        assert canonical not in build.TRANSFER_ALIASES  # 한 단계로 끝나야 한다
+
+
 def test_timetable_minutes_are_median_of_consecutive_differences_without_express():
     minutes = timetable_minutes(_stops(), _line_of())
     assert minutes == {
@@ -174,6 +208,21 @@ def test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul():
     assert report.outside_seoul == ["4701"]
     assert report.stations_without_timetable == ["4701"]
     assert report.ok is False
+
+
+def test_report_lists_merges_uncovered_lines_and_near_unmerged_pairs():
+    near = MasterRow("4204", "정동", "9호선", 37.5585, 126.9720)  # 서울역에서 약 280m, 다른 이름
+    _, report = build_graph([*M, *ISU, near], [], INTERVALS, _stops())
+    assert [(a, b, rule) for a, b, rule, _ in report.merges] == [
+        ("0151", "4202", "same_name"),
+        ("0433", "2734", "alias"),
+    ]
+    # 노선에 역간 소요시간도 시간표도 없어 간선이 하나도 없는 역(커버리지 공백)
+    assert report.uncovered_lines == {
+        "4호선": [("0433", "총신대입구(이수)")],
+        "7호선": [("2734", "이수")],
+    }
+    assert [(a, b) for a, b, _ in report.near_unmerged] == [("0150", "4204")]
 
 
 def test_timetable_skip_pair_between_interval_stations_is_dropped():
