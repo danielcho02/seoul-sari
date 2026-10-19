@@ -598,6 +598,16 @@ def test_walk_file_built_for_moved_rep_points_is_rejected(cold, tmp_path):
     assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
 
 
+def test_cold_start_against_an_empty_db_returns_503(cold, migrated_db, monkeypatch, tmp_path):
+    files = _write_commute_files(tmp_path)
+    monkeypatch.setenv("DATABASE_URL", migrated_db)  # 마이그레이션만 한 DB: adm_dong이 비었다
+
+    res = cold(*files)
+
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "COMMUTE_DATA_UNAVAILABLE"
+
+
 def test_walk_file_with_wrong_shape_returns_503(cold, tmp_path):
     graph_path, walk_path = _write_commute_files(tmp_path)
     walk_path.write_text("[]", encoding="utf-8")
