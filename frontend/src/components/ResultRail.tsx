@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type CSSProperties } from 'react'
 import type { Area } from '../api/types'
 import { dongName } from '../lib/format'
 import { MOTION, prefersReducedMotion } from '../lib/motion'
@@ -40,8 +40,9 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
 
   return (
     <ol ref={list} className="rail" aria-label="추천 동 순위">
-      {areas.map((a) => (
-        <li key={a.adm_cd10} data-code={a.adm_cd10}>
+      {areas.map((a, i) => (
+        // --i: 들어올 때 차례(app.css의 60ms 간격 등장)
+        <li key={a.adm_cd10} data-code={a.adm_cd10} style={{ '--i': i } as CSSProperties}>
           <button
             type="button"
             className="rail-item"

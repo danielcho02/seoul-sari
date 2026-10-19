@@ -28,13 +28,16 @@ export default function SeoulMap(props: MapProps) {
     <div className={props.dimmed ? 'map is-dimmed' : 'map'}>
       {state.status === 'ready' && <MapCanvas {...props} map={state.map} />}
       {state.status === 'failed' && <p className="map-note">지도를 불러오지 못했습니다</p>}
-      <ul className="legend" aria-label="점수 구간">
-        {LEGEND.map((v, i) => (
-          <li key={v} className={`s${i}`}>
-            {v}
-          </li>
-        ))}
-      </ul>
+      {/* 점수 색은 결과가 있을 때만 뜻이 있다. */}
+      {props.areas.length > 0 && (
+        <ul className="legend" aria-label="점수 구간">
+          {LEGEND.map((v, i) => (
+            <li key={v} className={`s${i}`}>
+              {v}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

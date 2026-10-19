@@ -131,7 +131,12 @@ export default function Stage({ headingRef, ...p }: Props) {
         <ResultRail areas={sorted} selectedId={selected?.adm_cd10 ?? null} onSelect={p.onSelect} onHover={p.onRailHover} />
       )}
       {success && (empty || p.suggestions.length > 0) && (
-        <Suggestions empty={empty} suggestions={p.suggestions} onApply={p.onApply} onEdit={p.onEditConditions} />
+        <Suggestions
+          title={empty ? statusText(state, 0) : null}
+          suggestions={p.suggestions}
+          onApply={p.onApply}
+          onEdit={p.onEditConditions}
+        />
       )}
       {success && selected && (
         <DetailPanel
@@ -149,19 +154,27 @@ export default function Stage({ headingRef, ...p }: Props) {
 }
 
 // 결과가 없거나 1~2곳일 때: 한 번 눌러 넓힐 조건과 늘어나는 곳 수.
-function Suggestions({ empty, suggestions, onApply, onEdit }: { empty: boolean; suggestions: Suggestion[]; onApply: (s: Suggestion) => void; onEdit: () => void }) {
+// 결과가 없으면 지도 가운데에 사유 한 줄을 크게 둔다(같은 문장을 상태 영역이 이미 읽어 주므로 화면용만).
+function Suggestions({ title, suggestions, onApply, onEdit }: { title: string | null; suggestions: Suggestion[]; onApply: (s: Suggestion) => void; onEdit: () => void }) {
   return (
-    <div className={empty ? 'suggest is-empty' : 'suggest'} role="group" aria-label="조건 넓히기">
-      {suggestions.map((s) => (
-        <button key={s.label} type="button" className="suggest-item" onClick={() => onApply(s)}>
-          {s.label} <span className="num">→ {s.count}곳</span>
-        </button>
-      ))}
-      {empty && suggestions.length === 0 && (
-        <button type="button" className="button-secondary" onClick={onEdit}>
-          조건 바꾸기
-        </button>
+    <div className={title ? 'suggest is-empty' : 'suggest'}>
+      {title && (
+        <p className="suggest-title" aria-hidden="true">
+          {title}
+        </p>
       )}
+      <div className="suggest-actions" role="group" aria-label="조건 넓히기">
+        {suggestions.map((s) => (
+          <button key={s.label} type="button" className="suggest-item" onClick={() => onApply(s)}>
+            {s.label} <span className="num">→ {s.count}곳</span>
+          </button>
+        ))}
+        {title && suggestions.length === 0 && (
+          <button type="button" className="button-secondary" onClick={onEdit}>
+            조건 바꾸기
+          </button>
+        )}
+      </div>
     </div>
   )
 }
@@ -181,12 +194,18 @@ function ErrorLine({ error, onRetry }: { error: ApiError; onRetry: () => void })
   )
 }
 
+// 결과 줄과 같은 모양(순위·썸네일·이름·가격)의 회색 뼈대. 자리가 그대로라 결과가 와도 화면이 튀지 않는다.
 function RailSkeleton() {
   return (
     <ol className="rail rail-skeleton" aria-hidden="true">
       {[0, 1, 2, 3, 4].map((i) => (
         <li key={i}>
-          <span className="rail-item shimmer" />
+          <span className="rail-item shimmer">
+            <span className="sk sk-rank" />
+            <span className="sk sk-thumb" />
+            <span className="sk sk-name" />
+            <span className="sk sk-price" />
+          </span>
         </li>
       ))}
     </ol>
