@@ -3,7 +3,15 @@ from datetime import date
 import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
-from s3_fixtures import BUS_HEADER, SBIZ_HEADER, csv_bytes, insert_dongs, snapshot
+from s3_fixtures import (
+    BUS_HEADER,
+    SBIZ_HEADER,
+    csv_bytes,
+    insert_dongs,
+    sbiz_csv,
+    snapshot,
+    snapshot_files,
+)
 
 from sari.data.amenity import (
     BUS_FILE_SOURCE,
@@ -68,24 +76,47 @@ SBIZ_ROWS = [
 ]
 
 
-def test_parse_sbiz_drops_and_counts_unknown_bad_and_duplicate_rows():
-    rows, dropped = parse_sbiz(csv_bytes(SBIZ_HEADER, SBIZ_ROWS))
+def test_parse_sbiz_drops_and_counts_unknown_and_bad_rows():
+    raw = sbiz_csv(SBIZ_ROWS) + "s9,짧은행,G20405\n".encode()
+    rows, dropped = parse_sbiz(raw)
 
-    assert [r.source_id for r in rows] == ["s1", "s2", "s6", "s7"]
+    # 중복 ID는 파일을 모두 합친 뒤 적재기가 거른다(파일 사이 중복까지 잡으려고).
+    assert [r.source_id for r in rows] == ["s1", "s2", "s6", "s1", "s7"]
     assert rows[0].category == "convenience_store"
     assert (rows[0].lon, rows[0].lat) == (126.98, 37.58)
-    assert dropped == {"unknown_category": 2, "bad_coord": 2, "duplicate_id": 1}
+    assert dropped == {"unknown_category": 2, "bad_coord": 2, "bad_row": 1}
 
 
 def test_parse_sbiz_reads_cp949():
-    raw = csv_bytes(SBIZ_HEADER, [["s1", "편의점", "G20405", "126.98", "37.58"]], "cp949")
-    rows, _ = parse_sbiz(raw)
+    rows, _ = parse_sbiz(sbiz_csv([["s1", "편의점", "G20405", "126.98", "37.58"]], "cp949"))
     assert rows[0].name == "편의점"
 
 
 def test_parse_rejects_missing_column():
     with pytest.raises(ValueError, match="위도"):
-        parse_sbiz(csv_bytes(SBIZ_HEADER[:-1], [["s1", "a", "G20405", "126.98"]]))
+        parse_sbiz(csv_bytes(SBIZ_HEADER[:-1], [["s1", "a", "종합 소매업", "G20405", "편의점"]]))
+
+
+def test_parse_fails_when_mapped_code_names_differ_from_expected():
+    raw = csv_bytes(
+        SBIZ_HEADER,
+        [
+            ["s1", "a", "종합 소매업", "G20405", "슈퍼마켓", "126.98", "37.58"],
+            ["s2", "b", "주점업", "I20101", "백반/한정식", "126.98", "37.58"],
+            ["s3", "c", "종합 소매업", "G20405", "슈퍼마켓", "126.98", "37.58"],
+        ],
+    )
+    with pytest.raises(ValueError) as err:
+        parse_sbiz(raw)
+    message = str(err.value)
+    assert "G20405" in message and "편의점" in message and "슈퍼마켓" in message
+    assert "I201" in message and "한식 음식점업" in message and "주점업" in message
+
+
+def test_parse_name_check_ignores_spacing():
+    raw = csv_bytes(SBIZ_HEADER, [["s1", "a", "구내식당및뷔페", "I20701", "구내식당", "1", "2"]])
+    rows, _ = parse_sbiz(raw)
+    assert rows[0].category == "restaurant"
 
 
 def test_parse_bus_stops_tolerates_spaces_in_header():
@@ -96,7 +127,7 @@ def test_parse_bus_stops_tolerates_spaces_in_header():
 
 
 def _sbiz_snapshot(tmp_path, rows=SBIZ_ROWS, collected=date(2026, 10, 19)):
-    return snapshot(tmp_path, SBIZ_SOURCE, "seoul.csv", csv_bytes(SBIZ_HEADER, rows), collected)
+    return snapshot(tmp_path, SBIZ_SOURCE, "seoul.csv", sbiz_csv(rows), collected)
 
 
 def test_load_drops_points_outside_seoul_and_reports_counts(migrated_db, tmp_path):
@@ -156,6 +187,52 @@ def test_sharp_drop_in_one_category_holds_only_that_category(migrated_db, tmp_pa
     assert names == {"s1": "편의점A", "s2": "카페B2", "s7": "식당C"}
 
 
+def test_store_moving_from_held_category_to_replaced_category(migrated_db, tmp_path):
+    first = [
+        ["s1", "편의점A", "G20405", "126.98", "37.58"],
+        ["s9", "편의점B", "G20405", "126.981", "37.58"],
+        ["s11", "편의점C", "G20405", "126.982", "37.58"],
+        ["s2", "카페B", "I21201", "127.00", "37.58"],
+        ["s7", "식당C", "I20101", "127.02", "37.58"],
+    ]
+    # 편의점 3 → 1(보류). s1은 카페로 업종을 바꿨고, 보류된 편의점의 새 행 s10은 쓰지 않는다.
+    second = [
+        ["s1", "카페A", "I21201", "126.98", "37.58"],
+        ["s10", "편의점D", "G20405", "126.983", "37.58"],
+        ["s2", "카페B", "I21201", "127.00", "37.58"],
+        ["s7", "식당C", "I20101", "127.02", "37.58"],
+    ]
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        load_amenity(conn, _sbiz_snapshot(tmp_path, first))
+        result = load_amenity(conn, _sbiz_snapshot(tmp_path, second, date(2026, 10, 20)))
+        stored = dict(conn.execute("SELECT source_id, category FROM amenity").fetchall())
+
+    assert result.held == ["convenience_store"]
+    assert stored == {
+        "s1": "cafe",
+        "s2": "cafe",
+        "s7": "restaurant",
+        "s9": "convenience_store",
+        "s11": "convenience_store",
+    }
+
+
+def test_duplicate_ids_across_files_are_dropped_and_counted(migrated_db, tmp_path):
+    files = {
+        "a.csv": sbiz_csv([["s1", "편의점A", "G20405", "126.98", "37.58"]]),
+        "b.csv": sbiz_csv([["s1", "편의점A", "G20405", "126.98", "37.58"]]),
+    }
+    folder = snapshot_files(tmp_path, SBIZ_SOURCE, files)
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        result = load_amenity(conn, folder)
+        count = conn.execute("SELECT count(*) FROM amenity").fetchone()[0]
+
+    assert result.dropped == {"duplicate_id": 1}
+    assert count == 1
+
+
 def test_load_refuses_without_adm_dong(migrated_db, tmp_path):
     with psycopg.connect(migrated_db) as conn:
         with pytest.raises(ValueError, match="adm_dong"):
@@ -163,7 +240,7 @@ def test_load_refuses_without_adm_dong(migrated_db, tmp_path):
 
 
 def test_load_rejects_wrong_source_snapshot(migrated_db, tmp_path):
-    folder = snapshot(tmp_path, "other", "x.csv", csv_bytes(SBIZ_HEADER, SBIZ_ROWS))
+    folder = snapshot(tmp_path, "other", "x.csv", sbiz_csv(SBIZ_ROWS))
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
         with pytest.raises(ValueError, match="출처"):
