@@ -27,10 +27,10 @@ const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: 
 export default function DetailPanel({ area: a, meta, level, onPreview, onLock, onClose }: Props) {
   const root = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  // 위치 줄에서 Esc는 서울 전체로, 그 밖에서는 패널을 닫는다.
+  // 위치 줄에서 Esc는 서울 전체로(이미 서울이면 닫기), 그 밖에서는 패널을 닫는다.
   useDialog(true, onClose, root, {
     initialFocus: heading,
-    onEscape: (e) => ((e.target as HTMLElement).dataset.level ? onLock('seoul') : onClose()),
+    onEscape: (e) => ((e.target as HTMLElement).dataset.level && level !== 'seoul' ? onLock('seoul') : onClose()),
   })
   const photo = usePhotoReveal(a.adm_cd10, level === 'dong')
   // 가장 높은 항목 하나만 강조색으로 칠한다.

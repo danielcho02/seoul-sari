@@ -21,14 +21,14 @@ export function tween(
   duration: number,
   onFrame: (values: number[]) => void,
 ): () => void {
-  if (prefersReducedMotion() || duration <= 0) {
+  if (prefersReducedMotion() || duration <= 0 || from.every((f, i) => f === to[i])) {
     onFrame(to)
     return () => {}
   }
   let frame = 0
   const start = performance.now()
   const step = (now: number) => {
-    const t = Math.min(1, (now - start) / duration)
+    const t = Math.min(1, Math.max(0, (now - start) / duration))
     const e = easeOut(t)
     onFrame(from.map((f, i) => f + (to[i] - f) * e))
     if (t < 1) frame = requestAnimationFrame(step)

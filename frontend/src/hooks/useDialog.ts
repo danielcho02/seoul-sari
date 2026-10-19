@@ -50,8 +50,11 @@ export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTM
     root.addEventListener('keydown', onKey)
     return () => {
       root.removeEventListener('keydown', onKey)
-      // 연 요소가 아직 화면에 있으면 그리로 돌아간다.
-      if (opener?.isConnected) opener.focus()
+      // 초점이 패널 안에 있었거나 패널과 함께 사라졌을 때만 연 요소로 돌려준다.
+      // (다른 항목을 눌러 패널이 바뀌는 중이면 사용자가 누른 곳에 초점을 둔다.)
+      const active = document.activeElement
+      const lost = !active || active === document.body || root.contains(active)
+      if (lost && opener?.isConnected) opener.focus()
     }
   }, [open, ref, trap, initialFocus])
 }

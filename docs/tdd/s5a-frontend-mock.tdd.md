@@ -11,6 +11,8 @@
 | RED 2 | `2918bc2` test: cover review findings | 리뷰 지적을 테스트로 옮김. 7개 실패 |
 | GREEN 2 | `8e8083d` fix: address S5a review findings | 89개 통과 |
 | 재설계 | `db804d4` feat: map-first S5a redesign | 사용자 반려("AI 티") 뒤 지도 중심으로 다시 만듦. `geo`·`rank`·`motion`·`mapFocus`·`SeoulMap`·`Media`는 테스트를 먼저 쓰고 구현했다. 화면 구조가 바뀐 App 테스트는 구현과 같은 커밋에서 다시 썼다(별도 RED 커밋 없음). 127개 통과, 커버리지 구문 95.9%·분기 88.2%·함수 96.0%·줄 97.4% |
+| RED 3 | `ebd5146` test: cover redesign review findings | 패널 전환 때 초점, 키보드 초점으로 확대 안 함, 서울 단계 Esc로 닫기, 핀 이름에 월세, 값이 같으면 트윈 생략. 10개 실패 |
+| GREEN 3 | (이 표 다음 커밋) fix: address redesign review findings | 131개 통과, 커버리지 구문 95.1%·분기 87.1%·함수 96.0%·줄 96.7% |
 
 ## 보장 표
 

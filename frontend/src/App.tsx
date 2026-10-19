@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { recommendAreas } from './api/mockClient'
 import type { AreaRequest, RecommendAreas } from './api/types'
 import ConditionForm from './components/ConditionForm'
@@ -48,18 +48,33 @@ export default function App({ recommend = recommendAreas }: Props) {
   useDialog(filterOpen, () => setFilterOpen(false), filters, { trap: true })
 
   // 중요도를 움직이면 받은 결과를 바로 다시 매긴다(API는 제출 때만).
-  const shares = normalizeWeights(values.weights)
-  const base = state.status === 'success' ? state.areas : []
-  const areas = shares ? rerank(base, shares) : base
-  const sorted = sortAreas(areas, sort)
+  // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
+  const areas = useMemo(() => {
+    const base = state.status === 'success' ? state.areas : []
+    const shares = normalizeWeights(values.weights)
+    return shares ? rerank(base, shares) : base
+  }, [state, values.weights])
+  const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
-  const focus: MapFocus = railHover
-    ? { level: 'dong', code: railHover }
-    : selected
-      ? focusOf(selected, preview ?? level)
+  // 우선순위: 상세 패널에서 미리 보는 단계 > 결과 띠 hover > 선택한 동의 고정 단계 > 결과 범위.
+  const focus: MapFocus = selected && preview
+    ? focusOf(selected, preview)
+    : railHover
+      ? { level: 'dong', code: railHover }
+      : selected
+        ? focusOf(selected, level)
       : areas.length && !cityView
         ? { level: 'areas', codes: areas.map((a) => a.adm_cd10) }
         : { level: 'seoul' }
+
+  // 시트가 열린 채 화면이 넓어지면(데스크톱 배치) 시트를 닫는다.
+  useEffect(() => {
+    if (!filterOpen || typeof window.matchMedia !== 'function') return
+    const wide = window.matchMedia('(min-width: 1024px)')
+    const close = () => wide.matches && setFilterOpen(false)
+    wide.addEventListener('change', close)
+    return () => wide.removeEventListener('change', close)
+  }, [filterOpen])
 
   // 요청이 끝나면 결과 제목으로 초점을 옮긴다.
   useEffect(() => {
