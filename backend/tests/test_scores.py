@@ -176,6 +176,29 @@ def test_arbitrary_point_scores_match_dong_at_same_location(seeded):
     assert result["empty"].amenity_score == 0.0
 
 
+def test_point_scoring_works_in_read_only_transaction(seeded):
+    compute_dong_scores(seeded, STATIONS, station_version="v")
+    seeded.commit()
+    seeded.read_only = True  # S6b API 경로(sari_api, 읽기 전용)와 같은 조건
+
+    result = score_points(seeded, [("p", *center(A))], STATIONS)
+
+    assert seeded.execute("SHOW transaction_read_only").fetchone()[0] == "on"
+    assert result["p"].transit.lines_800 == 2
+
+
+def test_nearest_station_uses_metric_distance_not_degrees(seeded):
+    compute_dong_scores(seeded, STATIONS, station_version="v")
+    x, y = center(C)
+    # 동쪽 500m 역과 북쪽 600m 역. 도(degree) 거리로는 북쪽이 더 가깝게 보인다.
+    east = StationPoint("e", "1", x + 500 / 88_200, y)
+    north = StationPoint("n", "1", x, y + 600 / 111_000)
+
+    result = score_points(seeded, [("p", x, y)], [north, east])
+
+    assert result["p"].transit.nearest_station_m == pytest.approx(500, abs=5)
+
+
 def test_point_scoring_needs_dong_reference(seeded):
     with pytest.raises(ValueError, match="dong_score"):
         score_points(seeded, [("p", *center(A))], STATIONS)
@@ -187,6 +210,8 @@ def test_rejects_non_finite_coordinates(seeded):
         score_points(seeded, [("p", math.nan, 37.58)], STATIONS)
     with pytest.raises(ValueError, match="좌표"):
         compute_dong_scores(seeded, [StationPoint("x", "1", math.inf, 37.5)], station_version="v")
+    with pytest.raises(ValueError, match="키"):
+        score_points(seeded, [("p", *center(A)), ("p", *center(B))], STATIONS)
 
 
 # ── 대표점 점검 ────────────────────────────────────────────
@@ -224,7 +249,28 @@ def test_proposal_moves_to_store_median_and_apply_marks_source(seeded):
     assert all("no_store_600m" not in i.reasons for i in issues)
 
 
-def test_proposal_falls_back_to_nearest_store_when_median_is_outside(seeded):
+def test_proposal_in_empty_gap_falls_back_to_densest_store(seeded):
+    # 동 서쪽 끝과 동쪽 끝에 상가 5개씩. 경도·위도 중앙값은 폴리곤 안이지만 가운데 빈 곳이라
+    # 600m 안에 상가가 없다(가운데 공원·하천 같은 경우).
+    seeded.execute("DELETE FROM amenity WHERE category = 'restaurant'")
+    west = [(127.0105, 37.578 + 0.001 * i) for i in range(5)]
+    east = [(127.0295, 37.578 + 0.001 * i) for i in range(5)]
+    _insert_amenity(seeded, [("restaurant", x, y) for x, y in west + east], prefix="W")
+    compute_dong_scores(seeded, STATIONS, station_version="v")
+
+    (proposal,) = propose_rep_points(seeded, [C])
+
+    assert proposal.method == "store_densest"
+    assert (proposal.lon, proposal.lat) in west + east
+    apply_rep_point(seeded, proposal)
+    issues = find_rep_point_issues(seeded, STATIONS)
+    assert all("no_store_600m" not in i.reasons for i in issues)
+    # 대표점이 바뀐 동의 점수는 낡았으므로 지운다(다시 계산해야 한다).
+    codes = [r[0] for r in seeded.execute("SELECT adm_cd10 FROM dong_score ORDER BY 1")]
+    assert codes == [A, B]
+
+
+def test_proposal_falls_back_to_densest_store_when_median_is_outside(seeded):
     # C를 ㄴ자로 바꾸고(오른쪽 위를 비움) 상가 4개를 두 팔에 둔다. 중앙점은 빈 곳에 떨어진다.
     seeded.execute("DELETE FROM amenity WHERE category = 'restaurant'")
     seeded.execute(
@@ -239,7 +285,8 @@ def test_proposal_falls_back_to_nearest_store_when_median_is_outside(seeded):
 
     proposals = propose_rep_points(seeded, [C])
 
-    assert proposals == [RepPointProposal(C, 127.014, 37.586, 4, "store_nearest_median")]
+    # 네 상가 모두 600m 안 상가가 2개(자기 포함)로 같아서 중앙점에 가장 가까운 P4를 고른다.
+    assert proposals == [RepPointProposal(C, 127.014, 37.586, 4, "store_densest")]
 
 
 def test_no_proposal_for_dong_without_stores(migrated_db):

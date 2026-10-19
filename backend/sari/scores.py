@@ -5,7 +5,7 @@
 measure_points를 거치므로 같은 위치면 같은 점수가 나온다.
 
 역 좌표는 S2가 station 테이블로 가진다. 여기서는 StationPoint 목록을 인자로 받아
-트랜잭션 안 임시 테이블(s3_station)에만 둔다.
+쿼리 안 unnest CTE로만 쓴다(임시 테이블이 없어 읽기 전용 트랜잭션에서도 돈다).
 """
 
 import json
@@ -94,7 +94,7 @@ class RepPointProposal:
     lon: float
     lat: float
     stores_inside: int
-    method: str  # store_median | store_nearest_median → adm_dong.rep_point_source
+    method: str  # store_median | store_densest → adm_dong.rep_point_source
 
 
 # ── 순수 함수 ──────────────────────────────────────────────
@@ -142,19 +142,31 @@ def transit_score(t: TransitInputs) -> float:
 
 # ── SQL 측정 ───────────────────────────────────────────────
 
+# 임시 테이블 없이 unnest CTE만 쓴다. 읽기 전용 트랜잭션(sari_api, S6b)에서도 돈다.
+# 역은 인자로 받은 수백 개라 인덱스 없이 EPSG:5186(중부원점, 미터) 평면 거리로 다룬다.
+# 서울은 중앙자오선 127° 근처라 측지 거리와의 차이가 0.01% 안이다.
+# 가장 가까운 역은 평면 KNN(<->)으로 하나만 고르고, 그 역만 회전타원체 거리를 잰다.
 _MEASURE = """
+WITH t AS (
+  SELECT k AS key, ST_SetSRID(ST_MakePoint(x, y), 4326) AS geom
+  FROM unnest(%(keys)s::text[], %(xs)s::float8[], %(ys)s::float8[]) AS u(k, x, y)
+), s AS MATERIALIZED (
+  SELECT k AS station_key, l AS line, p AS geom, ST_Transform(p, 5186) AS g
+  FROM unnest(%(st_keys)s::text[], %(st_lines)s::text[], %(st_xs)s::float8[],
+              %(st_ys)s::float8[]) AS u(k, l, x, y)
+  CROSS JOIN LATERAL (SELECT ST_SetSRID(ST_MakePoint(x, y), 4326) AS p) pt
+)
 SELECT t.key,
   coalesce((SELECT jsonb_object_agg(c.category, c.n) FROM (
       SELECT a.category, count(*) AS n FROM amenity a
       WHERE ST_DWithin(a.geom::geography, t.geog, %(amenity_m)s) GROUP BY a.category) c),
     '{}'::jsonb),
-  (SELECT min(ST_Distance(s.geom::geography, t.geog)) FROM s3_station s),
-  (SELECT count(DISTINCT s.station_key) FROM s3_station s
-    WHERE ST_DWithin(s.geom::geography, t.geog, %(station_m)s)),
-  (SELECT count(DISTINCT s.line) FROM s3_station s
-    WHERE ST_DWithin(s.geom::geography, t.geog, %(station_m)s)),
+  (SELECT ST_Distance(n.geom::geography, t.geog) FROM (
+      SELECT s.geom FROM s ORDER BY s.g <-> t.g LIMIT 1) n),
+  (SELECT count(DISTINCT s.station_key) FROM s WHERE ST_DWithin(s.g, t.g, %(station_m)s)),
+  (SELECT count(DISTINCT s.line) FROM s WHERE ST_DWithin(s.g, t.g, %(station_m)s)),
   (SELECT count(*) FROM bus_stop b WHERE ST_DWithin(b.geom::geography, t.geog, %(bus_m)s))
-FROM (SELECT key, geom::geography AS geog FROM s3_target) t
+FROM (SELECT key, geom::geography AS geog, ST_Transform(geom, 5186) AS g FROM t) t
 """
 
 
@@ -172,35 +184,23 @@ def measure_points(
     """points: (키, 경도, 위도). 키마다 600m 시설 수와 교통 입력값을 돌려준다."""
     _check_coords((x, y) for _, x, y in points)
     _check_coords((s.lon, s.lat) for s in stations)
-    with conn.transaction():
-        conn.execute("DROP TABLE IF EXISTS pg_temp.s3_target, pg_temp.s3_station")
-        conn.execute(
-            "CREATE TEMP TABLE s3_target (key text PRIMARY KEY, geom geometry(Point, 4326))"
-            " ON COMMIT DROP"
-        )
-        conn.execute(
-            "CREATE TEMP TABLE s3_station (station_key text, line text,"
-            " geom geometry(Point, 4326)) ON COMMIT DROP"
-        )
-        conn.execute(
-            "INSERT INTO s3_target SELECT k, ST_SetSRID(ST_MakePoint(x, y), 4326)"
-            " FROM unnest(%s::text[], %s::float8[], %s::float8[]) AS u(k, x, y)",
-            [[p[0] for p in points], [p[1] for p in points], [p[2] for p in points]],
-        )
-        conn.execute(
-            "INSERT INTO s3_station SELECT k, l, ST_SetSRID(ST_MakePoint(x, y), 4326)"
-            " FROM unnest(%s::text[], %s::text[], %s::float8[], %s::float8[]) AS u(k, l, x, y)",
-            [
-                [s.station_key for s in stations],
-                [s.line for s in stations],
-                [s.lon for s in stations],
-                [s.lat for s in stations],
-            ],
-        )
-        rows = conn.execute(
-            _MEASURE,
-            {"amenity_m": AMENITY_RADIUS_M, "station_m": STATION_RADIUS_M, "bus_m": BUS_RADIUS_M},
-        ).fetchall()
+    if len({p[0] for p in points}) != len(points):
+        raise ValueError("points의 키가 겹친다")
+    rows = conn.execute(
+        _MEASURE,
+        {
+            "keys": [p[0] for p in points],
+            "xs": [p[1] for p in points],
+            "ys": [p[2] for p in points],
+            "st_keys": [s.station_key for s in stations],
+            "st_lines": [s.line for s in stations],
+            "st_xs": [s.lon for s in stations],
+            "st_ys": [s.lat for s in stations],
+            "amenity_m": AMENITY_RADIUS_M,
+            "station_m": STATION_RADIUS_M,
+            "bus_m": BUS_RADIUS_M,
+        },
+    ).fetchall()
     return {
         key: Measurement(dict(counts), TransitInputs(nearest, n_st, n_line, n_bus))
         for key, counts, nearest, n_st, n_line, n_bus in rows
@@ -317,34 +317,45 @@ WITH m AS (
       percentile_cont(0.5) WITHIN GROUP (ORDER BY ST_X(a.geom)),
       percentile_cont(0.5) WITHIN GROUP (ORDER BY ST_Y(a.geom))), 4326) AS med
   FROM adm_dong d JOIN amenity a ON ST_Intersects(d.geom, a.geom)
-  WHERE d.adm_cd10 = ANY(%s)
+  WHERE d.adm_cd10 = ANY(%(codes)s)
   GROUP BY d.adm_cd10
 ), p AS (
-  -- 오목한 동은 중앙점이 폴리곤 밖일 수 있다. 그때는 중앙점에 가장 가까운 동 안 상가로 옮긴다.
-  SELECT m.adm_cd10, m.n, ST_Intersects(d.geom, m.med) AS inside,
-    CASE WHEN ST_Intersects(d.geom, m.med) THEN m.med ELSE (
-      SELECT a.geom FROM amenity a WHERE ST_Intersects(d.geom, a.geom)
-      ORDER BY a.geom <-> m.med LIMIT 1) END AS pt
+  -- 중앙점이 폴리곤 밖(오목한 동)이거나 600m 안에 상가가 없으면(가운데 공원·하천) 쓸 수 없다.
+  SELECT m.adm_cd10, m.n, m.med, d.geom AS poly,
+    ST_Intersects(d.geom, m.med) AND EXISTS (SELECT 1 FROM amenity a
+      WHERE ST_DWithin(a.geom::geography, m.med::geography, %(radius)s)) AS ok
   FROM m JOIN adm_dong d USING (adm_cd10)
+), q AS (
+  -- 대신 동 안 상가 중 600m 안 상가가 가장 많은 곳. 같으면 중앙점에 가까운 곳, 그다음 ID 순.
+  SELECT p.adm_cd10, p.n, p.ok,
+    CASE WHEN p.ok THEN p.med ELSE (
+      SELECT a.geom FROM amenity a WHERE ST_Intersects(p.poly, a.geom)
+      ORDER BY (SELECT count(*) FROM amenity b
+                WHERE ST_DWithin(b.geom::geography, a.geom::geography, %(radius)s)) DESC,
+               a.geom <-> p.med, a.source, a.source_id
+      LIMIT 1) END AS pt
+  FROM p
 )
-SELECT adm_cd10, ST_X(pt), ST_Y(pt), n, inside FROM p ORDER BY adm_cd10
+SELECT adm_cd10, ST_X(pt), ST_Y(pt), n, ok FROM q ORDER BY adm_cd10
 """
 
 
 def propose_rep_points(conn: psycopg.Connection, adm_cds: Sequence[str]) -> list[RepPointProposal]:
     """동 폴리곤 안 상가 좌표의 중앙점(경도·위도 각각 중앙값)을 제안한다. DB는 바꾸지 않는다.
 
-    폴리곤 안에 상가가 없는 동은 제안하지 않는다(보고서에 사유와 함께 남긴다).
+    중앙점이 폴리곤 밖이거나 600m 안에 상가가 없으면 600m 안 상가가 가장 많은 동 안 상가로
+    제안한다(store_densest). 폴리곤 안에 상가가 없는 동은 제안하지 않는다.
     """
-    rows = conn.execute(_PROPOSE, (list(adm_cds),)).fetchall()
+    rows = conn.execute(_PROPOSE, {"codes": list(adm_cds), "radius": AMENITY_RADIUS_M})
     return [
-        RepPointProposal(code, x, y, n, "store_median" if inside else "store_nearest_median")
-        for code, x, y, n, inside in rows
+        RepPointProposal(code, x, y, n, "store_median" if ok else "store_densest")
+        for code, x, y, n, ok in rows.fetchall()
     ]
 
 
 def apply_rep_point(conn: psycopg.Connection, proposal: RepPointProposal) -> None:
-    """제안을 적용한다. 옮긴 동은 S2 dong_station_walk를 다시 계산해야 한다."""
+    """제안을 적용한다. 그 동의 dong_score는 낡았으므로 지운다(compute_dong_scores로 다시
+    계산한다). 옮긴 동은 S2 dong_station_walk도 다시 계산해야 한다."""
     with conn.transaction():
         updated = conn.execute(
             "UPDATE adm_dong SET rep_point = p, rep_point_source = %s"
@@ -354,4 +365,5 @@ def apply_rep_point(conn: psycopg.Connection, proposal: RepPointProposal) -> Non
         ).rowcount
         if updated != 1:
             raise ValueError(f"{proposal.adm_cd10}: 제안 좌표가 행정동 경계 밖이거나 동이 없다")
+        conn.execute("DELETE FROM dong_score WHERE adm_cd10 = %s", (proposal.adm_cd10,))
     logger.info("rep_point moved: %s", proposal)
