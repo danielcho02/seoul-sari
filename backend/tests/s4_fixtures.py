@@ -57,15 +57,30 @@ class Dong:
     n: int = 40  # 면적 구간마다 계약 수
     amenity: float | None = 50.0  # None이면 dong_score 행이 없다
     transit: float | None = 50.0
+    period_edges: bool = False  # 통계 기간 양 끝 날짜와 그 바깥 날짜의 계약을 더한다
 
     @property
     def beop_cd10(self) -> str:
         return self.adm_cd10[:8] + "00"
 
 
+# 표본 경계: 낙성대동은 30건(MIN_SAMPLE, 동 값), 사직동은 29건(구 값으로 대체)이다.
 DONGS = [
-    Dong("1162059500", "관악구", "청룡동", 37.4790, 126.9500, 48, 800, amenity=80, transit=90),
-    Dong("1162058500", "관악구", "낙성대동", 37.4760, 126.9600, 46, 700, amenity=60, transit=85),
+    Dong(
+        "1162059500",
+        "관악구",
+        "청룡동",
+        37.4790,
+        126.9500,
+        48,
+        800,
+        amenity=80,
+        transit=90,
+        period_edges=True,
+    ),  # fmt: skip
+    Dong(
+        "1162058500", "관악구", "낙성대동", 37.4760, 126.9600, 46, 700, n=30, amenity=60, transit=85
+    ),
     Dong("1162064500", "관악구", "서원동", 37.4830, 126.9320, 45, 600, amenity=70, transit=80),
     Dong(
         "1162073500", "관악구", "대학동", 37.4700, 126.9370, 40, 400, n=10, amenity=30, transit=20
@@ -74,7 +89,9 @@ DONGS = [
     Dong("1168064000", "강남구", "역삼1동", 37.4950, 127.0330, 80, 2000, amenity=95, transit=95),
     Dong("1165052000", "서초구", "서초2동", 37.4920, 127.0250, 75, 1800, amenity=85, transit=92),
     Dong("1165051000", "서초구", "서초1동", 37.4890, 127.0140, 65, 1500, amenity=55, transit=75),
-    Dong("1111053000", "종로구", "사직동", 37.5750, 126.9700, 65, 1500, amenity=60, transit=82),
+    Dong(
+        "1111053000", "종로구", "사직동", 37.5750, 126.9700, 65, 1500, n=29, amenity=60, transit=82
+    ),
     Dong("1111061500", "종로구", "종로1·2·3·4가동", 37.5720, 126.9900, 60, 1200, amenity=75),
     Dong("1141056500", "서대문구", "충현동", 37.5620, 126.9640, 55, 1000, amenity=50, transit=70),
     Dong("1114052000", "중구", "소공동", 37.5600, 126.9750, 70, 1500, amenity=None, transit=None),
@@ -147,6 +164,11 @@ def _contracts(d: Dong) -> list[Contract]:
     for i in range(3):
         out.append(Contract(d.beop_cd10, "오피스텔", 25.0, 0, 1, date(2025, 6, 15)))
         out.append(Contract(d.beop_cd10, "오피스텔", 25.0, 100, 0, date(2026, 3, 1 + i)))
+    if d.period_edges:  # 기간은 양 끝을 포함한다(BETWEEN)
+        for day in (date(2025, 9, 1), date(2026, 8, 31)):
+            out.append(Contract(d.beop_cd10, "아파트", 25.0, d.deposit, d.rent, day))
+        for day in (date(2025, 8, 31), date(2026, 9, 1)):
+            out.append(Contract(d.beop_cd10, "아파트", 25.0, 0, 1, day))
     return out
 
 
