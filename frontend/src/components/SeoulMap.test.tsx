@@ -104,6 +104,43 @@ describe('SeoulMap', () => {
     expect(container.querySelector('.map')).toHaveClass('is-dimmed')
   })
 
+  it('collapses overlapping lower-ranked pins to dots inside the overlay-free area; a tap reveals, a second tap selects', async () => {
+    // 지도 틀을 360×300으로 잰 것처럼 만든다(핀 위치를 픽셀로 계산하게).
+    const W = 360
+    const H = 300
+    const rect = (w: number, h: number) => ({ width: w, height: h, top: 0, left: 0, right: w, bottom: h, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('map-frame') ? rect(W, H) : rect(0, 0)
+    })
+    const user = userEvent.setup()
+    const { onSelect } = setup()
+    const list = await screen.findByRole('list', { name: '지도 핀' })
+    const pins = () => within(list).getAllByRole('button')
+
+    // 지도 위 막대·범례가 덮는 가장자리(좁은 화면: 위 64, 아래 48, 좌우 16px)에는 핀을 두지 않는다.
+    for (const li of Array.from(list.querySelectorAll('li'))) {
+      const [, x, y] = (li as HTMLElement).style.transform.match(/translate\(([\d.]+)px, ([\d.]+)px\)/)!.map(Number)
+      expect(x).toBeGreaterThanOrEqual(16)
+      expect(x).toBeLessThanOrEqual(W - 16)
+      expect(y).toBeGreaterThanOrEqual(64)
+      expect(y).toBeLessThanOrEqual(H - 48)
+    }
+
+    const dots = pins().filter((b) => b.classList.contains('is-dot'))
+    expect(dots.length).toBeGreaterThan(0)
+    expect(pins()[0]).not.toHaveClass('is-dot')
+    expect(pins()[0]).toHaveTextContent(`1 · ${AREAS[0].rent.median_rent}만`)
+
+    const name = dots[0].getAttribute('aria-label')!
+    await user.click(dots[0])
+    expect(onSelect).not.toHaveBeenCalled()
+    const revealed = within(list).getByRole('button', { name })
+    expect(revealed).not.toHaveClass('is-dot')
+    await user.click(revealed)
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    spy.mockRestore()
+  })
+
   it('keeps working without a map when the boundary file fails', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('x', { status: 500 })))
     vi.resetModules()

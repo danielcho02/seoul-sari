@@ -134,7 +134,7 @@ describe('results (personas on the mock API)', () => {
 
     const items = await railItems()
     expect(items).toHaveLength(9)
-    expect(items[0]).toHaveAccessibleName('1위 관악구 낙성대동 월세 48만원')
+    expect(items[0]).toHaveAccessibleName('1위 관악구 낙성대동 월세 48만원, 통근 11분, 역 도보 7분')
     expect(screen.getByRole('button', { name: '조건 바꾸기: 서울대입구역 · 1000/60 · 40분 · 가격 우선' })).toBeInTheDocument()
     expect(status()).toHaveTextContent('후보 9곳 중 9곳')
     expect(screen.getByRole('heading', { name: /추천 동네 9곳/ })).toBeInTheDocument()
@@ -144,7 +144,7 @@ describe('results (personas on the mock API)', () => {
   it('renders P2 through the 통근 우선 preset and 33–60㎡, then P3 after going back', async () => {
     const { user } = setup()
     await search(user, P2)
-    expect((await railItems())[0]).toHaveAccessibleName('1위 서초구 양재1동 월세 78만원')
+    expect((await railItems())[0]).toHaveAccessibleName('1위 서초구 양재1동 월세 78만원, 통근 9분, 역 도보 6분')
 
     await user.click(screen.getByRole('button', { name: '조건 입력으로' }))
     // 값은 메모리에 남아 있다.
