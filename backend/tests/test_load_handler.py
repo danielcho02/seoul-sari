@@ -206,7 +206,11 @@ def test_unknown_source_fails_before_download(work):
     s3 = FakeS3({})
     with pytest.raises(ValueError, match="적재기가 없는 출처"):
         load_object(
-            s3, BUCKET, "raw/unknown-src/2026-10-19/manifest.json", connect=_no_connect, tmp_dir=work
+            s3,
+            BUCKET,
+            "raw/unknown-src/2026-10-19/manifest.json",
+            connect=_no_connect,
+            tmp_dir=work,
         )
     assert s3.downloaded == []
 
