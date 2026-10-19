@@ -1,62 +1,124 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { prefersReducedMotion } from '../lib/motion'
-import { guSlot, mediaCredit, mediaUrl, VIDEO_SLOT, type MediaCredit } from '../media/media'
+import { guCredit, guPhotoUrl, guWithPhotos, usedCredits, type MediaCredit } from '../media/media'
 
-const SIZES = { thumb: [320, 200], hero: [960, 600] } as const
+const SIZE = { hero: [1200, 750], thumb: [240, 150] } as const
 
-interface GuMediaProps {
-  admCd10: string
-  size: keyof typeof SIZES
-  eager?: boolean
+interface GuPhotoProps {
+  sgg5: string
+  variant: keyof typeof SIZE
   // 테스트에서 받은 파일이 있는 경우를 흉내 낸다.
   credit?: MediaCredit
 }
 
-// 구별 풍경 사진(16:10). 파일이 없으면 같은 비율의 회색 자리. 내용 정보가 아니라 alt는 비운다.
-export function GuMedia({ admCd10, size, eager = false, credit }: GuMediaProps) {
-  const slot = guSlot(admCd10)
-  const entry = credit ?? mediaCredit(slot)
-  const [w, h] = SIZES[size]
-  if (!entry?.downloaded) return <span className={`media media-${size} media-ph`} aria-hidden="true" />
-  const src = (ext: string) => mediaUrl(`${slot}-${w}.${ext}`)
+// 구 대표 사진. 파일이 없거나 불러오지 못하면 같은 비율의 회색 자리를 둔다. 내용 정보가 아니라 alt는 비운다.
+export function GuPhoto({ sgg5, variant, credit }: GuPhotoProps) {
+  const entry = credit ?? guCredit(sgg5)
+  const [failed, setFailed] = useState(false)
+  if (!entry?.downloaded || failed) return <span className={`media media-${variant} media-ph`} aria-hidden="true" />
+  const [w, h] = SIZE[variant]
   return (
-    <picture className={`media media-${size}`}>
-      <source type="image/avif" srcSet={src('avif')} />
-      <source type="image/webp" srcSet={src('webp')} />
-      <img src={src('jpg')} width={w} height={h} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" />
-    </picture>
+    <img
+      className={`media media-${variant}`}
+      src={guPhotoUrl(sgg5, variant)}
+      width={w}
+      height={h}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+    />
   )
 }
 
-// 첫 화면 뒤에 흐리게 까는 짧은 서울 영상. 동작 줄이기거나 화면 밖이면 멈춘다.
-export function SeoulLoop({ credit }: { credit?: MediaCredit }) {
-  const video = useRef<HTMLVideoElement>(null)
-  const entry = credit ?? mediaCredit(VIDEO_SLOT)
+// 작가·라이선스·원본 링크·손질 내역. 상세 사진 설명과 사진 출처 목록이 같이 쓴다.
+export function Credit({ credit }: { credit: MediaCredit }) {
+  return (
+    <>
+      {credit.author} ·{' '}
+      {credit.license_url ? (
+        <a href={credit.license_url} target="_blank" rel="noopener noreferrer">
+          {credit.license}
+        </a>
+      ) : (
+        credit.license
+      )}{' '}
+      ·{' '}
+      <a href={credit.source_page ?? undefined} target="_blank" rel="noopener noreferrer">
+        원본
+      </a>
+      {credit.edited && <> · {credit.edited}</>}
+    </>
+  )
+}
+
+export function PhotoCredits() {
+  const credits = usedCredits()
+  if (!credits.length) return <p>구 대표 사진은 준비 중입니다.</p>
+  return (
+    <ul className="credits" aria-label="사진 출처">
+      {credits.map(([sgg5, c]) => (
+        <li key={sgg5}>
+          {c.label}: <Credit credit={c} />
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+const SLIDE_MS = 7000
+
+// 첫 화면 뒤의 구 사진 슬라이드쇼(7초마다 1.2초 교차). 탭이 숨거나 화면 밖이면 멈추고, 동작 줄이기면 한 장만 둔다.
+// 지금 사진·사라지는 앞 사진·미리 받는 다음 사진, 세 장만 그린다.
+export function GuSlideshow({ photos = guWithPhotos() }: { photos?: { sgg5: string }[] }) {
+  const root = useRef<HTMLDivElement>(null)
+  const [index, setIndex] = useState(0)
+  const [visible, setVisible] = useState(true)
+  const still = prefersReducedMotion()
+  const playing = visible && photos.length > 1 && !still
 
   useEffect(() => {
-    const el = video.current
-    if (!el) return
-    if (prefersReducedMotion()) return void el.pause()
-    if (typeof IntersectionObserver === 'undefined') return
-    const io = new IntersectionObserver(([e]) => (e.isIntersecting ? void el.play().catch(() => {}) : el.pause()))
-    io.observe(el)
-    return () => io.disconnect()
-  }, [entry?.downloaded])
+    const el = root.current
+    const update = (onScreen = true) => setVisible(onScreen && !document.hidden)
+    const onVisibility = () => update()
+    document.addEventListener('visibilitychange', onVisibility)
+    const io = el && typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(([e]) => update(e.isIntersecting)) : null
+    if (el) io?.observe(el)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      io?.disconnect()
+    }
+  }, [])
 
-  if (!entry?.downloaded) return <span className="loop media-ph" aria-hidden="true" />
+  useEffect(() => {
+    if (!playing) return
+    const timer = setInterval(() => setIndex((i) => (i + 1) % photos.length), SLIDE_MS)
+    return () => clearInterval(timer)
+  }, [playing, photos.length])
+
+  if (!photos.length)
+    return (
+      <div ref={root} className="slideshow" aria-hidden="true">
+        <span className="media media-ph" />
+      </div>
+    )
+
+  const n = photos.length
+  const shown = still || n === 1 ? [index] : [(index - 1 + n) % n, index, (index + 1) % n]
   return (
-    <video
-      ref={video}
-      className="loop"
-      muted
-      loop
-      playsInline
-      preload="metadata"
-      poster={mediaUrl(`${VIDEO_SLOT}-poster.jpg`)}
-      aria-hidden="true"
-    >
-      <source src={mediaUrl(`${VIDEO_SLOT}.webm`)} type="video/webm" />
-      <source src={mediaUrl(`${VIDEO_SLOT}.mp4`)} type="video/mp4" />
-    </video>
+    <div ref={root} className="slideshow" aria-hidden="true" data-playing={playing}>
+      {/* 사진 순서대로 그려 DOM 위치가 바뀌지 않게 한다(위치가 바뀌면 전환이 끊길 수 있다). */}
+      {[...new Set(shown)].sort((a, b) => a - b).map((i) => (
+        <img
+          key={photos[i].sgg5}
+          className={i === index ? 'slide is-on' : 'slide'}
+          src={guPhotoUrl(photos[i].sgg5, 'hero')}
+          alt=""
+          width={1200}
+          height={750}
+          decoding="async"
+        />
+      ))}
+    </div>
   )
 }

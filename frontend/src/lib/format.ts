@@ -5,9 +5,9 @@ export const dongName = (name: string) => name.split(' ').slice(1).join(' ') || 
 export const guName = (name: string) => name.split(' ')[0]
 
 export const FALLBACK_LABELS: Record<RentFallback, string> = {
-  dong: '행정동 값',
-  gu: '구 값으로 대체',
-  seoul: '서울 값으로 대체',
+  dong: '동 단위 값',
+  gu: '구 단위 값(대체)',
+  seoul: '서울 값(대체)',
 }
 
 export const AMENITY_LABELS: Record<string, string> = {
