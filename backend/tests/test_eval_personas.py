@@ -11,7 +11,14 @@ import s4_fixtures as fx
 from sari.commute.graph import parse_graph
 from sari.commute.sources import normalize_name
 from sari.eval import protocol
-from sari.eval.personas import Budget, Persona, generate, resolve_destinations, seed_digest
+from sari.eval.personas import (
+    Budget,
+    Persona,
+    generate,
+    heldout_destinations,
+    resolve_destinations,
+    seed_digest,
+)
 
 GRAPH = fx.build_graph()
 DESTS = resolve_destinations(GRAPH, ["서울대입구역", "강남", "광화문"])
@@ -21,6 +28,7 @@ HARD_CONDITIONS = {
     "station", "station_name", "lat", "lng",
     "max_deposit", "max_rent", "max_commute_min", "area_band",
 }  # fmt: skip
+HELD = 2**40 + 12345  # 보관자가 secrets.randbits(64)로 고른 것 같은 큰 시드
 
 
 def _make(split="tuning", seed=1, n=7, heldout=None):
@@ -49,9 +57,19 @@ def test_values_come_only_from_the_given_pools():
 
 
 def test_destinations_are_spread_evenly():
-    counts = Counter(p.station for p in _make(n=7))
+    counts = Counter(p.station for p in _make(n=7))  # 조정용은 DESTS[0]·DESTS[1]만 본다
 
-    assert sorted(counts.values()) == [2, 2, 3]
+    assert sorted(counts.values()) == [3, 4]
+
+
+def test_every_third_destination_is_reserved_for_the_heldout_split():
+    # 목적지 순서의 3·6·9…번째는 검증용 전용이라 조정용 페르소나에 나오지 않는다.
+    tuning = {p.station for p in _make(n=40)}
+    heldout = {p.station for p in _make("heldout", seed=HELD, n=40, heldout=seed_digest(HELD))}
+
+    assert tuning == {DESTS[0].id, DESTS[1].id}
+    assert heldout == {DESTS[2].id}
+    assert [d.id for d in heldout_destinations(DESTS)] == [DESTS[2].id]
 
 
 def test_ids_are_unique_and_name_the_split():
@@ -67,9 +85,6 @@ def test_ids_are_unique_and_name_the_split():
 def test_tuning_path_refuses_the_committed_heldout_seed():
     with pytest.raises(ValueError, match="검증용 시드"):
         _make("tuning", seed=42, heldout=seed_digest(42))
-
-
-HELD = 2**40 + 12345  # 보관자가 secrets.randbits(64)로 고른 것 같은 큰 시드
 
 
 def test_heldout_runs_only_with_the_committed_seed():

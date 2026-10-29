@@ -3,6 +3,7 @@
 import csv
 import dataclasses
 import json
+import re
 from collections import Counter
 
 import psycopg
@@ -120,7 +121,7 @@ def test_simulation_runs_end_to_end_with_all_four_arms(simulated):
     personas, results = simulated
 
     assert [r.persona for r in results] == personas
-    assert all(set(r.arms) == {"engine", "B1", "B2", "B3"} for r in results)
+    assert all(set(r.arms) == {"engine", "B1", "B2", "B3", "B4"} for r in results)
     assert any(r.arms["engine"] is not None for r in results)
     for r in results:
         for o in r.arms.values():
@@ -183,8 +184,8 @@ def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
         outcome_rows = list(csv.DictReader(f))
     assert len(persona_rows) == 12 and "weights" not in persona_rows[0]
     assert persona_rows[0]["station_name"] in FIXTURE_DESTINATIONS
-    assert len(outcome_rows) == 12 * 4
-    assert {r["arm"] for r in outcome_rows} == {"engine", "B1", "B2", "B3"}
+    assert len(outcome_rows) == 12 * 5
+    assert {r["arm"] for r in outcome_rows} == {"engine", "B1", "B2", "B3", "B4"}
     empty = [r for r in outcome_rows if r["empty"] == "1"]
     assert all(r["adm_cd10"] == "" for r in empty)
     assert json.loads((tmp_path / "summary.json").read_text(encoding="utf-8")) == summary
@@ -247,6 +248,7 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     }
     for name, value in filled.items():
         monkeypatch.setattr(protocol, name, value)
+    monkeypatch.setattr(run, "HELDOUT_LOG", tmp_path / "heldout-runs.tsv", raising=False)
     return tmp_path
 
 
@@ -258,6 +260,7 @@ def test_cli_runs_a_tuning_split_and_records_the_data_vintage(cli, capsys):
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert summary["n_personas"] == 6
     assert summary["settings"]["split"] == "tuning" and summary["settings"]["seed"] == 1
+    assert summary["settings"]["git_sha"] == run.git_sha()
     # 페르소나 예산은 DB 내용에 달려 있어 어떤 데이터로 돌렸는지 함께 남긴다.
     data = summary["data"]
     assert data["rent_period"] == ["2025-09-01", "2026-08-31"]
@@ -285,6 +288,33 @@ def test_cli_runs_the_heldout_split_only_once(cli):
     assert run.main(args) == 0
     with pytest.raises(SystemExit, match="한 번만"):
         run.main(args)
+
+
+def test_heldout_run_is_logged_and_refused_in_another_folder(cli):
+    # 출력 폴더만 보면 --out을 바꿔 다시 돌릴 수 있다. 시드 해시를 키로 한 기록이 막는다.
+    first = ["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "a")]
+    assert run.main(first) == 0
+
+    [line] = (cli / "heldout-runs.tsv").read_text(encoding="utf-8").splitlines()
+    assert line.split("	")[0] == seed_digest(HELD)
+    with pytest.raises(SystemExit, match="한 번만"):
+        run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "b")])
+    assert not (cli / "b").exists()
+
+
+def test_tuning_runs_are_not_logged(cli):
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(cli / "t")]) == 0
+    assert not (cli / "heldout-runs.tsv").exists()
+
+
+def test_git_sha_is_the_commit_or_unknown_without_git(monkeypatch):
+    assert run.git_sha() == "unknown" or re.fullmatch("[0-9a-f]{40}", run.git_sha())
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(run.subprocess, "run", no_git)
+    assert run.git_sha() == "unknown"
 
 
 def test_cli_refuses_to_run_with_empty_placeholders(cli, monkeypatch):

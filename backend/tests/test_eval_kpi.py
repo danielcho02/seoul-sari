@@ -4,7 +4,14 @@ import pytest
 
 from sari.commute.calc import CommuteResult
 from sari.eval import protocol
-from sari.eval.baselines import cheapest_near_gu, cheapest_on_line, in_budget, nearest_in_budget
+from sari.eval.baselines import (
+    COMMUTE_PROXY_KMH,
+    cheapest_near_gu,
+    cheapest_on_line,
+    cheapest_within_commute_radius,
+    in_budget,
+    nearest_in_budget,
+)
 from sari.eval.fare import FareConfig
 from sari.eval.kpi import (
     Outcome,
@@ -18,7 +25,7 @@ from sari.eval.kpi import (
 )
 from sari.eval.personas import Persona
 from sari.eval.protocol import Settings
-from sari.recommend import AreaFacts, RentFacts
+from sari.recommend import MIN_BUDGET_SHARE, AreaFacts, RentFacts
 
 P = Persona("tuning-000", "GN", "강남", 37.4979, 127.0276, 1000, 60, 40, "le33")
 FARE = FareConfig(1000, 10.0, ((50.0, 5.0, 100), (None, 8.0, 100)))
@@ -101,7 +108,10 @@ def test_dominance_rules_including_empty_picks():
     assert dominates(_o(50, 30), None) is True  # 기준선이 비면 엔진이 지지 않는다
     assert dominates(_o(50, 30), _o(50, 30)) is True  # 같으면 나쁘지 않다
     assert dominates(_o(49, 31), _o(50, 30)) is False  # 하나라도 나쁘면 아니다
-    assert dominates(_o(50, 30, (True, True, False, True)), _o(50, 30)) is False
+    assert dominates(_o(50, 30, (False, True, True, True)), _o(50, 30)) is False
+    # KPI 3 헤드라인은 통근 조건을 빼고 센다(통근 조건은 엔진 자신의 필터라 엔진이 늘 맞춘다).
+    # 통근은 KPI 2가 따로 비교한다.
+    assert dominates(_o(50, 30, (True, True, False, True)), _o(50, 30)) is True
 
 
 def test_dominance_uses_the_sensitivity_cost_when_asked():
@@ -144,10 +154,10 @@ def test_bootstrap_ci_without_values_is_none_and_tiny_resample_counts_are_reject
 def _results():
     r = [
         {"engine": _o(50, 30), "B1": _o(55, 35), "B2": _o(52, 40, (True, True, False, True)),
-         "B3": _o(60, 30)},
-        {"engine": _o(60, 20), "B1": _o(55, 35), "B2": _o(70, 40), "B3": None},
-        {"engine": None, "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30)},
-        {"engine": _o(50, 30), "B1": None, "B2": _o(50, 30), "B3": _o(49, 30)},
+         "B3": _o(60, 30), "B4": _o(50, 30)},
+        {"engine": _o(60, 20), "B1": _o(55, 35), "B2": _o(70, 40), "B3": None, "B4": None},
+        {"engine": None, "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30), "B4": _o(50, 30)},
+        {"engine": _o(50, 30), "B1": None, "B2": _o(50, 30), "B3": _o(49, 30), "B4": _o(50, 30)},
     ]  # fmt: skip
     return [PersonaResult(P, arms) for arms in r]
 
@@ -158,14 +168,26 @@ def test_summary_counts_empty_engine_picks_as_failures_in_the_denominator():
 
     assert summary["n_personas"] == 4
     assert summary["engine_empty"] == 1
-    assert summary["baseline_empty"] == {"B1": 1, "B2": 0, "B3": 1}
-    dominance = {b: rone[b]["dominance"] for b in ("B1", "B2", "B3", "all")}
+    # 기준선이 빈 수는 판정 옆에 둔다(기준선이 비면 엔진이 지지 않은 것으로 세기 때문).
+    assert summary["decisions"]["baseline_empty"] == {"B1": 1, "B2": 0, "B3": 1, "B4": 1}
+    dominance = {b: rone[b]["dominance"] for b in ("B1", "B2", "B3", "B4", "all")}
     assert {b: (d["n"], d["mean"]) for b, d in dominance.items()} == {
         "B1": (4, 0.5),
         "B2": (4, 0.75),
         "B3": (4, 0.5),
+        "B4": (4, 0.75),
         "all": (4, 0.25),
     }
+
+
+def test_sensitivity_drops_personas_whose_baseline_is_empty():
+    # 기준선이 빈 페르소나를 빼면 "엔진이 지지 않음"(1)·KPI 3 차이(+1)가 평균에서 빠진다.
+    nonempty = summarize(_results(), S)["baseline_nonempty"]
+
+    b1 = nonempty["B1"]  # 4번째 페르소나(B1 빈 결과)를 뺀다: 지배 1, 0, 0 · KPI 3 0, 0, -1
+    assert (b1["dominance"]["n"], b1["dominance"]["mean"]) == (3, pytest.approx(1 / 3))
+    assert (b1["kpi3"]["n"], b1["kpi3"]["mean"]) == (3, pytest.approx(-1 / 3))
+    assert nonempty["B2"]["dominance"]["n"] == 4
 
 
 def test_summary_differences_use_pairs_with_both_picks_except_kpi3():
@@ -174,6 +196,9 @@ def test_summary_differences_use_pairs_with_both_picks_except_kpi3():
     assert (rone["B1"]["kpi1"]["n"], rone["B1"]["kpi1"]["mean"]) == (2, 0.0)  # -5, +5
     assert (rone["B1"]["kpi2"]["n"], rone["B1"]["kpi2"]["mean"]) == (2, -10.0)  # -5, -15
     assert (rone["B1"]["kpi3"]["n"], rone["B1"]["kpi3"]["mean"]) == (4, 0.0)  # 0, 0, -1, +1
+    # 헤드라인 KPI 3은 통근 조건을 뺀 3개. 첫 페르소나의 B2는 통근만 못 맞춰 헤드라인 차이는 0이다.
+    assert rone["B2"]["kpi3"]["mean"] == pytest.approx((0 + 0 - 1 + 0) / 4)
+    assert rone["B2"]["kpi3_with_commute"]["mean"] == pytest.approx((0.25 + 0 - 1 + 0) / 4)
     cheapest = rone["cheapest"]["kpi1"]  # -2(52), +5(55), +1(49)
     assert (cheapest["n"], cheapest["mean"]) == (3, pytest.approx(4 / 3))
     lo, hi = cheapest["ci"]
@@ -185,16 +210,20 @@ def test_decisions_follow_the_preregistered_rules():
     rone, decisions = summary["rone"], summary["decisions"]
 
     assert decisions["kpi1_within_margin"] == (rone["cheapest"]["kpi1"]["ci"][1] <= 5.0)
-    for b in ("B1", "B2", "B3"):
+    for b in ("B1", "B2", "B3", "B4"):
         assert decisions["kpi2_improved"][b] == (rone[b]["kpi2"]["ci"][1] < 0)
         assert decisions["kpi3_improved"][b] == (rone[b]["kpi3"]["ci"][0] > 0)
     # KPI 1·2 판정은 추천이 나온 페르소나만 보므로 빈 추천 비율을 판정 옆에 함께 싣는다.
     assert decisions["engine_empty_share"] == 0.25
     assert summary["settings"]["weights"] == protocol.ENGINE_WEIGHTS
+    # 계획서 2.2가 조정하라고 한 엔진 값을 결과물에서 감사할 수 있게 남긴다.
+    assert summary["settings"]["min_budget_share"] == MIN_BUDGET_SHARE
 
 
 def test_no_pairs_gives_no_ci_and_no_decision():
-    only_empty = [PersonaResult(P, {"engine": None, "B1": None, "B2": None, "B3": None})]
+    only_empty = [
+        PersonaResult(P, {"engine": None, "B1": None, "B2": None, "B3": None, "B4": None})
+    ]
 
     summary = summarize(only_empty, S)
 
@@ -240,6 +269,17 @@ def test_b1_picks_the_straight_line_nearest_dong_in_budget():
     assert nearest_in_budget(P, {"near_pricey": facts["near_pricey"]}, points) is None
 
 
+def test_b1_breaks_distance_ties_by_rent_then_deposit_then_code():
+    same = (37.5000, 127.0300)
+    facts = {
+        "a_pricey": _facts("a_pricey", rent=55),
+        "b_cheap_deposit_high": _facts("b_cheap_deposit_high", rent=50, deposit=900),
+        "c_cheap": _facts("c_cheap", rent=50, deposit=800),
+    }
+
+    assert nearest_in_budget(P, facts, dict.fromkeys(facts, same)) == "c_cheap"
+
+
 def test_b2_picks_the_lowest_median_rent_in_the_destination_and_adjacent_gus():
     facts = {
         "1168000001": _facts("1168000001", rent=70),  # 예산 밖이어도 후보다
@@ -262,6 +302,28 @@ def test_b3_picks_the_cheapest_dong_in_budget_with_a_station_on_the_line():
 
     assert cheapest_on_line(P, facts, {"on_line", "on_line_pricey_deposit", "gone"}) == "on_line"
     assert cheapest_on_line(P, facts, set()) is None
+
+
+def test_b4_picks_the_cheapest_dong_in_budget_within_the_straight_line_commute_radius():
+    # P는 최대 40분 → 직선 반경 40 × 15 / 60 = 10km. 엔진의 통근 모델은 쓰지 않는다.
+    assert COMMUTE_PROXY_KMH == 15
+    facts = {
+        "near": _facts("near", rent=55),
+        "inside_cheap": _facts("inside_cheap", rent=40),
+        "inside_pricey": _facts("inside_pricey", rent=70),  # 예산 밖
+        "outside_cheap": _facts("outside_cheap", rent=20),
+    }
+    points = {
+        "near": (37.4990, 127.0280),
+        "inside_cheap": (37.5700, 127.0276),  # 북쪽 약 8.0km
+        "inside_pricey": (37.4979, 127.0300),
+        "outside_cheap": (37.5979, 127.0276),  # 북쪽 약 11.1km
+    }
+
+    assert cheapest_within_commute_radius(P, facts, points) == "inside_cheap"
+    assert (
+        cheapest_within_commute_radius(P, {"outside_cheap": facts["outside_cheap"]}, points) is None
+    )
 
 
 # ── 사전 등록 값 ─────────────────────────────────────────────
