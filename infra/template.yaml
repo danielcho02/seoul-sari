@@ -74,6 +74,7 @@ Resources:
       Handler: index.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       InlineCode: |
+        import urllib.error
         import urllib.parse
         import urllib.request
 
@@ -81,6 +82,15 @@ Resources:
 
         MODEL = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
         HOSTS = {"apis.data.go.kr", "openapi.seoul.go.kr", "www.reb.or.kr"}
+
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            # 리다이렉트를 따라가면 허용 목록 밖 호스트의 응답을 성공으로 적게 된다.
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+
+        OPENER = urllib.request.build_opener(NoRedirect)
 
 
         def run(event):
@@ -99,7 +109,14 @@ Resources:
                 host = urllib.parse.urlsplit(event["url"]).hostname
                 if host not in HOSTS:
                     return {"ok": False, "error": f"허용하지 않는 호스트: {host}"}
-                with urllib.request.urlopen(event["url"], timeout=10) as res:
+                try:
+                    res = OPENER.open(event["url"], timeout=10)
+                except urllib.error.HTTPError as e:
+                    if not 300 <= e.code < 400:
+                        raise
+                    loc = urllib.parse.urljoin(event["url"], e.headers.get("Location", ""))
+                    return {"ok": False, "status": e.code, "location_host": urllib.parse.urlsplit(loc).hostname}
+                with res:
                     # data.go.kr은 키 오류도 200으로 주므로 본문 앞부분을 돌려준다.
                     return {"ok": True, "status": res.status, "head": res.read(300).decode("utf-8", "replace")}
             return {"ok": False, "error": "check는 hello, bedrock, http 중 하나"}
