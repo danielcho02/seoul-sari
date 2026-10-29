@@ -123,7 +123,7 @@ def conn(migrated_db):
         with c.cursor() as cur:
             cur.executemany(
                 "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-                " VALUES (%s, %s, 0, '', 'prior')",
+                " VALUES (%s, %s, 1, '', 'prior')",
                 [(SOURCE, m) for m in PRIOR_MONTHS],
             )
         c.commit()
@@ -647,3 +647,13 @@ def test_rent_bench_runs_on_small_synthetic_data(empty_db, capsys):
 
     out = capsys.readouterr().out
     assert "refresh_rent_stats s:" in out and "budget query ms" in out
+
+
+def test_loaded_month_with_zero_rows_counts_as_missing(conn, tmp_path):
+    conn.execute("UPDATE load_unit SET row_count = 0 WHERE unit = '2025-09'")
+    conn.commit()
+
+    with pytest.raises(ValueError, match="2025-09") as exc:
+        _load(conn, _snapshot(tmp_path, _boundary_rows()))
+
+    assert exc.value.code == "missing_months"
