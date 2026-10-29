@@ -1,6 +1,6 @@
 import { PRESET_DESTINATIONS } from '../lib/form'
 import { FACTORS } from '../lib/weights'
-import { COMMUTES, DONGS, MOCK_META, type DongFixture } from './fixtures'
+import { COMMUTES, DONGS, MOCK_META, UNREACHABLE, type DongFixture } from './fixtures'
 import type { Area, AreaBand, AreaClient, AreaRequest, AreaResponse, CommuteLeg, CommuteMode, EmptyReason, LatLng, RecommendAreas } from './types'
 
 // S4 계약을 흉내 내는 목업 클라이언트. S5b에서 같은 AreaClient 타입의 실제 클라이언트로 바꾼다.
@@ -39,9 +39,16 @@ function inSeoul({ lat, lng }: LatLng): boolean {
 }
 
 // shortcut: 가장 가까운 페르소나 역의 통근표를 쓴다. S5b에서 실제 API로 바뀐다.
-function nearestCommutes({ lat, lng }: LatLng) {
+function nearestDestination({ lat, lng }: LatLng): number {
   const dist = PRESET_DESTINATIONS.map((p) => (p.lat - lat) ** 2 + (p.lng - lng) ** 2)
-  return COMMUTES[dist.indexOf(Math.min(...dist))]
+  return dist.indexOf(Math.min(...dist))
+}
+
+// S4처럼 아는 항목만으로 중요도를 다시 정규화한 가중합. 아는 항목 중요도가 모두 0이면 0점.
+function weighted(breakdown: Area['breakdown'], weights: AreaRequest['weights']): number {
+  const known = FACTORS.filter((k) => breakdown[k] !== null)
+  const total = known.reduce((s, k) => s + weights[k], 0)
+  return total > 0 ? known.reduce((s, k) => s + (breakdown[k] ?? 0) * weights[k], 0) / total : 0
 }
 
 const commuteScore = (minutes: number) => Math.max(0, Math.min(100, Math.round(100 - (minutes - 5) * 2)))
@@ -100,7 +107,8 @@ export function recommendNow(req: AreaRequest): AreaResponse {
   const total = FACTORS.reduce((s, k) => s + req.weights[k], 0)
   if (total === 0) return validationError('중요도가 모두 0입니다.', ['weights'])
 
-  const commutes = nearestCommutes(req.destination)
+  const destination = nearestDestination(req.destination)
+  const commutes = COMMUTES[destination]
   const all = DONGS.filter((dong) => commutes[dong.adm_cd10]).map((dong) =>
     toArea(dong, commutes[dong.adm_cd10], req.area_band),
   )
@@ -110,7 +118,7 @@ export function recommendNow(req: AreaRequest): AreaResponse {
   const candidates = all.filter((a) => fitsBudget(a) && fitsCommute(a))
 
   const areas: Area[] = candidates
-    .map((a) => ({ ...a, score: Math.round((FACTORS.reduce((s, k) => s + a.breakdown[k] * req.weights[k], 0) / total) * 10) / 10 }))
+    .map((a) => ({ ...a, score: Math.round(weighted(a.breakdown, req.weights) * 10) / 10 }))
     .sort((a, b) => b.score - a.score)
     .slice(0, req.limit)
     .map((a, i) => ({ rank: i + 1, ...a }))
@@ -121,9 +129,14 @@ export function recommendNow(req: AreaRequest): AreaResponse {
     error: null,
     meta: {
       ...MOCK_META,
-      commute: { mode: 'subway', dest_far_from_station: false, walk_only: areas.filter((a) => a.commute.mode === 'walk_only').length, unreachable: 0 },
+      commute: {
+        mode: 'subway',
+        dest_far_from_station: false,
+        walk_only: areas.filter((a) => a.commute.mode === 'walk_only').length,
+        unreachable: UNREACHABLE[destination].length,
+      },
       candidates: candidates.length,
-      scores_missing: 0,
+      scores_missing: areas.filter((a) => a.breakdown.station === null || a.breakdown.amenity === null).length,
       empty_reason: areas.length
         ? null
         : emptyReason(all.filter(fitsBudget).length, all.filter(fitsCommute).length),

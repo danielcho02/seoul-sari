@@ -123,6 +123,19 @@ describe('mock responses against the S4 openapi snapshot', () => {
       expect(recommendNow({ ...P1, destination })).toEqual(VALIDATION_ERROR_FIXTURE)
   })
 
+  it('exercises the nullable and counted fields of the contract', () => {
+    const wide = { budget: { max_deposit: 50_000, max_rent: 500 }, max_commute_min: 90, limit: 20 }
+    const p1 = recommendNow({ ...P1, ...wide })
+    const p3 = recommendNow({ ...P1, ...wide, destination: { lat: gwanghwamun.lat, lng: gwanghwamun.lng } })
+    if (!p1.success || !p3.success) throw new Error('목업이 실패했다')
+    expect(p1.data.areas.some((a) => a.amenity.clinic === null)).toBe(true)
+    expect(p1.meta.commute.unreachable).toBe(1)
+    expect(p1.data.areas.map((a) => a.adm_cd10)).not.toContain('1174051500')
+    expect(p3.data.areas.some((a) => a.breakdown.amenity === null)).toBe(true)
+    expect(p3.meta.scores_missing).toBe(p3.data.areas.filter((a) => a.breakdown.amenity === null || a.breakdown.station === null).length)
+    for (const res of [p1, p3]) expect(check(res, schemaFor('200'))).toEqual([])
+  })
+
   it('marks itself as sample data', () => {
     expect(mockClient.isSample).toBe(true)
   })
