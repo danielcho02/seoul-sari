@@ -236,6 +236,7 @@ describe('mock responses against the S4 openapi snapshot', () => {
     expect(check({ ...res, meta: { ...res.meta, extra: 1 } }, schemaFor('200'))).toEqual(['$.meta.extra: 계약에 없는 필드'])
     expect(check(1, { type: ['integer', 'null'] })).toEqual([])
     expect(check('x', { type: ['integer', 'null'] })).toEqual(['$: integer|null 아님'])
+    expect(check(null, { type: ['integer', 'null'] })).toEqual([])
     expect(check(1, {})).toEqual(['$: 형태를 모르는 스키마'])
   })
 
