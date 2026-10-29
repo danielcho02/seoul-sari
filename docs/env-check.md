@@ -53,7 +53,7 @@ aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out --
 rm out.json
 ```
 
-- 결과는 `{"ok": ..., "status": ..., "head": 본문 앞 300자}` 또는 `{"ok": false, "error": "오류 종류: 메시지"}`다. data.go.kr은 키 오류도 HTTP 200으로 주므로 `head`에 `SERVICE_KEY_IS_NOT_REGISTERED_ERROR` 같은 코드가 있는지 본다. 위 data.go.kr 주소는 예시다. 키에 승인된 다른 API로 바꿔도 된다.
+- 결과는 `{"ok": ..., "status": ..., "head": 본문 앞 300자}` 또는 `{"ok": false, "error": "오류 종류: 메시지"}`다. 함수는 리다이렉트를 따라가지 않는다. 3xx면 `{"ok": false, "status": 3xx, "location_host": ...}`로 끝나므로 실패로 적고 이동할 호스트를 메모한다. data.go.kr은 키 오류도 HTTP 200으로 주므로 `head`에 `SERVICE_KEY_IS_NOT_REGISTERED_ERROR` 같은 코드가 있는지 본다. 위 data.go.kr 주소는 예시다. 키에 승인된 다른 API로 바꿔도 된다.
 - `bedrock-mantle` 경로는 함수가 부르지 않는다. ②가 실패하면 결과에 그렇게 적는다.
 - 페이로드에 키가 들어가므로 셸 기록(`history -d` 등)을 지운다. 함수는 이벤트를 로그에 남기지 않는다.
 
