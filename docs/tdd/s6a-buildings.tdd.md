@@ -93,7 +93,11 @@ uv run python -m sari.data.buildings report
 5. 주기 E — santa 2차 리뷰(MEDIUM 1, LOW 1), S4 병합 뒤 head에서
    - RED(`c3683fb`): `uv run pytest -q tests/test_buildings.py -k before_writing` → `partial_dong_score`·`bad_chunk_size` 2개 실패. 둘 다 `(building_station_walk, building_score)` 행 수가 `(9, 3)`에서 `(0, 0)`이 되었다. `dong_score`가 0행보다 많기만 하면 통과시켜, 대표점을 옮겨 한 동이 빠진 상태나 상한 밖 `--chunk-size`가 건물 교체(CASCADE) 뒤에야 걸렸다.
    - GREEN(`cfaa22a`): `run_load`가 쓰기 전에 묶음 크기를 확인하고(`_check_chunk_size`, `compute_building_points`와 같은 함수), 빈 점 목록으로 S3 `score_points`를 불러 그 입력 검사(`dong_score` 행 수 = `adm_dong` 동 수)를 그대로 쓴다. 규칙은 `scores.py` 한 곳에 남는다. `tests/test_buildings.py` → 40 passed.
-   - 전체(이 PR의 마지막 실행, `cfaa22a`. 뒤의 `4d32d26`은 docstring 줄바꿈만 바꿨다): `uv run pytest --cov=sari` → 541 passed, 1 skipped(`SARI_BENCH=1`일 때만 도는 S4 100만 건 벤치), 전체 커버리지 96.15%(3251문 중 125 미실행. `jibun.py` 100%, `buildings.py` 97%, `apartments.py` 96%). `ruff check .`·`ruff format --check .` 통과(4d32d26), `pyright sari` 0 errors.
+
+6. 주기 F — santa 3차 리뷰(LOW 2)
+   - 세계 fixture가 통계 기간 중 계약이 없는 11개월을 `load_unit.row_count = 1`로 꾸며 S1b의 빠진 달 검사를 통과시켰다. RED(`0781d29`): `test_every_stats_month_is_loaded_with_its_real_contract_count` → 11개월이 `row_count` 1 ≠ 실제 0건으로 실패.
+   - GREEN(`1414db4`): 꾸민 행을 지우고, 그 11개월에 단독다가구 월세 1건씩(소공동 11)을 실제 계약으로 넣어 `load_rent`가 달마다 실제 행 수로 적재한다. 단독다가구는 건물 키가 없고(D2) 적재 쿼리가 유형으로 걸러, 후보 수·뺀 사유 수가 바뀌지 않는다. S6a 테스트 → 56 passed.
+   - 전체(이 PR의 마지막 실행, head `1414db4`. 이 뒤의 커밋은 문서만 바꾼다): `uv run pytest --cov=sari` → 564 passed, 1 skipped(`SARI_BENCH=1`일 때만 도는 S4 100만 건 벤치), 전체 커버리지 96.23%(3316문 중 125 미실행. `jibun.py` 100%, `buildings.py` 97%, `apartments.py` 96%). `ruff check .`·`ruff format --check .` 통과, `pyright sari` 0 errors, `requirements.txt`는 `uv export` 결과와 같다.
 
 ## 확인한 것과 못 한 것
 
