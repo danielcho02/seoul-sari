@@ -18,7 +18,6 @@ import csv
 import io
 import logging
 import math
-import os
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -29,6 +28,7 @@ import psycopg
 from sari.data.adm_dong import LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot
+from sari.db.env import database_url
 
 logger = logging.getLogger(__name__)
 
@@ -377,7 +377,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     load = load_amenity if args.cmd == "load-amenity" else load_bus_stops
     try:
-        with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+        with psycopg.connect(database_url()) as conn:
             load(conn, args.snapshot, max_drop_share=args.max_drop_share)
     except LoadHeldError as err:
         # 나머지 단위는 커밋됐다. 스케줄 잡이 성공처럼 보이지 않게 실패로 끝낸다(rent.py와 같다).
