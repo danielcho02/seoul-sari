@@ -1,0 +1,916 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "seoul-sari API",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Health Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/db": {
+      "get": {
+        "summary": "Health Db",
+        "operationId": "health_db_health_db_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recommendations/areas": {
+      "post": {
+        "summary": "Recommend Areas",
+        "description": "예산·통근 하드 필터를 통과한 행정동을 중요도 가중합 순으로 돌려준다. 인증 없는 공개 API다.\n\n요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).",
+        "operationId": "recommend_areas_v1_recommendations_areas_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AreaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AreaEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Area": {
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          },
+          "adm_cd10": {
+            "type": "string",
+            "title": "Adm Cd10"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/Breakdown"
+          },
+          "rent": {
+            "$ref": "#/components/schemas/Rent"
+          },
+          "commute": {
+            "$ref": "#/components/schemas/Commute"
+          },
+          "nearest_station": {
+            "$ref": "#/components/schemas/NearestStation"
+          },
+          "amenity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Amenity"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rank",
+          "adm_cd10",
+          "name",
+          "score",
+          "breakdown",
+          "rent",
+          "commute",
+          "nearest_station",
+          "amenity",
+          "reason"
+        ],
+        "title": "Area"
+      },
+      "AreaData": {
+        "properties": {
+          "areas": {
+            "items": {
+              "$ref": "#/components/schemas/Area"
+            },
+            "type": "array",
+            "title": "Areas"
+          }
+        },
+        "type": "object",
+        "required": [
+          "areas"
+        ],
+        "title": "AreaData"
+      },
+      "AreaEnvelope": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": true,
+            "title": "Success"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AreaData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AreaMeta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "AreaEnvelope"
+      },
+      "AreaMeta": {
+        "properties": {
+          "rent_period": {
+            "type": "string",
+            "title": "Rent Period",
+            "description": "월세 통계 기간 YYYY-MM~YYYY-MM"
+          },
+          "sources": {
+            "$ref": "#/components/schemas/Sources"
+          },
+          "commute": {
+            "$ref": "#/components/schemas/CommuteMeta"
+          },
+          "candidates": {
+            "type": "integer",
+            "title": "Candidates",
+            "description": "하드 필터를 통과한 행정동 수"
+          },
+          "empty_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "NO_AREA_IN_BUDGET",
+                  "NO_AREA_IN_COMMUTE",
+                  "NO_AREA_IN_BOTH"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empty Reason",
+            "description": "areas가 비었을 때만 값이 있다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rent_period",
+          "sources",
+          "commute",
+          "candidates",
+          "empty_reason"
+        ],
+        "title": "AreaMeta"
+      },
+      "AreaRequest": {
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/Destination"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/Budget"
+          },
+          "max_commute_min": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 10.0,
+            "title": "Max Commute Min",
+            "description": "최대 통근시간(분)"
+          },
+          "mode": {
+            "type": "string",
+            "const": "subway",
+            "title": "Mode",
+            "description": "D4: 지하철+도보만(버스는 2단계)",
+            "default": "subway"
+          },
+          "weights": {
+            "$ref": "#/components/schemas/Weights"
+          },
+          "area_band": {
+            "type": "string",
+            "enum": [
+              "le33",
+              "33to60",
+              "gt60"
+            ],
+            "title": "Area Band",
+            "description": "전용면적 구간: ≤33㎡, 33~60㎡, >60㎡"
+          },
+          "housing_types": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "apartment",
+                "officetel",
+                "rowhouse",
+                "detached"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Housing Types"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "destination",
+          "budget",
+          "max_commute_min",
+          "weights",
+          "area_band"
+        ],
+        "title": "AreaRequest"
+      },
+      "Breakdown": {
+        "properties": {
+          "cost": {
+            "type": "number",
+            "title": "Cost"
+          },
+          "commute": {
+            "type": "number",
+            "title": "Commute"
+          },
+          "station": {
+            "type": "number",
+            "title": "Station"
+          },
+          "amenity": {
+            "type": "number",
+            "title": "Amenity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cost",
+          "commute",
+          "station",
+          "amenity"
+        ],
+        "title": "Breakdown",
+        "description": "후보 안 백분위(0~100). 후보끼리의 상대값이다."
+      },
+      "Budget": {
+        "properties": {
+          "max_deposit": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Max Deposit",
+            "description": "최대 보증금(만원)"
+          },
+          "max_rent": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Max Rent",
+            "description": "최대 월세(만원)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "max_deposit",
+          "max_rent"
+        ],
+        "title": "Budget"
+      },
+      "Commute": {
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          },
+          "transfers": {
+            "type": "integer",
+            "title": "Transfers",
+            "description": "walk_only면 0"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "subway",
+              "walk_only"
+            ],
+            "title": "Mode",
+            "description": "subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다"
+          },
+          "legs": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/WalkLeg"
+                },
+                {
+                  "$ref": "#/components/schemas/RideLeg"
+                },
+                {
+                  "$ref": "#/components/schemas/TransferLeg"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "mode",
+                "mapping": {
+                  "ride": "#/components/schemas/RideLeg",
+                  "transfer": "#/components/schemas/TransferLeg",
+                  "walk": "#/components/schemas/WalkLeg"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Legs",
+            "description": "경로. 정수 분의 합 = minutes(최대 나머지 반올림). walk_only면 walk 하나"
+          }
+        },
+        "type": "object",
+        "required": [
+          "minutes",
+          "transfers",
+          "mode",
+          "legs"
+        ],
+        "title": "Commute"
+      },
+      "CommuteMeta": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "subway",
+            "title": "Mode",
+            "description": "요청 수단. D4: 지하철+도보만"
+          },
+          "dest_far_from_station": {
+            "type": "boolean",
+            "title": "Dest Far From Station",
+            "description": "목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다"
+          },
+          "walk_only": {
+            "type": "integer",
+            "title": "Walk Only",
+            "description": "돌려준 동 중 걷는 편이 가장 빠른 동의 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "dest_far_from_station",
+          "walk_only"
+        ],
+        "title": "CommuteMeta"
+      },
+      "ConversionRateSource": {
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of",
+            "description": "YYYY-MM. 전환율이 없으면 null"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "description": "월세 기간 끝보다 3개월 넘게 오래됐거나 값이 없다"
+          },
+          "rate_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Pct",
+            "description": "전환율이 없으면 null(환산월세도 null)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "stale",
+          "rate_pct"
+        ],
+        "title": "ConversionRateSource"
+      },
+      "Destination": {
+        "properties": {
+          "lat": {
+            "type": "number",
+            "maximum": 37.715,
+            "minimum": 37.413,
+            "title": "Lat",
+            "description": "위도(서울 경계 상자 안)"
+          },
+          "lng": {
+            "type": "number",
+            "maximum": 127.27,
+            "minimum": 126.734,
+            "title": "Lng",
+            "description": "경도(서울 경계 상자 안)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lat",
+          "lng"
+        ],
+        "title": "Destination"
+      },
+      "ErrorBody": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "VALIDATION_ERROR",
+              "NOT_FOUND",
+              "METHOD_NOT_ALLOWED",
+              "HTTP_ERROR",
+              "DB_UNAVAILABLE",
+              "COMMUTE_DATA_UNAVAILABLE",
+              "RENT_DATA_UNAVAILABLE",
+              "INTERNAL_ERROR"
+            ],
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "고정 문구. 입력값·내부 정보는 넣지 않는다"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields",
+            "description": "문제가 된 입력 경로(예: budget.max_rent). 최대 20개"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "fields"
+        ],
+        "title": "ErrorBody"
+      },
+      "ErrorEnvelope": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false,
+            "title": "Success"
+          },
+          "data": {
+            "type": "null",
+            "title": "Data"
+          },
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          },
+          "meta": {
+            "type": "null",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "ErrorEnvelope"
+      },
+      "NearestStation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "walk_min": {
+            "type": "integer",
+            "title": "Walk Min"
+          },
+          "far_from_station": {
+            "type": "boolean",
+            "title": "Far From Station",
+            "description": "D4: 1km 안에 역이 없다. 버스 이용 시 달라질 수 있음"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "lines",
+          "walk_min",
+          "far_from_station"
+        ],
+        "title": "NearestStation"
+      },
+      "Reason": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "source": {
+            "type": "string",
+            "const": "template",
+            "title": "Source",
+            "description": "D5: 계산된 수치로 만든 템플릿 문장"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "source"
+        ],
+        "title": "Reason"
+      },
+      "Rent": {
+        "properties": {
+          "median_rent": {
+            "type": "number",
+            "title": "Median Rent"
+          },
+          "median_deposit": {
+            "type": "number",
+            "title": "Median Deposit"
+          },
+          "median_converted_rent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Converted Rent",
+            "description": "월세 + 보증금 × 전월세전환율 / 12의 중앙값. 전환율이 없으면 null"
+          },
+          "budget_fit_share": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Budget Fit Share"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "fallback": {
+            "type": "string",
+            "enum": [
+              "dong",
+              "gu",
+              "seoul"
+            ],
+            "title": "Fallback",
+            "description": "표본이 적으면 구 → 서울 값으로 대체한다"
+          },
+          "source": {
+            "type": "string",
+            "const": "median",
+            "title": "Source",
+            "description": "D5: 12개월 중앙값. S7a 모델이 붙으면 늘어난다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "median_rent",
+          "median_deposit",
+          "median_converted_rent",
+          "budget_fit_share",
+          "n",
+          "fallback",
+          "source"
+        ],
+        "title": "Rent"
+      },
+      "RideLeg": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "ride",
+            "title": "Mode"
+          },
+          "line": {
+            "type": "string",
+            "enum": [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5",
+              "6",
+              "7",
+              "8",
+              "9",
+              "신분당",
+              "경의중앙",
+              "공항철도",
+              "수인분당",
+              "경춘",
+              "우이신설",
+              "신림"
+            ],
+            "title": "Line"
+          },
+          "from_station": {
+            "type": "string",
+            "title": "From Station"
+          },
+          "to_station": {
+            "type": "string",
+            "title": "To Station"
+          },
+          "stops": {
+            "type": "integer",
+            "title": "Stops",
+            "description": "역 사이 이동 수"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes",
+            "description": "그 노선 평균 대기(배차 절반) + 차내 시간"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "line",
+          "from_station",
+          "to_station",
+          "stops",
+          "minutes"
+        ],
+        "title": "RideLeg"
+      },
+      "Sources": {
+        "properties": {
+          "rent": {
+            "type": "string",
+            "title": "Rent",
+            "description": "월세 통계 계산일(YYYY-MM-DD)"
+          },
+          "conversion_rate": {
+            "$ref": "#/components/schemas/ConversionRateSource"
+          },
+          "scores": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scores",
+            "description": "생활편의·교통 점수 계산일. 점수가 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rent",
+          "conversion_rate",
+          "scores"
+        ],
+        "title": "Sources"
+      },
+      "TransferLeg": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "transfer",
+            "title": "Mode"
+          },
+          "station": {
+            "type": "string",
+            "title": "Station"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes",
+            "description": "환승 통로 도보 + 체감 페널티(새 노선 대기는 다음 ride)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "station",
+          "minutes"
+        ],
+        "title": "TransferLeg"
+      },
+      "WalkLeg": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "walk",
+            "title": "Mode"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          },
+          "to_station": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Station",
+            "description": "첫 도보면 승차역, 아니면 null"
+          },
+          "from_station": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Station",
+            "description": "마지막 도보면 하차역, 아니면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "minutes"
+        ],
+        "title": "WalkLeg"
+      },
+      "Weights": {
+        "properties": {
+          "cost": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Cost"
+          },
+          "commute": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Commute"
+          },
+          "station": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Station"
+          },
+          "amenity": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Amenity"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cost",
+          "commute",
+          "station",
+          "amenity"
+        ],
+        "title": "Weights",
+        "description": "항목별 중요도 0~100. 합이 100이 아니면 비율로 정규화한다(합 0은 거부)."
+      }
+    }
+  }
+}
