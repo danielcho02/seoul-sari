@@ -27,6 +27,7 @@ from s6a_fixtures import (
     R3,
     R4,
     R5,
+    R6,
     SINGYO,
     apt_snapshot,
     rent_snapshot,
@@ -49,6 +50,7 @@ from sari.data.buildings import (
     load_buildings,
     station_points,
 )
+from sari.data import buildings
 from sari.data.buildings import main as buildings_main
 from sari.data.rent import load_rent
 from sari.db.migrate import ensure_login_role
@@ -118,6 +120,8 @@ def test_candidates_need_three_wolse_contracts_in_the_stats_period(world):
     assert set(_buildings(world.conn)) == {A1, A2, A3, A4, A5, A6, O1, R1, R2, R3}
     # R2는 딱 3건이라 들어간다. R4(월세 2 + 전세 2)·R5(기간 안 2 + 기간 전 1)는 빠진다.
     assert result.below_threshold == {"아파트": 0, "오피스텔": 0, "연립다세대": 2}
+    # R6은 3건이지만 면적 구간마다 1건이라 통계 행이 없다. 가격을 낼 수 없으니 후보가 아니다.
+    assert result.no_band_stats == {"아파트": 0, "오피스텔": 0, "연립다세대": 1}
     assert (result.period_start, result.period_end) == PERIOD
     assert result.excluded == {}
 
@@ -127,6 +131,19 @@ def test_threshold_is_configurable(world):
 
     assert {R4, R5} <= set(_buildings(world.conn))  # 월세·기간 안 계약만 2건씩
     assert result.candidates["연립다세대"] == 5
+    assert result.no_band_stats["연립다세대"] == 1  # R6은 구간마다 1건
+
+
+def test_every_candidate_keeps_at_least_one_band_of_stats(world):
+    _load(world)
+
+    no_stats = world.conn.execute(
+        "SELECT building_key FROM building b WHERE NOT EXISTS"
+        " (SELECT 1 FROM building_stats s WHERE s.building_key = b.building_key)"
+    ).fetchall()
+
+    assert no_stats == []
+    assert R6 not in _buildings(world.conn)
 
 
 def test_jibun_variants_collapse_and_lookalike_lots_stay_apart(world):
@@ -153,8 +170,8 @@ def test_stats_percentiles_match_hand_computation(world):
     # 월세 40·50·60·70, 보증금 500·1000·1000·2000 → percentile_cont(선형 보간)
     assert [float(v) for v in got[:6]] == [47.5, 55, 62.5, 875, 1000, 1250]
     assert got[6:] == (4, date(2026, 5, 10), 2015, *PERIOD)
-    # A2는 구간마다 2·1·1건이라 후보 기준(3건) 미만 구간은 통계를 두지 않는다.
-    assert bands == []
+    # A2는 구간마다 3·1·1건이라 후보 기준(3건) 미만 구간은 통계를 두지 않는다.
+    assert [(b[0], b[1], float(b[2])) for b in bands] == [("le33", 3, 90)]
 
 
 def test_display_name_falls_back_to_dong_jibun_and_type(world):
@@ -481,7 +498,8 @@ def test_report_counts_candidates_and_the_apartment_match_rate(scored):
     }
 
 
-def _cli_load(w: World, graph: Path) -> None:
+def _cli_load(w: World, graph: Path, *extra: str) -> None:
+    """작은 세계의 아파트 매칭률은 0.5라 따로 말하지 않으면 --allow-low-match를 붙인다."""
     buildings_main(
         [
             "load",
@@ -493,8 +511,20 @@ def _cli_load(w: World, graph: Path) -> None:
             str(graph),
             "--max-bad-share",
             "0.5",
+            *(extra or ("--allow-low-match",)),
         ]
     )
+
+
+@pytest.fixture
+def cli_world(world, monkeypatch):
+    """CLI가 쓸 그래프와 dong_score까지 준비한 세계."""
+    monkeypatch.setenv("DATABASE_URL", world.dsn)
+    seed_amenity_and_bus(world.conn)
+    graph = write_graph(world.tmp / "graph.json")
+    compute_dong_scores(world.conn, station_points(load_graph(graph)), "t", expected_dongs=3)
+    world.conn.commit()  # CLI는 다른 연결이다
+    return world, graph
 
 
 def test_cli_load_runs_every_step_and_report_prints_json(world, monkeypatch, capsys):
@@ -505,20 +535,69 @@ def test_cli_load_runs_every_step_and_report_prints_json(world, monkeypatch, cap
     world.conn.commit()  # CLI는 다른 연결이다
 
     _cli_load(world, graph)
+    loaded = json.loads(capsys.readouterr().out)  # load도 보고를 찍는다
     buildings_main(["report"])
     out = json.loads(capsys.readouterr().out)
 
+    assert loaded["report"] == out
+    assert loaded["load"]["no_band_stats"] == {"아파트": 0, "오피스텔": 0, "연립다세대": 1}
     assert out["candidates"] == CANDIDATES
     assert out["apartment_match_rate"] == 0.5
     assert out["points_missing"] == 0
 
 
-def test_cli_scores_replaced_apartments_even_when_another_type_is_held(world, monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", world.dsn)
-    seed_amenity_and_bus(world.conn)
-    graph = write_graph(world.tmp / "graph.json")
-    compute_dong_scores(world.conn, station_points(load_graph(graph)), "t", expected_dongs=3)
-    world.conn.commit()  # CLI는 다른 연결이다
+def test_cli_load_fails_below_the_apartment_match_target_but_still_prints(cli_world, capsys):
+    w, graph = cli_world
+
+    with pytest.raises(SystemExit, match="95%"):
+        _cli_load(w, graph, "--max-bad-share", "0.5")  # --allow-low-match 없이
+    out = json.loads(capsys.readouterr().out)
+
+    assert out["report"]["apartment_match_rate"] == 0.5
+    assert _count(w.conn, "building_score") == 3  # 쓰기는 끝났고 종료 코드만 실패다
+
+
+def test_cli_load_fails_when_points_are_missing_even_with_the_override(
+    cli_world, monkeypatch, capsys
+):
+    w, graph = cli_world
+    monkeypatch.setattr(buildings, "compute_building_points", lambda *a, **kw: None)
+
+    with pytest.raises(SystemExit, match="points_missing"):
+        _cli_load(w, graph)
+    assert json.loads(capsys.readouterr().out)["report"]["points_missing"] == 3
+
+
+@pytest.mark.parametrize("break_input", ["missing_graph", "empty_dong_score"])
+def test_cli_load_checks_graph_and_dong_scores_before_writing(cli_world, break_input):
+    w, graph = cli_world
+    _cli_load(w, graph)
+    before = _tables(w.conn)
+    complexes = _count(w.conn, "apt_complex")
+    walks, scores = _count(w.conn, "building_station_walk"), _count(w.conn, "building_score")
+    if break_input == "missing_graph":
+        graph = w.tmp / "nope.json"
+        expected: type[Exception] = FileNotFoundError
+    else:
+        w.conn.execute("DELETE FROM dong_score")
+        w.conn.commit()
+        expected = ValueError
+    w.conn.execute("DELETE FROM apt_complex")  # 단지 적재가 돌았다면 다시 채워진다
+    w.conn.commit()
+
+    with pytest.raises(expected):
+        _cli_load(w, graph)
+
+    assert _tables(w.conn) == before  # 건물·후보 동·통계 그대로
+    assert (_count(w.conn, "building_station_walk"), _count(w.conn, "building_score")) == (
+        walks,
+        scores,
+    )
+    assert _count(w.conn, "apt_complex") == 0 != complexes  # 첫 쓰기(단지 적재) 전에 멈췄다
+
+
+def test_cli_scores_replaced_apartments_even_when_another_type_is_held(cli_world):
+    world, graph = cli_world
     _cli_load(world, graph)
     # R1·R2 계약을 지우면 연립다세대 후보가 3 → 1로 줄어 보류된다. 아파트는 다시 쓰인다.
     world.conn.execute(

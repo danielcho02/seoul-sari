@@ -50,6 +50,7 @@ R2 = "1111010200200450000-row"  # 신교동 산45
 R3 = "1111010200100040005-row"  # 신교동 4-5(이으면 45처럼 보인다)
 R4 = "1114010300100070000-row"  # 월세 2 + 전세 2 → 후보 아님
 R5 = "1114010300100080000-row"  # 기간 안 2 + 기간 전 1 → 후보 아님
+R6 = "1114010300100100000-row"  # 월세 3건이 면적 구간 셋에 1·1·1 → 통계가 없어 후보 아님
 
 
 def seed_dongs(conn) -> None:
@@ -109,8 +110,14 @@ def world_contracts() -> list[dict]:
     # A1: 본번·부번 표기가 셋 다 다르지만 한 건물이다.
     for main, sub, rent in [("0012", "0003", 90), ("12", "3", 100), ("012", "03", 110)]:
         rows.append(contract(CHEONGUN, APT, main, sub, name="청운아파트", rent=rent))
-    # A2: 면적 구간 셋. 모든 동 × 구간의 S1b 'all' 값도 이 계약으로 생긴다.
-    a2 = [("25", 80, 5000), ("25", 90, 6000), ("45", 120, 8000), ("84", 150, 10000)]
+    # A2: 면적 구간 셋(3·1·1건). 모든 동 × 구간의 S1b 'all' 값도 이 계약으로 생긴다.
+    a2 = [
+        ("25", 80, 5000),
+        ("25", 90, 6000),
+        ("25", 100, 7000),
+        ("45", 120, 8000),
+        ("84", 150, 10000),
+    ]
     for area, rent, deposit in a2:
         rows.append(
             contract(SINGYO, APT, "0857", "0000", name="신교아파트", area=area, rent=rent,
@@ -147,6 +154,7 @@ def world_contracts() -> list[dict]:
     ]
     rows += [contract(SOGONG, ROW, "0008", "0000", name="팔빌라") for _ in range(2)]  # R5
     rows.append(contract(SOGONG, ROW, "0008", "0000", name="팔빌라", day="20250815"))
+    rows += [contract(SOGONG, ROW, "0010", "0000", name="십빌라", area=a) for a in ("25", "45", "84")]
     rows += [contract(SOGONG, DET, "0009", "0000") for _ in range(3)]  # 단독다가구
     return rows
 
