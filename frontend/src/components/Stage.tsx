@@ -40,7 +40,8 @@ interface Props {
   level: FocusLevel
   summary: string
   destination: MapDestination | null
-  suggestions: Suggestion[]
+  // null = 조건 넓히기 후보 수를 세는 중
+  suggestions: Suggestion[] | null
   isSample: boolean
   view: ResultView
   headingRef: Ref<HTMLHeadingElement>
@@ -137,7 +138,7 @@ export default function Stage({ headingRef, ...p }: Props) {
       {success && areas.length > 0 && (
         <ResultRail areas={sorted} selectedId={selected?.adm_cd10 ?? null} onSelect={p.onSelect} onHover={p.onRailHover} />
       )}
-      {success && (empty || p.suggestions.length > 0) && (
+      {success && (empty || !!p.suggestions?.length) && (
         <Suggestions
           title={empty ? statusText(state, 0) : null}
           suggestions={p.suggestions}
@@ -163,7 +164,7 @@ export default function Stage({ headingRef, ...p }: Props) {
 
 // 결과가 없거나 1~2곳일 때: 한 번 눌러 넓힐 조건과 늘어나는 곳 수.
 // 결과가 없으면 지도 가운데에 사유 한 줄을 크게 둔다(같은 문장을 상태 영역이 이미 읽어 주므로 화면용만).
-function Suggestions({ title, suggestions, onApply, onEdit }: { title: string | null; suggestions: Suggestion[]; onApply: (s: Suggestion) => void; onEdit: () => void }) {
+function Suggestions({ title, suggestions, onApply, onEdit }: { title: string | null; suggestions: Suggestion[] | null; onApply: (s: Suggestion) => void; onEdit: () => void }) {
   return (
     <div className={title ? 'suggest is-empty' : 'suggest'}>
       {title && (
@@ -172,12 +173,12 @@ function Suggestions({ title, suggestions, onApply, onEdit }: { title: string | 
         </p>
       )}
       <div className="suggest-actions" role="group" aria-label="조건 넓히기">
-        {suggestions.map((s) => (
+        {suggestions?.map((s) => (
           <button key={s.label} type="button" className="suggest-item" onClick={() => onApply(s)}>
             {s.label} <span className="num">→ {s.count}곳</span>
           </button>
         ))}
-        {title && suggestions.length === 0 && (
+        {title && suggestions?.length === 0 && (
           <button type="button" className="button-secondary" onClick={onEdit}>
             조건 바꾸기
           </button>

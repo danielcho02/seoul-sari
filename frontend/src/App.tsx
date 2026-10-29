@@ -74,19 +74,21 @@ export default function App({ client = mockClient }: Props) {
   const areas = useMemo(() => (state.status === 'success' ? state.areas : []), [state])
   const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
-  // 조건 넓히기 칩은 클라이언트에 후보 수를 물어 채운다. 세는 동안과 실패한 칩은 보이지 않는다.
-  // 칩은 그 칩을 센 결과·조건과 같을 때만 보인다(새 결과나 조건이면 다 셀 때까지 숨긴다).
-  const [counted, setCounted] = useState<{ state: RecommendationState; values: FormValues; items: Suggestion[] } | null>(null)
-  const suggestions = counted && counted.state === state && counted.values === values ? counted.items : []
+  // 조건 넓히기 칩은 클라이언트에 후보 수를 물어 채운다. 결과가 올 때마다 한 번, 그 결과를 낸 조건(sentValues)에서 넓혀 센다.
+  // 칩은 그 칩을 센 결과와 같을 때만 보이고, null은 아직 세는 중이다. 실패한 칩은 보이지 않는다.
+  const sentValues = useRef<FormValues>(INITIAL_FORM)
+  const [counted, setCounted] = useState<{ state: RecommendationState; items: Suggestion[] } | null>(null)
+  const needsCount = state.status === 'success' && state.areas.length <= PARTIAL_MAX
+  const suggestions = !needsCount ? [] : counted?.state === state ? counted.items : null
   useEffect(() => {
     if (state.status !== 'success' || state.areas.length > PARTIAL_MAX) return
     const controller = new AbortController()
-    suggestRelaxations(values, state.areas.length, count, controller.signal).then(
-      (items) => !controller.signal.aborted && setCounted({ state, values, items }),
-      () => undefined, // allSettled라 여기로 오지 않는다. 와도 칩 없이 둔다.
-    )
+    const settle = (items: Suggestion[]) => !controller.signal.aborted && setCounted({ state, items })
+    // 칩마다의 실패는 allSettled가 받는다. 거부로 오는 것은 넓히기 단계 자체의 오류(예: count가 동기로 throw)다.
+    // 칩 없이 다 센 것으로 두어 '조건 바꾸기'를 보인다. console에는 남기지 않는다(오류에 목적지가 섞일 수 있어 privacy.test가 막는다).
+    suggestRelaxations(sentValues.current, state.areas.length, count, controller.signal).then(settle, () => settle([]))
     return () => controller.abort()
-  }, [state, values, count])
+  }, [state, count])
   // 우선순위: 상세 패널에서 미리 보는 단계 > 결과 목록 hover > 선택한 동의 고정 단계 > 결과 범위.
   const focus: MapFocus =
     selected && preview
@@ -123,8 +125,9 @@ export default function App({ client = mockClient }: Props) {
   }, [state])
 
   const run = useCallback(
-    (request: AreaRequest, label: string) => {
+    (request: AreaRequest, label: string, sent: FormValues) => {
       lastSent.current = filterKey(request)
+      sentValues.current = sent
       // 지도의 목적지 핀은 결과를 낸 요청의 목적지다(고치는 중인 입력값이 아니라).
       setSentDest({ name: placeName(label), ...request.destination })
       setSelectedId(null)
@@ -140,12 +143,12 @@ export default function App({ client = mockClient }: Props) {
     if (screen !== 'results' || Object.keys(validateForm(values)).length) return
     const request = toRequest(values)
     if (filterKey(request) === lastSent.current) return
-    const timer = setTimeout(() => run(request, values.destination?.label ?? ''), RERUN_MS)
+    const timer = setTimeout(() => run(request, values.destination?.label ?? '', values), RERUN_MS)
     return () => clearTimeout(timer)
   }, [values, screen, run])
 
   function start(request: AreaRequest) {
-    run(request, values.destination?.label ?? '')
+    run(request, values.destination?.label ?? '', values)
     setReloadNote(false)
     setSheet(null)
     if (screen === 'input') {
@@ -176,7 +179,7 @@ export default function App({ client = mockClient }: Props) {
 
   function apply(suggestion: Suggestion) {
     setValues(suggestion.values)
-    run(toRequest(suggestion.values), suggestion.values.destination?.label ?? '')
+    run(toRequest(suggestion.values), suggestion.values.destination?.label ?? '', suggestion.values)
   }
 
   return (
