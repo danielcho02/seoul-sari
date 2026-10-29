@@ -9,7 +9,7 @@
 - 15개 PR로 간다(S1·S5·S6·S7·S8은 a/b로 나눔). 한 단계 = PR 하나.
 - **S0 걷는 뼈대**: SAM hello API, 정적 페이지, CI를 먼저 배포 가능한 상태로 만들고 Learner Lab 환경을 점검한다. 그 뒤 데이터(S1)·통근(S2)·프런트(S5a)를 병렬로 진행한다.
 - **MVP** = S0~S7(지하철 기준). KPI는 S8a에서 실험 계획을 먼저 병합하고 S8b에서 잰다. S9(버스)는 2단계다.
-- **결정 대기 7개**(6장): D1 건물 좌표 소스·D2 주거유형·D3 세대수는 S6a를, D4 교통수단은 S2·S4·S5a의 입력 범위를, D5 AI 범위는 S4·S7을, D6 KPI 방식은 S8을 막는다. D7(Learner Lab에서 막힌 서비스)은 조사 중에 새로 생긴 항목이다.
+- **결정 항목 7개**(6장): D1 건물 좌표 소스·D2 주거유형·D3 세대수(S6a), D4 교통수단(S2·S4·S5a), D5 AI 범위(S4·S7), D6 KPI 방식(S8)은 2026-10-19에 결정됐다. D7(Learner Lab에서 막힌 서비스)은 잠정 결정이며 S0 점검 ①·②·⑤·⑥ 결과를 기다린다.
 - **Learner Lab 제약**(8장): 미국 리전만 쓸 수 있고, CloudFront와 Bedrock은 막혀 있을 가능성이 높다. apis.data.go.kr은 해외 IP에서 실패한다는 보고가 있어 data.go.kr 자료는 국내 PC에서 수집하는 안을 S0 점검 ③ 결과로 확정한다. 예산을 다 쓰면 계정과 작업이 지워진다. S0에서 먼저 점검한다.
 - **지금 신청할 것**(7장): API 키 5종, KTDB 전국 GTFS, 주소정보누리집 내비게이션용DB(D1 추천안). 뒤의 둘은 승인 기간을 몰라 W1에 넣는다.
 
@@ -138,7 +138,7 @@ flowchart LR
 - `backend/`: uv 프로젝트(Python 3.12), FastAPI `GET /health` → `{"status": "ok"}`, Mangum 핸들러, ruff·pytest 설정, 테스트 1개 이상.
 - `frontend/`: Vite + React + TypeScript. 서비스 이름과 `/health` 결과를 보여 주는 화면 하나. ESLint·Vitest 설정, 테스트 1개 이상.
 - `infra/template.yaml`(SAM): HTTP API + API Lambda(이 단계에서는 VPC 밖), 프런트용 S3 버킷. 기본은 S3 정적 웹사이트 호스팅(HTTP)이고, CloudFront(OAC)는 S0 점검 ①이 통과하면 조건 파라미터(`EnableCloudFront=true`)로 켠다(D7). 출력값은 API URL, 사이트 URL, 버킷 이름이다. 모든 함수에 `Role`로 LabRole ARN을 지정한다(`Globals`에는 넣을 수 없다 [V]). 팀원마다 계정이 다르므로 계정 ID와 버킷 이름을 하드코딩하지 않는다.
-- `docs/env-check.md`: Learner Lab 환경 점검 기록. ① CloudFront 배포 생성, ② LabRole을 쓰는 임시 점검 Lambda에서 Bedrock Haiku 4.5 호출, ③ 같은 점검 Lambda(us-east-1)에서 유효 키로 apis.data.go.kr·openapi.seoul.go.kr·R-ONE 호출, ④ 랩 예산 한도와 잔액, ⑤ EventBridge Scheduler가 LabRole(`RoleArn`)로 hello Lambda를 부르는지, ⑥ S3 퍼블릭 웹사이트 허용(버킷의 퍼블릭 액세스 차단을 풀고 공개 읽기 버킷 정책을 붙여 http 웹사이트 엔드포인트가 열리는지). 점검 Lambda는 API 경로 없이 수동으로만 부르고, 기록을 남긴 뒤 템플릿에서 지운다. 결과로 D7과 수집 경로(3장)를 확정한다.
+- `docs/env-check.md`: Learner Lab 환경 점검 기록. ① CloudFront 배포 생성, ② LabRole을 쓰는 임시 점검 Lambda에서 Bedrock Haiku 4.5 호출, ③ 같은 점검 Lambda(us-east-1)에서 유효 키로 apis.data.go.kr·openapi.seoul.go.kr·R-ONE 호출, ④ 랩 예산 한도와 잔액, ⑤ EventBridge Scheduler가 LabRole(`RoleArn`)로 hello Lambda를 부르는지, ⑥ S3 퍼블릭 웹사이트 허용(버킷의 퍼블릭 액세스 차단을 풀고 공개 읽기 버킷 정책을 붙여 http 웹사이트 엔드포인트가 열리는지). 점검 Lambda는 API 경로 없이 `EnableEnvCheck=true`로 배포했을 때만 생기며(기본 `false`), 수동 호출과 점검 ⑤의 Scheduler 대상으로만 쓴다. 기록을 남긴 뒤 `EnableEnvCheck=false`로 다시 배포해 지운다. 결과로 D7과 수집 경로(3장)를 확정한다.
 - `.github/workflows/ci.yml`: PR마다 백엔드(ruff check, ruff format --check, pytest), 프런트(npm ci, lint, test, build), 인프라(`sam validate --lint`).
 - `docs/deploy.md`: Learner Lab 자격 증명 설정 → `sam build`·`sam deploy` → 프런트 빌드·`aws s3 sync`·(CloudFront를 쓰면) 무효화 → 확인 순서. CI는 배포하지 않는다(Learner Lab 자격 증명은 세션마다 바뀐다).
 - CLAUDE.md "명령어" 섹션을 채운다.
@@ -785,6 +785,7 @@ S4·S5·S6b 수락 기준에서 쓰는 고정 입력이다. 목적지는 역 좌
 | 2026-10-19 | D1(MVP 좌표 미저장, 아파트만 OA-15818)·D2(B)·D3(A)·D6(C, 순환 평가 방지 조건) council 결정 기록, S6a·S8 결정 대기 해제, S6b 수락 기준 1줄 수정 | #34 |
 | 2026-10-19 | 부록 A에 `commute.legs`(경로 그리기용)·`commute.mode`·`far_from_station`·면적 구간 값 반영(계약 우선) | #36 |
 | 2026-10-19 | D7 결정(A, 대체 경로를 본 경로로, S7b는 S0 ② 통과 뒤, 스케줄은 EventBridge 규칙) 기록 | (이 PR) |
-| 2026-10-29 | 리뷰 반영: 부록 A 예시를 앞뒤가 맞게 고침(관악구 낙성대동 → 동작, 2호선 낙성대-사당 1정거장, 4호선 사당-총신대입구(이수)-동작 2정거장, `nearest_station.walk_min` = 첫 걷기 7분, 요청 목적지 = 동작역 좌표, 합계 25분) | #36 |
+| 2026-10-29 | 리뷰 반영: S1a 마이그레이션 경로를 `backend/sari/db/migrations/`로 고침(#1), 결정된 D4(#25)·D5(#33)를 단계별 선행 줄에서 제거 | #1·#25·#33 |
 | 2026-10-29 | 리뷰 반영: D1 헤드라인을 "지오코딩 좌표 미저장, OA-15818 아파트 좌표만 저장"으로 고침, S6a·S6b·D2 문장을 D1에 맞춤, D2 단독·다가구 비중 59%→약 71%(계산식 명시), D6에 PRD 8·11장 변경 제안 추가, 결정된 D1·D2·D3·D6를 선행 줄에서 제거 | #34 |
-| 2026-10-29 | 리뷰 반영: D7을 잠정(S0 점검 ①·②·⑤·⑥ 대기)으로 표시, S0에 점검 ⑥(S3 퍼블릭 웹사이트 허용) 추가, 3장 그림·S0·S1b·S7b·8장 위험표를 D7(EventBridge 규칙, S3 웹사이트 기본)에 맞춤, CLAUDE.md 확정 스택 2줄 수정 | (이 PR) |
+| 2026-10-29 | 리뷰 반영: 부록 A 예시를 앞뒤가 맞게 고침(관악구 낙성대동 → 동작, 2호선 낙성대-사당 1정거장, 4호선 사당-총신대입구(이수)-동작 2정거장, `nearest_station.walk_min` = 첫 걷기 7분, 요청 목적지 = 동작역 좌표, 합계 25분) | #36 |
+| 2026-10-29 | 리뷰 반영: D7을 잠정(S0 점검 ①·②·⑤·⑥ 대기)으로 표시, S0에 점검 ⑥(S3 퍼블릭 웹사이트 허용) 추가, 3장 그림·S0·S1b·S7b·8장 위험표를 D7(EventBridge 규칙, S3 웹사이트 기본)에 맞춤, CLAUDE.md 확정 스택 2줄 수정. 1장 요약을 "D1~D6 결정, D7 잠정"으로, S0 점검 Lambda 문장을 `EnableEnvCheck` 플래그에 맞춤 | #37 |
