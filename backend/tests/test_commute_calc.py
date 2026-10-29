@@ -110,7 +110,8 @@ def test_transfer_penalty_only_on_line_change(c_line, expected, transfers):
     assert result.transfers == transfers
 
 
-def test_unreachable_destination_falls_back_to_walking():
+def test_unreachable_destination_beyond_walk_cap_is_unreachable():
+    # 지하철로 닿지 않고 도보만 9W ≈ 156분이면 상한(60분)을 넘으므로 순위에 넣지 않는다.
     graph = _graph(
         {"A": (0, ["1"]), "B": (3, ["1"]), "C": (6, ["2"]), "D": (9, ["2"])},
         [("A", "B", "1", 4, 3.0), ("C", "D", "2", 4, 3.0)],
@@ -120,19 +121,44 @@ def test_unreachable_destination_falls_back_to_walking():
     batch = commute_minutes(graph, _lat(9), LNG, {"d": _dong(0, ("A", 2.0))})
     result = batch.dongs["d"]
 
-    assert result.minutes == pytest.approx(9 * W)
+    assert 9 * W > params.MAX_WALK_ONLY_MIN
+    assert result.minutes == math.inf
     assert result.transfers == 0
-    assert result.mode == "walk_only"  # 도달 불가를 지하철 값처럼 보이지 않게 표시한다
     assert batch.dest_far_from_station is False  # 목적지 옆에는 역(D)이 있다
+
+
+def test_unreachable_destination_within_walk_cap_walks():
+    graph = _graph(
+        {"A": (0, ["1"]), "B": (3, ["1"]), "C": (6, ["2"]), "D": (9, ["2"])},
+        [("A", "B", "1", 4, 3.0), ("C", "D", "2", 4, 3.0)],
+        {"1": 4, "2": 4},
+    )
+
+    result = _one(graph, 9, _dong(8, ("A", 2.0)))  # A는 닿지 않지만 도보 1W ≈ 17분은 상한 안이다
+
+    assert result.minutes == pytest.approx(1 * W)
+    assert result.mode == "walk_only"
+
+
+def test_long_walk_over_cap_loses_to_slower_subway():
+    # 도보만 3.5W ≈ 61분은 상한을 넘어 후보가 아니다. 더 느린 지하철(≈ 82분)이라도 그쪽을 쓴다.
+    graph = _graph({"A": (0, ["1"]), "B": (3, ["1"])}, [("A", "B", "1", 70, 3.0)], {"1": 4})
+
+    result = _one(graph, 3.5, _dong(0, ("A", 1.0)))
+
+    assert 3.5 * W > params.MAX_WALK_ONLY_MIN
+    assert result.minutes == pytest.approx(1.0 + 2 + 70 + 0.5 * W)
+    assert result.transfers == 0
+    assert result.mode == "subway"
 
 
 def test_no_station_within_radius_of_destination_walks_only():
     # B는 목적지에서 1.5km라 반경 밖이다. 반경을 무시하면 17+2+4+1.5W ≈ 49분이 나온다.
     graph = _graph({"A": (0, ["1"]), "B": (3, ["1"])}, [("A", "B", "1", 4, 3.0)], {"1": 4})
 
-    batch = commute_minutes(graph, _lat(4.5), LNG, {"d": _dong(1.0, ("A", 17.0))})
+    batch = commute_minutes(graph, _lat(4.5), LNG, {"d": _dong(1.5, ("A", 17.0))})
 
-    assert batch.dongs["d"].minutes == pytest.approx(3.5 * W)
+    assert batch.dongs["d"].minutes == pytest.approx(3.0 * W)
     assert batch.dongs["d"].mode == "walk_only"
     assert batch.dest_far_from_station is True  # API meta: 목적지 1km 안에 역이 없다
 
@@ -194,7 +220,7 @@ def test_oneway_edge_is_not_ridden_backwards():
     )
 
     assert _one(graph, 3, _dong(-5, ("A", 2.0))).minutes == pytest.approx(2 + 2 + 4)
-    assert _one(graph, 0, _dong(8, ("B", 2.0))).minutes == pytest.approx(8 * W)
+    assert _one(graph, 0, _dong(8, ("B", 2.0))).minutes == math.inf  # 역행 불가, 도보 8W는 상한 밖
 
 
 def test_dong_station_walk_keeps_nearest_k_and_flags_far_dongs():
