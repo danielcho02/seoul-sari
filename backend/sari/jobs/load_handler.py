@@ -1,6 +1,7 @@
 """적재 Lambda(VPC 안): S3 manifest 생성 이벤트 → /tmp에 스냅샷 → 출처별 적재기 (docs/plan.md 3장).
 
-- 키는 `raw/<출처>/<YYYY-MM-DD>/manifest.json`만, 버킷은 `SARI_DATA_BUCKET`만 받는다. 나머지는 ValueError다.
+- 키는 `raw/<출처>/<YYYY-MM-DD>/manifest.json`만, 버킷은 `SARI_DATA_BUCKET`만 받는다.
+  나머지는 ValueError다.
 - manifest를 먼저 받고, 거기 적힌 파일만 같은 폴더에서 받는다. 그래서 데이터 파일을 먼저,
   manifest를 마지막에 올린다(docs/deploy.md). 순서를 어기면 빠진 파일 때문에 실패한다.
 - 적재기 오류(LoadHeldError·RentLoadError 등)는 잡지 않는다. 호출이 실패해야 DLQ·알람이 동작한다.
