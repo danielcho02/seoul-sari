@@ -158,9 +158,9 @@ def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float
 
 def _weighted(b: Mapping[str, float | None], weights: Mapping[str, float]) -> float:
     """아는 항목만으로 중요도를 다시 정규화한 가중합. 아는 항목 중요도가 모두 0이면 0점."""
-    known = [f for f in FACTORS if b[f] is not None]
+    known = {f: v for f in FACTORS if (v := b[f]) is not None}
     total = sum(weights[f] for f in known)
-    return sum(weights[f] * b[f] for f in known) / total if total > 0 else 0.0
+    return sum(weights[f] * v for f, v in known.items()) / total if total > 0 else 0.0
 
 
 def rank(candidates: Sequence[Candidate], weights: Mapping[str, float]) -> list[Ranked]:

@@ -167,7 +167,8 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
         adm_cd10=f.adm_cd10,
         name=f.name,
         score=round(r.score, 1),
-        breakdown=Breakdown(**{k: _round(r.breakdown[k]) for k in FACTORS}),
+        # 비용·통근은 모든 후보에 있다(없으면 하드 필터에서 빠진다)
+        breakdown=Breakdown.model_validate({k: _round(r.breakdown[k]) for k in FACTORS}),
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
             median_deposit=round(rent.median_deposit, 1),
