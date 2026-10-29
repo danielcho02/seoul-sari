@@ -2,6 +2,9 @@
 
 로컬·CI: `uv run python -m sari.db.migrate` (DATABASE_URL 또는 PG* 환경변수).
 AWS: VPC 안 Lambda(handler)로 실행한다. RDS는 밖에서 접속할 수 없다.
+
+모든 미적용 파일과 로그인 사용자 설정을 한 트랜잭션에서 돌린다. 그래서 트랜잭션 안에서
+못 쓰는 문(`CREATE INDEX CONCURRENTLY`, `ALTER TYPE ... ADD VALUE` 등)은 마이그레이션에 쓸 수 없다.
 """
 
 import hashlib
@@ -87,7 +90,9 @@ def run() -> dict[str, Any]:
     if empty:
         raise ValueError(f"비밀번호 환경변수가 비어 있다: {', '.join(empty)}")
     allow_unordered = os.environ.get("SARI_ALLOW_UNORDERED_MIGRATIONS") == "1"
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn, conn.transaction():
+        # 바깥 트랜잭션이 advisory lock을 끝까지 쥔다.
+        # 사용자 설정이 실패하면 마이그레이션도 되돌린다.
         applied = apply_migrations(conn, allow_unordered=allow_unordered)
         roles = []
         for name, (group, env_var) in LOGIN_ROLES.items():
@@ -101,6 +106,10 @@ def run() -> dict[str, Any]:
 
 
 def handler(event: dict, context: object) -> dict[str, Any]:
+    # 배포 환경에서는 두 로그인 사용자가 반드시 있어야 한다. 조용히 건너뛰지 않는다.
+    missing = [env for _, env in LOGIN_ROLES.values() if not os.environ.get(env)]
+    if missing:
+        raise ValueError(f"비밀번호 환경변수가 없거나 비어 있다: {', '.join(missing)}")
     return run()
 
 
