@@ -1,36 +1,28 @@
+"""API 앱 조립(앱 팩토리)과 Lambda 핸들러."""
+
 import logging
 import os
 
 import psycopg
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 from mangum import Mangum
 
+from sari.api import areas
+from sari.api.errors import register_error_handlers
 from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
-
-# 스키마·Swagger UI는 로컬에서만 연다(SARI_ENABLE_DOCS=1).
-# 배포본 스키마는 S4부터 docs/api/openapi.json에 둔다.
-_docs = os.environ.get("SARI_ENABLE_DOCS") == "1"
-
-# CORS는 API Gateway(infra/template.yaml)가 처리한다. 로컬 개발은 Vite 프록시를 쓴다.
-app = FastAPI(
-    title="seoul-sari API",
-    version="0.1.0",
-    docs_url="/docs" if _docs else None,
-    redoc_url=None,
-    openapi_url="/openapi.json" if _docs else None,
-)
+health_router = APIRouter()
 
 
-@app.get("/health")
+@health_router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/health/db", response_model=None)
+@health_router.get("/health/db", response_model=None)
 def health_db() -> dict[str, str] | JSONResponse:
     try:
         with psycopg.connect(database_url(), connect_timeout=3) as conn:
@@ -47,4 +39,25 @@ def health_db() -> dict[str, str] | JSONResponse:
     return {"status": "ok", "postgis": version}
 
 
+def create_app() -> FastAPI:
+    # 스키마·Swagger UI는 로컬에서만 연다(SARI_ENABLE_DOCS=1). 배포본은 docs/api/openapi.json.
+    docs = os.environ.get("SARI_ENABLE_DOCS") == "1"
+    # CORS·스로틀은 API Gateway(infra/template.yaml)가 처리한다. 로컬 개발은 Vite 프록시를 쓴다.
+    app = FastAPI(
+        title="seoul-sari API",
+        version="0.1.0",
+        docs_url="/docs" if docs else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if docs else None,
+        redirect_slashes=False,  # 307은 봉투 밖 응답이다. 끝 슬래시는 404 봉투로 답한다
+    )
+    # Lambda 루트 로거는 WARNING이라 그대로 두면 요청 로그(지연시간·결과 수)가 빠진다.
+    logging.getLogger("sari").setLevel(logging.INFO)
+    register_error_handlers(app)
+    app.include_router(health_router)
+    app.include_router(areas.router)
+    return app
+
+
+app = create_app()
 handler = Mangum(app, lifespan="off")

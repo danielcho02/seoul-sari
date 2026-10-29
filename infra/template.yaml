@@ -65,8 +65,12 @@ Resources:
       DefaultRouteSettings:
         ThrottlingBurstLimit: 20
         ThrottlingRateLimit: 10
+      # 추천 POST는 요청마다 월세 계약을 훑는 무거운 경로라 따로 낮게 잡는다(계정 Lambda 동시 10개).
       # /health/db는 인증 없이 요청마다 DB에 새로 연결한다. t3.micro 연결 수를 지키려고 낮게 건다.
       RouteSettings:
+        "POST /v1/recommendations/areas":
+          ThrottlingBurstLimit: 4
+          ThrottlingRateLimit: 2
         "GET /health/db":
           ThrottlingBurstLimit: 2
           ThrottlingRateLimit: 1
@@ -100,14 +104,21 @@ Resources:
           # Lambda가 15초에 끊겨도 DB 쪽 쿼리는 계속 돈다. t3.micro를 지키려고 10초에 끊는다.
           # 그룹 역할(sari_read)에 걸면 구성원에게 상속되지 않으므로 연결 옵션으로 건다.
           PGOPTIONS: "-c statement_timeout=10000"
+      # 경로를 하나씩 둔다(ANY /{proxy+}면 모든 요청이 한 스로틀을 나눠 쓴다). 그 밖의 경로는
+      # API Gateway가 404로 답한다. CORS 사전 요청(OPTIONS)은 CorsConfiguration이 받는다.
       Events:
-        Proxy:
+        Areas:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
-            Path: /{proxy+}
-            Method: ANY
-        # RouteSettings가 가리킬 라우트. /{proxy+}보다 구체적이라 이 라우트가 먼저 잡힌다.
+            Path: /v1/recommendations/areas
+            Method: POST
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /health
+            Method: GET
         HealthDb:
           Type: HttpApi
           Properties:
