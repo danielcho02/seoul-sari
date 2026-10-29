@@ -3,11 +3,14 @@
 uv run python -m sari.commute.build <스냅샷 폴더...> --out data/derived/commute_graph_v1.json
     [--dong-walk]   # DATABASE_URL의 adm_dong 대표점으로 dong_station_walk_v1.json도 만든다
     [--min-stations N --min-lines N --min-edges N]   # 최소 개수(기본값은 Minimums)
-    [--allow-gaps]  # 보고의 gaps(커버리지 공백)를 알고도 쓴다. 허용한 항목은 stderr에 찍는다
+    [--allow-gaps 범주,범주]  # 알고 넘길 gaps 범주(ALLOWABLE_GAPS). 허용한 항목은 stderr에 찍는다
 
-보고의 failures(최소 개수 미달, 고립 역, 역사마스터와 맞지 않는 역간 소요시간 행)나 gaps(간선 없는
-노선, 시간표 없는 역, 역사마스터에 없는 시간표 역, 의심스러운 역간 소요시간, 열차 간선이 없거나 끊긴
-승강장)가 있으면 종료 코드 1이고 파일을 쓰지 않는다. gaps는 --allow-gaps로만 넘긴다.
+보고의 failures(최소 개수 미달, 고립 역, 역사마스터와 맞지 않는 역간 소요시간 행)나 gaps가 있으면
+종료 코드 1이고 파일을 쓰지 않는다. gaps 범주: uncovered_lines(간선 없는 노선),
+stations_without_timetable(시간표 행이 없는 역), unknown_timetable_stations(역사마스터에 없는 시간표
+역), lines_without_wait(배차가 없는 노선), disconnected_platforms(열차 간선이 없거나 끊긴 승강장)는
+--allow-gaps에 범주 이름을 하나씩 적어야 넘긴다. interval_suspect·timetable_suspect(단위·속도
+이상)는 넘길 수 없다. timetable_filled(채운 시간표 구간)는 실패가 아니지만 stderr에 찍는다.
 API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대표점을 넘긴다.
 어느 쪽이든 만들 때와 다르면 StaleDongWalkError다.
 
@@ -17,7 +20,10 @@ API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대�
 - 간선: 1~8호선 서울교통공사 구간은 역간 소요시간(15057802)의 분·km를 쓴다. 나머지(코레일 1호선
   구간, 9호선, 신분당선 등)는 평일 07~09시 일반열차의 연속 정차 시각 차이의 중앙값이고, km는
   두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다. 시간표 구간의 시간이 같은 노선 측정
-  경로의 SKIP_PAIR_PATH_RATIO배 이상이면 건너뛴 쌍으로 버리고, 더 짧으면 빠진 구간으로 채운다.
+  경로의 SKIP_PAIR_PATH_RATIO배 이상이면 건너뛴 쌍으로 버린다. 더 짧으면 두 역이 모두 측정
+  구간(run)의 끝일 때만 빠진 구간(순환선 닫는 구간·구간 사이 연결)으로 채우고, 아니면 버린다.
+  시간표에 한 방향만 나오는 구간은, 그 노선이 다른 곳에서 양방향으로 다니면 단방향 간선이다
+  (6호선 응암순환). 시간표 간선은 직선거리 속도가 INTERVAL_SPEED_KMH 상한을 넘으면 의심한다.
 - 대기: 노선별 평일 07~09시 역·방향별 배차간격 중앙값의 중앙값을 headway_min으로 넣는다
   (graph.py가 그 절반을 대기로 쓴다).
 - 서울교통공사 역 좌표(15099316)는 역사마스터 좌표와 대조만 하고 보고한다.
@@ -88,6 +94,16 @@ SOURCES: dict[str, Callable[[bytes], list[Any]]] = {
 }
 
 Segment = tuple[str, str, str]  # (노선, 역 코드 작은 쪽, 큰 쪽)
+Directed = tuple[str, str, str]  # (노선, 출발역 코드, 도착역 코드)
+# --allow-gaps로 알고 넘길 수 있는 gaps 범주. 단위·속도 이상(interval_suspect·timetable_suspect)은
+# 그래프 값 자체가 틀린 것이라 넘길 수 없다.
+ALLOWABLE_GAPS = (
+    "uncovered_lines",
+    "stations_without_timetable",
+    "unknown_timetable_stations",
+    "lines_without_wait",
+    "disconnected_platforms",
+)
 
 
 @dataclass(frozen=True)
@@ -117,7 +133,8 @@ class BuildReport:
     interval_unmatched: list[tuple[str, str]]  # 15057802 행 중 역사마스터에 없는 것(간선 누락)
     unknown_timetable_stations: list[str]  # 시간표 역 코드 중 역사마스터에 없는 것
     outside_seoul: list[str]  # 서울 경계 상자 밖 역(경기 구간은 정상일 수 있다)
-    # 역간 소요시간도 시간표도 없는 역. 시간표가 빠진 역은 열차가 건너뛴 것처럼 보인다.
+    # 시간표 행이 하나도 없는 역(역간 소요시간 구간 역 포함). 열차가 건너뛴 것처럼 보이거나
+    # 그 노선 시간표가 통째로 빠졌다.
     stations_without_timetable: list[str]
     # 묶은 환승역 쌍 (역, 역, 규칙 same_name·alias·proximity, 거리 m)
     merges: list[tuple[str, str, str, float]]
@@ -131,8 +148,13 @@ class BuildReport:
     interval_suspect: list[tuple[str, str, str, float, float, float]]
     # 버린 시간표 구간 (노선, 역, 역): 같은 노선 측정 경로를 다시 덮는 건너뛴 쌍
     timetable_skipped: list[tuple[str, str, str]]
-    # 측정 경로보다 훨씬 짧아 간선으로 채운 시간표 구간(측정 자료에 빠진 구간, 순환선 닫는 구간 등)
+    # 측정 경로보다 훨씬 짧고 두 역이 측정 구간의 끝이라 간선으로 채운 시간표 구간
+    # (측정 자료에 빠진 구간, 순환선 닫는 구간 등). 실패는 아니지만 CLI가 stderr에 찍는다.
     timetable_filled: list[tuple[str, str, str]]
+    # 시간표 간선 중 직선거리 속도가 INTERVAL_SPEED_KMH 상한을 넘는 것 (노선, 역, 역, 직선 km, km/h)
+    timetable_suspect: list[tuple[str, str, str, float, float]]
+    # 시간표에 한 방향만 나와 단방향으로 만든 구간 (노선, 출발역, 도착역)
+    oneway_segments: list[tuple[str, str, str]]
     # 같은 환승역으로 묶여 버린 같은 노선 구간 (노선, 역, 역)
     self_edges: list[tuple[str, str, str]]
     # 열차 간선이 하나도 없거나 가장 큰 연결 성분 밖인 승강장 "환승역 id:노선"
@@ -141,8 +163,8 @@ class BuildReport:
     unmapped_lines: list[str]
     # 그래프를 쓰지 않을 이유(최소 개수 미달, 고립 역, 맞지 않는 역간 소요시간 행). 비어야 ok.
     failures: list[str]
-    # 커버리지 공백(위 gaps 다섯 종류). 비어야 ok이고, CLI는 --allow-gaps일 때만 알고도 쓴다.
-    gaps: list[str]
+    # 공백·이상 범주 → 설명. 비어야 ok이고, CLI는 ALLOWABLE_GAPS 범주만 --allow-gaps로 넘긴다.
+    gaps: dict[str, str]
 
     @property
     def ok(self) -> bool:
@@ -216,13 +238,13 @@ def _in_morning(minute: float) -> bool:
     return MORNING[0] <= minute < MORNING[1]
 
 
-def timetable_minutes(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[Segment, float]:
-    """평일 출근 시간대 일반열차의 연속 정차 시각 차이 → 인접 역 구간별 중앙값(분)."""
+def timetable_minutes(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[Directed, float]:
+    """평일 출근 시간대 일반열차의 연속 정차 시각 차이 → 방향별 인접 역 구간 중앙값(분)."""
     trips: dict[tuple[str, str, str], list[StopTime]] = defaultdict(list)
     for s in stops:
         if _usable(s):
             trips[(s.line, s.inout, s.train)].append(s)
-    samples: dict[Segment, list[float]] = defaultdict(list)
+    samples: dict[Directed, list[float]] = defaultdict(list)
     for trip in trips.values():
         trip.sort(key=lambda s: s.minute)
         for a, b in pairwise(trip):
@@ -231,9 +253,28 @@ def timetable_minutes(stops: list[StopTime], line_of: Mapping[str, str]) -> dict
             if line is None or line != line_of.get(b.station) or b.minute <= a.minute:
                 continue
             if _in_morning(a.minute):
-                lo, hi = sorted((a.station, b.station))
-                samples[(line, lo, hi)].append(b.minute - a.minute)
+                samples[(line, a.station, b.station)].append(b.minute - a.minute)
     return {seg: statistics.median(v) for seg, v in samples.items()}
+
+
+def _undirected(
+    directed: Mapping[Directed, float],
+) -> tuple[dict[Segment, float], dict[Segment, tuple[str, str]]]:
+    """방향별 분 → (구간별 분, 단방향 구간 → (출발, 도착)).
+
+    양방향이면 두 방향 중앙값의 평균을 쓴다. 한 방향만 나온 구간은 그 노선이 다른 구간에서 양방향
+    으로 다닐 때만 단방향이다(시간표를 한 방향만 받은 노선은 양방향으로 둔다).
+    """
+    two_way_lines = {line for line, a, b in directed if (line, b, a) in directed}
+    minutes: dict[Segment, float] = {}
+    oneway: dict[Segment, tuple[str, str]] = {}
+    for (line, a, b), value in directed.items():
+        lo, hi = sorted((a, b))
+        back = directed.get((line, b, a))
+        minutes[(line, lo, hi)] = value if back is None else statistics.fmean((value, back))
+        if back is None and line in two_way_lines:
+            oneway[(line, lo, hi)] = (a, b)
+    return minutes, oneway
 
 
 def line_headways(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[str, float]:
@@ -252,25 +293,43 @@ def line_headways(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[str
 
 def interval_edges(
     rows: list[IntervalRow], code_of: Mapping[tuple[str, str], str]
-) -> tuple[dict[Segment, tuple[float, float]], list[tuple[str, str]]]:
-    """역간 소요시간 행(노선 순서) → 구간별 (분, km). 노선이 바뀌거나 0/0·빈 칸 행이면 새 구간."""
+) -> tuple[dict[Segment, tuple[float, float]], list[tuple[str, str]], set[tuple[str, str]]]:
+    """역간 소요시간 행(노선 순서) → (구간별 (분, km), 못 찾은 행, 구간(run) 양 끝 (노선, 역)).
+
+    노선이 바뀌거나 0/0·빈 칸 행이거나 못 찾은 행이면 새 구간(run)이 시작된다.
+    """
     edges: dict[Segment, tuple[float, float]] = {}
     unmatched: list[tuple[str, str]] = []
-    prev: tuple[str, str] | None = None  # (노선, 역 코드)
+    ends: set[tuple[str, str]] = set()
+    run: list[tuple[str, str]] = []  # 지금 구간의 (노선, 역 코드)
+
+    def close() -> None:
+        if len(run) > 1:
+            ends.update((run[0], run[-1]))
+
     for r in rows:
         code = code_of.get((r.line, normalize_name(r.name)))
         if code is None:
             unmatched.append((r.line, r.name))
-            prev = None
+            close()
+            run = []
             continue
-        if r.minutes is None or r.km is None or (r.minutes, r.km) == (0, 0):
-            prev = (r.line, code)  # 노선·지선의 첫 역
+        minutes, km = r.minutes, r.km
+        if (
+            minutes is None
+            or km is None
+            or (minutes, km) == (0, 0)
+            or not run
+            or run[-1][0] != r.line
+        ):
+            close()  # 노선·지선의 첫 역
+            run = [(r.line, code)]
             continue
-        if prev is not None and prev[0] == r.line:
-            lo, hi = sorted((prev[1], code))
-            edges[(r.line, lo, hi)] = (r.minutes, r.km)
-        prev = (r.line, code)
-    return edges, unmatched
+        lo, hi = sorted((run[-1][1], code))
+        edges[(r.line, lo, hi)] = (minutes, km)
+        run.append((r.line, code))
+    close()
+    return edges, unmatched, ends
 
 
 def cross_check_coords(
@@ -312,25 +371,40 @@ def _edge_list(
     segments: Mapping[Segment, tuple[float, float | None]],
     by_code: Mapping[str, MasterRow],
     complex_of: Mapping[str, str],
-) -> tuple[list[dict[str, Any]], list[tuple[Any, ...]], list[tuple[str, str, str]]]:
-    """→ (간선, 의심스러운 역간 소요시간 구간, 한 환승역 안이라 버린 구간)."""
-    edges, suspect, self_edges = [], [], []
+    oneway: Mapping[Segment, tuple[str, str]],
+) -> tuple[list[dict[str, Any]], dict[str, list[tuple[Any, ...]]]]:
+    """→ (간선, {"interval_suspect", "timetable_suspect", "self_edges"} 보고 목록)."""
+    edges: list[dict[str, Any]] = []
+    suspect, timetable_suspect, self_edges = [], [], []
     lo_kmh, hi_kmh = INTERVAL_SPEED_KMH
     for (line, a, b), (minutes, km) in sorted(segments.items()):
-        src, dst = complex_of[a], complex_of[b]
         straight = haversine_km(by_code[a].lat, by_code[a].lng, by_code[b].lat, by_code[b].lng)
         if km is None:  # 시간표 구간: 좌표 직선거리 근사
             km = straight
+            # 직선 km는 선로보다 짧아 느린 쪽으로는 판단할 수 없다. 상한만 본다(순간이동 방지).
+            kmh = straight / minutes * 60 if minutes > 0 else math.inf
+            if kmh > hi_kmh:
+                timetable_suspect.append((line, a, b, round(straight, 3), round(kmh, 3)))
         else:
             kmh = km / minutes * 60 if minutes > 0 else math.inf
             too_long = straight > km * INTERVAL_SUSPECT_FACTOR + INTERVAL_SUSPECT_SLACK_KM
             if too_long or not lo_kmh <= kmh <= hi_kmh:
                 suspect.append((line, a, b, km, round(straight, 3), round(kmh, 3)))
-        if src != dst:
-            edges.append({"from": src, "to": dst, "line": line, "minutes": minutes, "km": km})
-        else:
+        first, second = oneway.get((line, a, b), (a, b))
+        src, dst = complex_of[first], complex_of[second]
+        if src == dst:
             self_edges.append((line, a, b))
-    return edges, suspect, self_edges
+            continue
+        edge = {"from": src, "to": dst, "line": line, "minutes": minutes, "km": km}
+        if (line, a, b) in oneway:
+            edge["oneway"] = True
+        edges.append(edge)
+    report = {
+        "interval_suspect": suspect,
+        "timetable_suspect": timetable_suspect,
+        "self_edges": self_edges,
+    }
+    return edges, report
 
 
 def _station_list(
@@ -370,15 +444,24 @@ def _failures(
     return failures
 
 
-def _gaps(fields: Mapping[str, Any]) -> list[str]:
-    checks = {
-        "간선이 없는 노선": sorted(fields["uncovered_lines"]),
-        "시간표·역간 소요시간이 없는 역": fields["stations_without_timetable"],
-        "역사마스터에 없는 시간표 역": fields["unknown_timetable_stations"],
-        "의심스러운 역간 소요시간 구간": fields["interval_suspect"],
-        "열차 간선이 없거나 끊긴 승강장": fields["disconnected_platforms"],
-    }
-    return [f"{what}: {len(items)}개 {items[:10]}" for what, items in checks.items() if items]
+GAP_LABELS = {
+    "uncovered_lines": "간선이 없는 노선",
+    "stations_without_timetable": "시간표 행이 없는 역",
+    "unknown_timetable_stations": "역사마스터에 없는 시간표 역",
+    "lines_without_wait": "배차(대기)가 없는 노선",
+    "disconnected_platforms": "열차 간선이 없거나 끊긴 승강장",
+    "interval_suspect": "의심스러운 역간 소요시간 구간",
+    "timetable_suspect": "속도가 상한을 넘는 시간표 구간",
+}
+
+
+def _gaps(fields: Mapping[str, Any]) -> dict[str, str]:
+    out = {}
+    for key, label in GAP_LABELS.items():
+        items = sorted(fields[key]) if key == "uncovered_lines" else fields[key]
+        if items:
+            out[key] = f"{label}: {len(items)}개 {items[:10]}"
+    return out
 
 
 def _measured_path_minutes(
@@ -453,13 +536,13 @@ def build_graph(
     merges, near = _scan_pairs(master)
     complex_of = _union(master, merges)
 
-    measured, interval_unmatched = interval_edges(intervals, code_of)
-    covered = {code for _, a, b in measured for code in (a, b)}
-    timetable = timetable_minutes(stops, line_of)
+    measured, interval_unmatched, run_ends = interval_edges(intervals, code_of)
+    timetable, oneway = _undirected(timetable_minutes(stops, line_of))
     # 측정 자료에 없는 시간표 쌍을 같은 노선 측정 구간의 최단 경로와 비교한다. 시간이 그 경로의
     # SKIP_PAIR_PATH_RATIO 이상이면 같은 길을 다시 덮는 건너뛴 쌍(중간 역 시간표 누락·급행)이라
     # 버리고, 더 짧으면 측정 자료에 빠진 구간(순환선의 닫는 구간 등)이라 간선으로 남긴다.
-    # 측정 경로가 없으면 그냥 시간표 간선이다. 측정 구간 자체는 아래에서 덮는다.
+    # 다만 채우는 것은 두 역이 모두 측정 구간(run)의 끝일 때뿐이다(경로 중간 역 사이의 짧은 값은
+    # 버린다). 측정 경로가 없으면 그냥 시간표 간선이다. 측정 구간 자체는 아래에서 덮는다.
     skipped, filled = [], []
     for seg, minutes in sorted(timetable.items()):
         if seg in measured:
@@ -467,12 +550,17 @@ def build_graph(
         path = _measured_path_minutes(measured, *seg)
         if path == math.inf:
             continue
-        (skipped if minutes >= SKIP_PAIR_PATH_RATIO * path else filled).append(seg)
+        line, a, b = seg
+        at_ends = (line, a) in run_ends and (line, b) in run_ends
+        if minutes < SKIP_PAIR_PATH_RATIO * path and at_ends:
+            filled.append(seg)
+        else:
+            skipped.append(seg)
     segments: dict[Segment, tuple[float, float | None]] = {
         seg: (minutes, None) for seg, minutes in timetable.items() if seg not in skipped
     }
     segments.update(measured)
-    edges, suspect, self_edges = _edge_list(segments, by_code, complex_of)
+    edges, edge_report = _edge_list(segments, by_code, complex_of, oneway)
     stations = _station_list(master, by_code, complex_of)
     headways = line_headways(stops, line_of)
     line_ids = sorted(set(line_of.values()))
@@ -496,11 +584,11 @@ def build_graph(
         interval_unmatched=interval_unmatched,
         unknown_timetable_stations=sorted({s.station for s in stops} - by_code.keys()),
         outside_seoul=[s["id"] for s in stations if not _in_seoul(s["lat"], s["lng"])],
-        stations_without_timetable=sorted(by_code.keys() - covered - {s.station for s in stops}),
-        interval_suspect=suspect,
+        stations_without_timetable=sorted(by_code.keys() - {s.station for s in stops}),
+        **edge_report,
         timetable_skipped=skipped,
         timetable_filled=filled,
-        self_edges=self_edges,
+        oneway_segments=sorted((seg[0], *oneway[seg]) for seg in oneway if seg in segments),
         disconnected_platforms=disconnected_platforms(graph),
         merges=merges,
         near_unmerged=[(a, b, m) for a, b, m in near if complex_of[a] != complex_of[b]],
@@ -626,6 +714,16 @@ def load_dong_walk(
     return walks
 
 
+def _allowed_gaps(text: str) -> frozenset[str]:
+    names = [n.strip() for n in text.split(",") if n.strip()]
+    bad = [n for n in names if n not in ALLOWABLE_GAPS]
+    if not names or bad:
+        raise argparse.ArgumentTypeError(
+            f"넘길 수 없는 범주 {bad or text!r}. 쓸 수 있는 것: {', '.join(ALLOWABLE_GAPS)}"
+        )
+    return frozenset(names)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m sari.commute.build")
     parser.add_argument("snapshots", nargs="+", type=Path)
@@ -634,7 +732,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-stations", type=int, default=DEFAULT_MINIMUMS.stations)
     parser.add_argument("--min-lines", type=int, default=DEFAULT_MINIMUMS.lines)
     parser.add_argument("--min-edges", type=int, default=DEFAULT_MINIMUMS.edges)
-    parser.add_argument("--allow-gaps", action="store_true")
+    parser.add_argument(
+        "--allow-gaps",
+        type=_allowed_gaps,
+        default=frozenset(),
+        metavar="범주,범주",
+        help=f"알고 넘길 gaps 범주(쉼표로): {', '.join(ALLOWABLE_GAPS)}",
+    )
     args = parser.parse_args(argv)
 
     rows = load_sources(args.snapshots)
@@ -646,11 +750,16 @@ def main(argv: list[str] | None = None) -> int:
         Minimums(args.min_stations, args.min_lines, args.min_edges),
     )
     print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
-    if report.failures or (report.gaps and not args.allow_gaps):
+    if report.timetable_filled:
+        print(
+            f"참고 timetable_filled(채운 시간표 구간): {report.timetable_filled}", file=sys.stderr
+        )
+    blocked = {k: v for k, v in report.gaps.items() if k not in args.allow_gaps}
+    if report.failures or blocked:
         return 1
     if report.gaps:
-        allowed = "\n".join(f"- {g}" for g in report.gaps)
-        print(f"--allow-gaps로 허용한 커버리지 공백:\n{allowed}", file=sys.stderr)
+        allowed = "\n".join(f"- {k}: {v}" for k, v in report.gaps.items())
+        print(f"--allow-gaps로 허용한 공백:\n{allowed}", file=sys.stderr)
     text = json.dumps(graph_dict, ensure_ascii=False, separators=(",", ":"))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(text.encode("utf-8"))  # 읽는 쪽이 같은 바이트로 file_sha256을 낸다
