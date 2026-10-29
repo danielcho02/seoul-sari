@@ -34,9 +34,10 @@
 4. **점수**: 후보 안 백분위(자기 이하인 후보 비율 × 100, S3 `percentile`과 같은 정의)다.
    - 주거비 = (예산 안 비율 백분위 + 환산월세 중앙값이 낮을수록 높은 백분위) / 2. 전환율이 없으면 예산 안 비율만 쓴다.
    - 통근 = 통근시간이 짧을수록 높은 백분위.
-   - 역 접근성 = `dong_score.transit_score`, 생활편의 = `dong_score.amenity_score`. 값이 없으면(행 없음·NULL) "모름"이다. 모르는 동은 그 항목 백분위에서 빠지고 `breakdown`의 그 항목이 null이다. 모든 후보가 모르면 모두 null이다(같은 값끼리의 백분위 100으로 부풀리지 않는다).
-   - 총점 = 그 동이 아는 항목만으로 중요도를 합 1로 다시 정규화한 가중합. 아는 항목의 중요도가 모두 0이면 0점이다. 같은 점수는 행정동 코드 순이다. `meta.scores_missing`은 돌려준 동 중 모르는 점수가 하나라도 있는 동의 수다.
-   - 동마다 아는 항목이 다르면 동마다 분모가 달라, "중요도를 올리면 그 항목 상위 5개 평균이 낮아지지 않는다"는 속성은 아는 항목이 같은 후보끼리만 보장된다.
+   - 역 접근성 = `dong_score.transit_score`, 생활편의 = `dong_score.amenity_score`. 값이 없으면(행 없음·NULL) "모름"이다. 모르는 동은 아는 동끼리의 백분위에서 빠지고 `breakdown`의 그 항목이 null이다. 모든 후보가 모르면 모두 null이다(같은 값끼리의 백분위 100으로 부풀리지 않는다).
+   - 총점 = Σ 중요도 × 백분위 / Σ 중요도(네 항목 전체 합, 동마다 다시 나누지 않는다). 모르는 항목의 백분위는 고정 중간값 `UNKNOWN_PERCENTILE = 50`으로 넣는다. 모든 후보가 모르는 항목은 모두 50이라 순위에 영향이 없다. 같은 점수는 행정동 코드 순이다. `meta.scores_missing`은 돌려준 동 중 모르는 점수가 하나라도 있는 동의 수이고, 그런 동의 이유 문장에는 "교통(·생활편의) 점수 자료가 없어 총점에서 중간값(50)으로 계산했습니다."가 붙는다.
+   - 1차 수정(`549a0a4`)은 아는 항목만으로 동마다 다시 나눴다. 그러면 교통을 모르는 동이 교통 중요도 99에서 1위, 100에서 꼴찌가 되어(santa 2차) 고정 대치로 바꿨다(`d2bce15`). 분모가 모든 동에 같으므로 속성 7이 동마다 모름이 섞여도 다시 성립한다.
+   - `dong_score` 행이 없는 동의 `amenity`는 `{}`가 아니라 6개 카테고리 모두 null이다.
 5. **환산월세** = 월세 중앙값 + 보증금 중앙값 × 전환율 / 1200(만원)이다(전환율로 환산한 중앙값, 계약별 환산값의 중앙값이 아니다). 전환율은 `conversion_rate`의 최신 월(서울)이고 면적 구간을 R-ONE 규모 구간에 가장 가깝게 맞춘다(≤33→≤30, 33~60→30~60, >60→>60). 월세 기간 끝보다 3개월 넘게 오래되면 `stale: true`다.
 6. **이유 문장**: 계산된 수치(중앙값, 예산 안 비율, 가까운 역·도보 분, 통근 분·환승 수)와 대체 수준·D4 표시만 넣는다. 통계 기간은 "최근 12개월"이 아니라 실제 기간(`meta.rent_period`, 예: 2025-09~2026-08)을 쓴다. 구·서울로 대체된 동은 시세와 예산 안 비율 모두 "구 전체"·"서울 전체" 값이라고 문장에 밝힌다. 지하철 경로면 "지하철로 N분(환승 t회)", 도보가 이기면 "걸어서 N분"이다. `reason.source = "template"`, `rent.source = "median"`(D5).
 7. **데이터 없음**: `rent_stats`가 비면 빈 결과(`NO_AREA_IN_BUDGET`)로 속이지 않고 503 `RENT_DATA_UNAVAILABLE`이다.
@@ -78,7 +79,7 @@
 | `commute` | `minutes`, `transfers` | `mode`(`subway` \| `walk_only`), `legs`(walk·ride·transfer, 정수 분 합 = `minutes`, walk의 역 이름은 해당 없으면 null) 추가 |
 | `rent` | 5개 필드 | `median_converted_rent`(전환율 없으면 null), `source: "median"` 추가 |
 | `reason.source` | `template` \| `llm` | 이 경로는 항상 `template`(Bedrock 문장은 `/v1/explanations`, S7b) |
-| `meta` | `rent_period`, `sources{rent, conversion_rate{as_of, stale}}`, `candidates`, `empty_reason` | `commute{mode, dest_far_from_station, walk_only}`, `scores_missing`, `sources.conversion_rate.rate_pct`, `sources.scores` 추가. `breakdown.station`·`breakdown.amenity`와 `amenity`의 카테고리 개수는 모르면 null이다. 성공 응답의 `rent_period`·`sources.rent`는 null이 아니다 |
+| `meta` | `rent_period`, `sources{rent, conversion_rate{as_of, stale}}`, `candidates`, `empty_reason` | `commute{mode, dest_far_from_station, walk_only, unreachable}`, `scores_missing`, `sources.conversion_rate.rate_pct`, `sources.scores` 추가. `breakdown.station`·`breakdown.amenity`와 `amenity`의 카테고리 개수는 모르면 null이다. 성공 응답의 `rent_period`·`sources.rent`는 null이 아니다 |
 | `error` | `code: string`, `fields?` | `code`는 8개 열거값, `fields`는 항상 배열 |
 | 상태 코드 | 목업은 200만 | 422·404·405·500·503(`Retry-After`) |
 | 요청 | 모든 필드 | `mode`(기본 `subway`), `housing_types`(기본 4종), `limit`(기본 10)은 생략 가능. 금액·중요도는 정수(엄격 모드) |
@@ -103,7 +104,9 @@
 | `8f3b033` | RED(사전 계산 중앙값 읽기) | 같음 | 4 실패(페르소나 3개 환산월세, 표 값 변조 테스트) / 91 통과 |
 | `cea6be9` | GREEN | 전체 테스트(`--cov-fail-under=80`), `SARI_BENCH=1 uv run pytest tests/test_api_bench.py`, `uv run python -m sari.api.bench --rows 1000000` | 396 통과(1 건너뜀), 커버리지 95.97%, pyright 0. 로컬 합성 100만 건 전체 경로 p50 202ms / p95 473ms(이전 p95 1016ms). 배포본 p95는 재지 않았다 |
 | `df6bc51` | RED(santa 리뷰) | `uv run pytest -q tests/test_recommend.py tests/test_amenity.py tests/test_areas_api.py` | 9 실패 / 152 통과: 카테고리 개수 null이면 `assert 500 == 200`, 모르는 점수가 null이 아님, `scores_missing` 없음, 문장 범위·기간, 편의시설 1000 → 501 → 251 `DID NOT RAISE LoadHeldError` |
-| `549a0a4` | GREEN | 같음 + `tests/test_scores.py` | 위 9개 통과. 속성 테스트 입력은 모름을 항목 전체에만 넣도록 바꿨다(4장 점수 참고) |
+| `549a0a4` | GREEN | 같음 + `tests/test_scores.py` | 위 9개 통과. 속성 테스트 입력은 모름을 항목 전체에만 넣도록 좁혔다(2차에서 되돌림) |
+| `c3038d9` | RED(santa 2차) | `uv run pytest -q tests/test_recommend.py`, `… tests/test_areas_api.py -k six_categories` | `test_recommend.py` 수집 오류(`UNKNOWN_PERCENTILE` 없음), 행 없는 동 `assert {} == {…6개 null}` |
+| `d2bce15` | GREEN | `uv run pytest -q tests/test_recommend.py tests/test_areas_api.py` | 131 통과. 속성 테스트는 동마다 None을 뽑는 입력 3000회 × 4항목 |
 
 최초 구현은 테스트와 구현을 한 커밋에 넣었다(체크포인트 분리 누락). 그 뒤 주기부터 RED 커밋과 GREEN 커밋을 나눴다.
 
@@ -117,7 +120,7 @@
 | 4 | P1~P3 결과가 하드 필터를 100% 만족하고 빠진 후보가 없다. 대체 수준·표본 수·비율·중앙값·환산월세가 SQL과 독립적으로 센 값과 같다 | `test_persona_results_all_satisfy_hard_filters` | 통합 | PASS |
 | 5 | 표본 30건은 동 값, 29건은 구 값 | `test_min_sample_boundary_keeps_30_at_dong_and_moves_29_to_gu` | 통합 | PASS |
 | 6 | 주거유형 전체일 때 S1b `rent_stats`와 같은 값 | `test_all_types_match_s1b_rent_stats` | 통합 | PASS |
-| 7 | 중요도를 올리면 그 항목 상위 5개 평균이 낮아지지 않는다(4항목) | `test_property_…`(무작위 300회 × 4), `test_raising_a_weight_…`(3 페르소나 × 4) | 속성 | PASS |
+| 7 | 중요도를 올리면 그 항목 상위 5개 평균이 낮아지지 않는다(4항목) | `test_property_…`(무작위 3000회 × 4, 동마다 모름 섞임. 모름은 총점에 쓴 50으로 센다), `test_raising_a_weight_…`(3 페르소나 × 4) | 속성 | PASS |
 | 8 | 조건에 맞는 동이 없으면 200, 빈 목록, 사유 코드. 목적지 근처 역 없음도 meta에 드러난다 | `test_empty_result_is_200_with_reason_code` | 통합 | PASS |
 | 9 | 목적지 1km 안에 역이 없으면 모든 결과가 `walk_only`이고 meta와 문장이 그렇게 말한다 | `test_destination_without_nearby_station_is_visible` | 통합 | PASS |
 | 10 | 월세 통계가 없으면 503 `RENT_DATA_UNAVAILABLE` | `test_missing_rent_data_is_503_not_an_empty_budget_result` | 통합 | PASS |
@@ -130,7 +133,7 @@
 | 17 | 돌려준 동마다 `commute.legs`가 있고 정수 분의 합 = `commute.minutes`, ride 노선은 프런트 id, 환승 leg 수 = `transfers`, 도보만이면 walk 하나 | `_check_legs`(페르소나·도보 목적지), `test_split_minutes_…` | 통합·단위 | PASS |
 | 19 | 4KB를 넘는 본문은 파싱 전에 413 봉투로 1초 안에 끊고(TestClient·Lambda 핸들러), 한도와 같은 본문은 정상 검증을 받는다 | `test_oversized_body_…` 2개, `test_body_at_the_cap_is_still_parsed` | 보안 | PASS |
 | 18 | 계약의 노선 열거값 = S2b `FRONTEND_LINE_IDS`. 프런트 id가 아닌 노선이 든 그래프는 콜드 스타트에서 503 | `test_line_id_enum_…`, `test_graph_with_a_non_frontend_line_id_is_rejected` | 계약·통합 | PASS |
-| 20 | 카테고리 개수가 null(모름)이어도 200이고 null로 돌려준다. 모르는 점수는 백분위에서 빠지고, 모든 후보가 모르면 100이 아니라 null이다. `meta.scores_missing` = 모르는 점수가 있는 동의 수 | `test_unknown_scores_and_counts_are_null_not_500_or_100`, `test_scores_missing_…`, `test_unknown_scores_are_left_out_…`, `test_factor_unknown_for_every_candidate_…` | 통합·단위 | PASS |
+| 20 | 카테고리 개수가 null(모름)이어도 200이고 null로 돌려준다(행이 없으면 6개 모두 null). 모르는 점수는 아는 동의 백분위에서 빠지고 총점에는 50으로 들어간다. 모든 후보가 모르면 100이 아니라 null이다. 모르는 동이 중요도 99·100에서 같은 자리다. `meta.scores_missing` = 모르는 점수가 있는 동의 수 | `test_unknown_scores_and_counts_are_null_not_500_or_100`, `test_scores_missing_…`, `test_unknown_scores_are_left_out_…`, `test_factor_unknown_for_every_candidate_…`, `test_unknown_station_does_not_jump_…`, `test_dong_without_score_row_…`, `test_reason_text_says_when_a_score_was_imputed` | 통합·단위 | PASS |
 | 21 | 대체된 동의 문장은 시세·예산 안 비율의 범위(구·서울 전체)와 실제 통계 기간을 밝힌다 | `test_reason_text_marks_fallback_…`, `test_reason_text_names_seoul_scope_…`, `test_reason_text_uses_only_computed_numbers` | 단위 | PASS |
 | 22 | 편의시설 적재가 1000 → 501 → 251로 조금씩 줄면 최고 값(1000) 기준으로 보류한다 | `test_creeping_drop_is_held_against_the_high_water_count` | 통합 | PASS |
 
@@ -138,7 +141,7 @@ E2E(Playwright)는 해당 없다. 화면이 없는 API이고, 사용자 흐름 E
 
 ## 9. 커버리지와 남은 일
 
-- `uv run pytest --cov=sari --cov-fail-under=80`(`549a0a4`, 로컬 PostGIS): 401 통과·1 건너뜀(100만 건 벤치, `SARI_BENCH=1`), 전체 95.99%(2544줄 중 102줄 미커버). `recommend.py` 100%, `api/schemas.py` 100%, `api/areas.py` 99%, `data/amenity.py` 98%, `scores.py` 99%. `api/openapi.py`의 미커버 2줄은 파일 쓰기 진입점이다.
+- `uv run pytest --cov=sari --cov-fail-under=80`(`d2bce15`, 로컬 PostGIS): 436 통과·1 건너뜀(100만 건 벤치, `SARI_BENCH=1`), 전체 96.01%(2757줄 중 110줄 미커버). `recommend.py` 100%, `api/schemas.py` 100%, `api/areas.py` 98%. `api/openapi.py`의 미커버 2줄은 파일 쓰기 진입점이다.
 - 로컬 벤치 `uv run python -m sari.api.bench`(행정동 427개, 계약 100만 건, Mangum 경로, 웜 50회)
   - 요청마다 백분위를 다시 셀 때: 전체 경로 p50 358ms / p95 1016ms, 월세 SQL(접속 포함) p95 840ms.
   - S1b 사전 계산 `rent_stats`(주거유형 부분집합 `type_mask`)에서 중앙값을 읽고 예산 안 계약 수만 셀 때: 전체 경로 p50 202ms / p95 473ms, 월세 SQL p95 196ms. 로컬 합성 벤치마크 값이다(로컬 PostGIS, 합성 100만 건). 배포본 p95는 아직 재지 않았다. 100만 건 예산 테스트는 `SARI_BENCH=1`일 때만 돈다. 배포본 기준(웜 p95 ≤ 800ms, 콜드 ≤ 5초)은 사람이 잰다.
