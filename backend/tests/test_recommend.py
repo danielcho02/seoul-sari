@@ -5,7 +5,9 @@ from datetime import date
 
 import pytest
 
+from sari import recommend
 from sari.commute.calc import CommuteResult
+from sari.commute.params import MAX_WALK_KM
 from sari.recommend import (
     FACTORS,
     UNKNOWN_PERCENTILE,
@@ -32,10 +34,29 @@ def _commute(minutes, walk=5.0, far=False, transfers=0, mode="subway"):
     return CommuteResult(minutes, transfers, "S1", walk, far, mode)
 
 
-def test_percentile_ranks_higher_is_better_and_ties_share_the_top_rank():
-    assert percentile_ranks([10, 20, 20, 40]) == [25.0, 75.0, 75.0, 100.0]
-    assert percentile_ranks([7]) == [100.0]
+def test_percentile_ranks_are_mid_ranks_with_mean_50():
+    # 중간 순위: 100 × (자기보다 작은 수 + 자기 이하인 수) / 2 / k. 동률은 같은 값, 평균은 50.
+    assert percentile_ranks([10, 20, 20, 40]) == [12.5, 50.0, 50.0, 87.5]
+    assert percentile_ranks([7]) == [50.0]
+    assert percentile_ranks([3, 3, 3]) == [50.0, 50.0, 50.0]
     assert percentile_ranks([]) == []
+    for values in ([1, 2], [5, 1, 9, 9, 2], list(range(7))):
+        assert sum(percentile_ranks(values)) / len(values) == pytest.approx(UNKNOWN_PERCENTILE)
+
+
+@pytest.mark.parametrize("known", [[10.0], [10.0, 90.0], [10.0, 40.0, 90.0]])
+def test_worst_known_dong_never_scores_above_an_unknown_dong(known):
+    # 꼭대기 순위(bisect_right)였을 때 아는 동이 하나뿐이면 최하 점수도 100으로 모름(50)을 이겼다.
+    facts = {f"k{i}": _facts(f"k{i}", transit=v) for i, v in enumerate(known)}
+    facts["u"] = _facts("u", transit=None)
+    candidates, _ = hard_filter(facts, {k: _commute(10) for k in facts}, 120, 0.0)
+
+    scores = {
+        r.candidate.facts.adm_cd10: r.score
+        for r in rank(candidates, {"cost": 0, "commute": 0, "station": 100, "amenity": 0})
+    }
+
+    assert scores["k0"] <= scores["u"] == UNKNOWN_PERCENTILE
 
 
 @pytest.mark.parametrize(
@@ -103,11 +124,12 @@ def test_rank_breakdown_and_score_are_0_to_100():
     facts = {"a": _facts("a", share=0.9, conv=40), "b": _facts("b", share=0.3, conv=70)}
     candidates, _ = hard_filter(facts, {"a": _commute(30), "b": _commute(10)}, 120, 0.0)
 
-    top = rank(candidates, {"cost": 25, "commute": 25, "station": 25, "amenity": 25})[0]
+    top = rank(candidates, {"cost": 40, "commute": 20, "station": 20, "amenity": 20})[0]
 
     assert top.candidate.facts.adm_cd10 == "a"
-    assert top.breakdown == {"cost": 100.0, "commute": 50.0, "station": 100.0, "amenity": 100.0}
-    assert top.score == pytest.approx(87.5)
+    # 중간 순위(2개): 더 나은 쪽 75, 못한 쪽 25, 같으면 50.
+    assert top.breakdown == {"cost": 75.0, "commute": 25.0, "station": 50.0, "amenity": 50.0}
+    assert top.score == pytest.approx(55.0)  # (40×75 + 20×25 + 20×50 + 20×50) / 100
 
 
 def test_cost_uses_budget_share_only_when_conversion_rate_is_missing():
@@ -117,8 +139,8 @@ def test_cost_uses_budget_share_only_when_conversion_rate_is_missing():
     ranked = rank(candidates, {"cost": 100, "commute": 0, "station": 0, "amenity": 0})
 
     assert [(r.candidate.facts.adm_cd10, r.breakdown["cost"]) for r in ranked] == [
-        ("b", 100.0),
-        ("a", 50.0),
+        ("b", 75.0),
+        ("a", 25.0),
     ]
 
 
@@ -158,32 +180,36 @@ def test_unknown_scores_are_left_out_of_percentiles_and_count_as_neutral_50():
 
     ranked = {r.candidate.facts.adm_cd10: r for r in rank(candidates, weights)}
 
-    assert ranked["a"].breakdown == {"cost": 100.0, "commute": 100.0, "station": None,
+    assert ranked["a"].breakdown == {"cost": 50.0, "commute": 50.0, "station": None,
                                      "amenity": None}  # fmt: skip
-    # (10×100 + 10×100 + 40×50 + 40×50) / 100
-    assert ranked["a"].score == pytest.approx(60.0)
-    assert ranked["b"].breakdown["station"] == 50.0  # 아는 2개 중 백분위(모름을 0으로 넣지 않는다)
-    assert ranked["b"].score == pytest.approx(60.0)
+    # 모두 같은 cost·commute는 50. (10×50 + 10×50 + 40×50 + 40×50) / 100
+    assert ranked["a"].score == pytest.approx(50.0)
+    assert ranked["b"].breakdown["station"] == 25.0  # 아는 2개 중 중간 순위(모름은 빠진다)
+    assert ranked["b"].score == pytest.approx(30.0)
     only_station = rank(candidates, {"cost": 0, "commute": 0, "station": 100, "amenity": 0})
     assert {r.candidate.facts.adm_cd10: r.score for r in only_station} == {
-        "a": 50.0, "b": 50.0, "c": 100.0
+        "a": 50.0, "b": 25.0, "c": 75.0
     }  # fmt: skip
 
 
 @pytest.mark.parametrize("station_weight", [99, 100])
 def test_unknown_station_does_not_jump_to_the_top_when_station_matters_most(station_weight):
-    # 다시 나누던 때: 중요도 99에서는 모르는 a가 1위(cost만 남음), 100에서는 0점 꼴찌였다.
+    # 다시 나누던 때: 중요도 99에서는 모르는 동이 1위(cost만 남음), 100에서는 0점 꼴찌였다.
+    # 모르는 동 z는 코드가 가장 뒤라 동점 정렬(코드 순)로는 가운데에 올 수 없다.
     facts = {
-        "a": _facts("a", share=0.9, transit=None),
+        "z": _facts("z", share=0.9, transit=None),
         "b": _facts("b", share=0.3, transit=10),
         "c": _facts("c", share=0.5, transit=90),
     }
     candidates, _ = hard_filter(facts, {k: _commute(10) for k in facts}, 120, 0.0)
     weights = {"cost": 100 - station_weight, "commute": 0, "station": station_weight, "amenity": 0}
 
-    order = [r.candidate.facts.adm_cd10 for r in rank(candidates, weights)]
+    ranked = rank(candidates, weights)
+    scores = {r.candidate.facts.adm_cd10: r.score for r in ranked}
 
-    assert order == ["c", "a", "b"]  # a는 교통 50으로 아는 동 사이(90 > 50 > 10)
+    # 교통 백분위: c 75, z 50(모름), b 25. 점수가 엄격히 c > z > b다(동점이 아니다).
+    assert [r.candidate.facts.adm_cd10 for r in ranked] == ["c", "z", "b"]
+    assert scores["c"] > scores["z"] > scores["b"]
 
 
 def test_factor_unknown_for_every_candidate_is_null_not_100():
@@ -194,8 +220,8 @@ def test_factor_unknown_for_every_candidate_is_null_not_100():
     ranked = rank(candidates, dict.fromkeys(FACTORS, 25))
 
     assert all(r.breakdown["station"] is None and r.breakdown["amenity"] is None for r in ranked)
-    # 모두 모르면 모두 50이라 순위에 영향이 없다: (100+100+50+50)/4, (75+100+50+50)/4
-    assert [(r.candidate.facts.adm_cd10, r.score) for r in ranked] == [("b", 75.0), ("a", 68.75)]
+    # 모두 모르면 모두 50이라 순위에 영향이 없다: (62.5+50+50+50)/4, (37.5+50+50+50)/4
+    assert [(r.candidate.facts.adm_cd10, r.score) for r in ranked] == [("b", 53.125), ("a", 46.875)]
 
 
 def _random_case(rng):
@@ -276,6 +302,16 @@ def test_reason_text_marks_fallback_and_far_station():
     assert "구 전체 월세 중앙값은 55만원" in text
     assert "구 전체 월세 계약 중 50%가 예산 안" in text
     assert "버스 이용 시 달라질 수 있습니다" in text
+    assert f"역이 {MAX_WALK_KM:g}km 넘게" in text
+
+
+def test_reason_text_far_station_distance_follows_the_commute_parameter(monkeypatch):
+    monkeypatch.setattr(recommend, "MAX_WALK_KM", 1.5)
+    facts = {"a": _facts("a")}
+    candidates, _ = hard_filter(facts, {"a": _commute(20, walk=25, far=True)}, 120, 0.0)
+    ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
+
+    assert "역이 1.5km 넘게" in reason_text(ranked, "신림", PERIOD)
 
 
 @pytest.mark.parametrize(

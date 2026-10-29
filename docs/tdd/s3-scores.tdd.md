@@ -38,7 +38,7 @@
 - 보류 단위의 이번 파일 행은 스테이징에서 빼고 쓰지 않는다. 지울 때는 교체 단위의 기존 행과 함께 **이번에 쓸 ID 전부**를 지운다. 그래서 시설이 보류 카테고리에서 교체 카테고리로 업종을 바꿔도 기본키 `(source, source_id)`가 충돌하지 않고, 그 시설은 새 카테고리로 옮겨진다. 보류 카테고리의 `load_unit` 체크섬은 갱신하지 않는다.
 - 멱등: 같은 스냅샷을 두 번 적재하면 `load_unit`의 행 수·체크섬이 같다(테스트).
 - **버린 행 비율 관문**: 품질 때문에 버린 행(`bad_row`·`invalid_code`·`bad_coord`·`duplicate_id`·`outside_seoul`)이 대상 행(남은 행 + 버린 행)의 `max_drop_share`(기본 5%, CLI `--max-drop-share`)를 넘으면 아무것도 쓰지 않고 ValueError로 멈춘다(롤백). 한도와 같으면 통과한다. `unknown_category`(6개 카테고리 밖 업종)는 일부러 거르는 행이라 넣지 않는다. 실제 상가 파일에서는 이 행이 대부분이다.
-- **첫 적재 관문(amenity)**: `load_unit`에 이 출처 행이 없는 첫 적재는 급감 가드(before=0)가 없다. 그래서 업종코드 체계가 다른 파일(개편 전 `Q01A01` 등)이면 6개 단위가 0행으로 커밋될 수 있다. 들어온 행이 없거나 `invalid_code`가 파싱한 전체 행(남은 행 + 버린 행)의 50%(`MAX_INVALID_SHARE_FIRST_LOAD`)를 넘으면 아무것도 쓰지 않고 ValueError로 멈춘다(롤백). 들어온 행이 0인 카테고리는 적재마다 경고 로그를 남긴다(점수에서 inactive로 빠진다). `unknown_category`는 세지 않는다. 실제 서울 파일은 이 행이 대부분이라, 셌다면 모든 실파일이 첫 적재에서 막혔다(2차 리뷰 HIGH). 기본 한도(5%)에서는 옛 코드 파일이 버린 행 비율 관문에서 먼저 멈춘다. 오류 메시지의 버린 건수에 `invalid_code`가 보인다. 50% 관문은 `--max-drop-share`를 올렸을 때의 안전장치다.
+- **첫 적재 관문(amenity)**: `load_unit`에 이 출처 행이 없는 첫 적재는 급감 가드(before=0)가 없다. 그래서 업종코드 체계가 다른 파일(개편 전 `Q01A01` 등)이면 6개 단위가 0행으로 커밋될 수 있다. 들어온 행이 없거나 `invalid_code`가 파싱한 전체 행(남은 행 + 버린 행)의 50%(`MAX_INVALID_SHARE_FIRST_LOAD`)를 넘으면 아무것도 쓰지 않고 ValueError로 멈춘다(롤백). 들어온 행이 0인 카테고리는 적재마다 경고 로그를 남긴다(점수에서 inactive로 빠진다). 첫 적재에서는 경고로 끝내지 않고 ValueError로 멈춘다. 0행으로 기록된 카테고리는 다음 적재부터 급감 가드(before=0)가 지키지 못하기 때문이다(3차 리뷰 MEDIUM). 원본을 확인해 정말 없을 때만 CLI `--allow-empty-category`(함수 인자 `allow_empty_category=True`)로 허용한다. `unknown_category`는 세지 않는다. 실제 서울 파일은 이 행이 대부분이라, 셌다면 모든 실파일이 첫 적재에서 막혔다(2차 리뷰 HIGH). 기본 한도(5%)에서는 옛 코드 파일이 버린 행 비율 관문에서 먼저 멈춘다. 오류 메시지의 버린 건수에 `invalid_code`가 보인다. 50% 관문은 `--max-drop-share`를 올렸을 때의 안전장치다.
 - **보류는 실패로 올린다**: 보류 단위가 있으면 나머지 단위를 커밋한 **뒤** `LoadHeldError`(`sari.data.adm_dong`)를 던진다. 메시지에 단위별 `이전→이번` 행 수가 있다. CLI는 이를 로그로 남기고 종료 코드 1로 끝난다(`rent.py`와 같다). 그래서 스케줄 잡이 카테고리가 낡은 채로 성공처럼 보이지 않는다. 열린 트랜잭션 없이 불러야(CLI·Lambda) 커밋이 보장된다. 호출자 트랜잭션 안에서 부르면 커밋은 호출자 몫이다.
 
 ## 점수 식
@@ -116,7 +116,7 @@
 | 커밋 보장·부분 기준 거부 | `test_compute_commits_when_called_without_open_transaction`, `test_point_scoring_refuses_partial_dong_reference` |
 | 서울 밖 좌표 제거·건수 보고 | `test_load_drops_points_outside_seoul_and_reports_counts`, `test_load_bus_stops` |
 | 버린 행 비율 관문 | `test_too_many_dropped_rows_fail_the_whole_load`, `test_drop_share_gate_ignores_out_of_scope_rows_and_allows_the_limit` |
-| 첫 적재 코드 불일치·0행 카테고리 경고 | `test_first_load_fails_when_codes_do_not_match`(전부 옛 코드: 기본 한도·한도 끔, 67% 옛 코드), `test_first_load_succeeds_when_most_rows_are_valid_out_of_scope_codes`(범위 밖 6행 + 범위 안 4행), `test_load_warns_for_categories_without_incoming_rows` |
+| 첫 적재 코드 불일치·0행 카테고리 거부·경고 | `test_first_load_fails_when_a_category_has_no_rows`, `test_cli_allows_empty_category_only_with_explicit_flag`, `test_first_load_fails_when_codes_do_not_match`(전부 옛 코드: 기본 한도·한도 끔, 67% 옛 코드), `test_first_load_succeeds_when_most_rows_are_valid_out_of_scope_codes`(범위 밖 6행 + 범위 안 4행), `test_load_warns_for_categories_without_incoming_rows` |
 | 보류는 커밋 뒤 실패(CLI 종료 코드 1) | `test_held_category_raises_after_committing_the_other_units`, `test_cli_exits_non_zero_when_a_category_is_held` |
 | 행이 없는 조회 결과는 분명한 오류(pyright) | `test_load_raises_clear_error_when_boundary_check_returns_no_row` |
 | 업종 매핑 | `test_category_mapping`(개편 전 코드 포함), `test_parse_fails_when_mapped_code_names_differ_from_expected`, `test_parse_name_check_ignores_spacing` |
@@ -127,7 +127,7 @@
 | 대표점 제안·적용 | `test_rep_point_issues_flag_no_store_and_far_station`, `test_proposal_moves_to_store_median_and_apply_marks_source`, `test_proposal_in_empty_gap_falls_back_to_densest_store`(두 군집, 적용 뒤 0건 대표점 없음·`dong_score` 무효화), `test_proposal_falls_back_to_densest_store_when_median_is_outside` |
 | 권한 | `test_loader_role_loads_and_api_role_only_reads` |
 
-커버리지(`pytest --cov=sari --cov-fail-under=80`, 2026-10-29 2차 리뷰 반영 뒤 다시 잼, 136개 통과): 전체 92.71%, `sari/scores.py` 99%, `sari/data/amenity.py` 99%. 빠진 줄은 `__main__` 블록과 "조회가 행을 돌려주지 않음" 분기다. `EXPLAIN`으로 반경 검색이 `amenity_geog_idx`(Bitmap Index Scan)를 타는 것을 확인했다(합성 5만 행). `uv run --with pyright pyright sari`: 오류 0개(S1a 수정 병합 `b3ce760` 이후).
+커버리지(`pytest --cov=sari --cov-fail-under=80`, 2026-10-29 3차 리뷰 반영 뒤 다시 잼, 141개 통과): 전체 92.62%, `sari/scores.py` 99%, `sari/data/amenity.py` 98%. 빠진 줄은 `__main__` 블록과 "조회가 행을 돌려주지 않음" 분기다. `EXPLAIN`으로 반경 검색이 `amenity_geog_idx`(Bitmap Index Scan)를 타는 것을 확인했다(합성 5만 행). `uv run --with pyright pyright sari`: 오류 0개(S1a 수정 병합 `b3ce760` 이후).
 
 ## TDD 진행 기록 (사실)
 
@@ -139,6 +139,7 @@
 | `7d6f9c3` RED → `28d9cdc`, `70a3eff` GREEN (silent-failure 리뷰 반영) | RED 체크포인트를 따로 커밋했다 | RED: 26개 실패, 40개 통과. 원인은 모두 아직 없는 동작이었다(LoadHeldError 없음, 비율 관문 없음, `max_drop_share`·`expected_dongs` 인자 없음, None 대신 0.0, 사전 확인 없음, `amenity.py:242`의 TypeError). GREEN: 적재기 37개 통과 → 전체 102개 통과. pyright 오류 6개 → 5개(S3 파일 0개) |
 | `fc0a7b1` RED → `19c01b0` GREEN (santa 리뷰 반영, 2026-10-29) | RED 체크포인트를 따로 커밋했다 | RED: 새 테스트 5개 실패(부분 기준 거부 없음, 첫 적재 관문 2건 없음, 경고 없음, 다른 연결에서 dong_score 0행 = 커밋 안 됨), 69개 통과(`test_amenity.py`·`test_scores.py`). GREEN: 같은 두 파일 74개 통과 |
 | `d31966e` RED → `b98772f` GREEN (2차 santa 리뷰 HIGH, 2026-10-29) | RED 체크포인트를 따로 커밋했다 | 첫 적재 관문이 형식은 맞는 범위 밖 업종까지 세어 실제 서울 파일을 모두 막았다. RED: 5개 실패(범위 밖 다수 파일 거부, `invalid_code` 사유 없음), 37개 통과(`test_amenity.py`). GREEN: 42개 통과 |
+| `177682f` RED → `c5ef4c2` GREEN (3차 santa 리뷰 MEDIUM, 2026-10-29) | RED 체크포인트를 따로 커밋했다 | 첫 적재의 0행 카테고리가 경고만 남기고 성공했다. RED: 19개 실패(대부분 아직 없는 `allow_empty_category` 인자의 TypeError), 25개 통과(`test_amenity.py`). GREEN: 44개 통과. 다른 동작을 보는 기존 테스트는 일부 카테고리만 있는 작은 파일을 쓰므로 테스트 안 `load_amenity` 래퍼가 허용을 켠다 |
 
 ## 남은 일 (실데이터)
 
