@@ -230,6 +230,17 @@ def test_recompute_replaces_previous_scores(seeded):
     assert rows[1].startswith("stations=v2")
 
 
+def test_compute_commits_when_called_without_open_transaction(migrated_db):
+    # 입력 SELECT가 먼저 암묵적 트랜잭션을 열면 교체가 SAVEPOINT로만 끝나 커밋되지 않는다.
+    with psycopg.connect(migrated_db) as conn:
+        _seed(conn)
+        _compute(conn)
+        with psycopg.connect(migrated_db) as other:
+            seen = other.execute("SELECT count(*) FROM dong_score").fetchone()[0]
+
+    assert seen == 3
+
+
 def test_compute_refuses_wrong_dong_count_without_touching_scores(seeded):
     _compute(seeded)
     with pytest.raises(ValueError, match="행정동 수 3"):
@@ -367,6 +378,14 @@ def test_point_scoring_refuses_batches_over_the_chunk_limit(seeded):
 
 def test_point_scoring_needs_dong_reference(seeded):
     with pytest.raises(ValueError, match="dong_score"):
+        score_points(seeded, [("p", *center(A))], STATIONS)
+
+
+def test_point_scoring_refuses_partial_dong_reference(seeded):
+    # 대표점을 옮기면 그 동의 dong_score가 지워진다. 재계산 전 기준은 빠진 동만큼 치우친다.
+    _compute(seeded)
+    apply_rep_point(seeded, propose_rep_points(seeded, [C])[0])
+    with pytest.raises(ValueError, match="dong_score 2행"):
         score_points(seeded, [("p", *center(A))], STATIONS)
 
 
