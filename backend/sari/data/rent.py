@@ -11,7 +11,6 @@ uv run python -m sari.data.rent load <스냅샷 폴더>   # rent_contract 적재
 import argparse
 import json
 import logging
-import os
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
@@ -26,6 +25,7 @@ from sari.data.adm_dong import EXPECTED_DONGS, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.rent_clean import API_KEY, CleanReport, RentRow, clean_rows
 from sari.data.snapshot import read_file, read_manifest
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -473,7 +473,7 @@ def main(argv: list[str] | None = None) -> None:
     p_load.add_argument("--expected-dongs", type=int, default=EXPECTED_DONGS)
     args = parser.parse_args(argv)
     # 막힌 달(LoadHeldError)·의심스러운 스냅샷(RentLoadError)은 잡지 않아 종료 코드 1로 끝난다.
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    with psycopg.connect(database_url()) as conn:
         load_rent(
             conn,
             args.snapshot,
