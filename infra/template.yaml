@@ -59,6 +59,11 @@ Resources:
       DefaultRouteSettings:
         ThrottlingBurstLimit: 20
         ThrottlingRateLimit: 10
+      # /health/db는 인증 없이 요청마다 DB에 새로 연결한다. t3.micro 연결 수를 지키려고 낮게 건다.
+      RouteSettings:
+        "GET /health/db":
+          ThrottlingBurstLimit: 2
+          ThrottlingRateLimit: 1
       CorsConfiguration:
         AllowMethods: [GET, POST, OPTIONS]
         AllowHeaders: [content-type]
@@ -96,6 +101,13 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /{proxy+}
             Method: ANY
+        # RouteSettings가 가리킬 라우트. /{proxy+}보다 구체적이라 이 라우트가 먼저 잡힌다.
+        HealthDb:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /health/db
+            Method: GET
 
   # 이벤트 없이 수동으로만 부른다: aws lambda invoke --function-name <MigrateFunctionName> out.json
   MigrateFunction:
