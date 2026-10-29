@@ -10,6 +10,7 @@ from mangum import Mangum
 
 from sari.api import areas
 from sari.api.errors import register_error_handlers
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -22,21 +23,20 @@ def health() -> dict[str, str]:
 
 
 @health_router.get("/health/db", response_model=None)
-def health_db() -> dict[str, str | int] | JSONResponse:
+def health_db() -> dict[str, str] | JSONResponse:
     try:
-        with psycopg.connect(os.environ.get("DATABASE_URL", ""), connect_timeout=3) as conn:
+        with psycopg.connect(database_url(), connect_timeout=3) as conn:
             # 마이그레이션 전이면 쓸 수 없는 DB다. 읽기 전용 사용자도 to_regclass는 볼 수 있다.
             (migrated,) = fetch_one(conn, "SELECT to_regclass('public.adm_dong') IS NOT NULL")
             if not migrated:
                 return JSONResponse({"status": "not_migrated"}, status_code=503)
             (version,) = fetch_one(conn, "SELECT postgis_lib_version()")
-            (dongs,) = fetch_one(conn, "SELECT count(*) FROM adm_dong")
-    except (psycopg.Error, LookupError):
+    except (psycopg.Error, LookupError, RuntimeError):
         # 접속 정보가 응답에 새지 않게 로그에만 남긴다.
         logger.exception("db health check failed")
         return JSONResponse({"status": "error"}, status_code=503)
-    # 적재 전(0)에도 200이다. 행정동 수는 판단이 아니라 보고용이다.
-    return {"status": "ok", "postgis": version, "adm_dong": dongs}
+    # PostGIS 버전은 plan S1a 수락 기준이라 남긴다. 행 수 같은 데이터 상태는 공개하지 않는다.
+    return {"status": "ok", "postgis": version}
 
 
 def create_app() -> FastAPI:

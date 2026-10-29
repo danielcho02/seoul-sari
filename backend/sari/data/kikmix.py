@@ -9,7 +9,6 @@ zip은 디스크에 풀지 않고 KIKmix 파일 하나만 메모리에서 읽는
 import argparse
 import io
 import logging
-import os
 import re
 import urllib.request
 import zipfile
@@ -22,6 +21,7 @@ import psycopg
 from sari.data.adm_dong import BASE_DATE, REPO_ROOT, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot, write_snapshot
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "fetch":
         logger.info("snapshot written: %s", fetch(args.root, date.today()))
         return
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    with psycopg.connect(database_url()) as conn:
         load_beop_map(conn, args.snapshot)
 
 
