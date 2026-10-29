@@ -18,9 +18,11 @@ export interface DongFixture {
   // 가장 가까운 역이 1km 넘게 멀다(D4=A 버스 안내 대상).
   far: boolean
   cost: number
-  stationScore: number
-  amenityScore: number
-  amenity: [convenienceStore: number, cafe: number, clinic: number]
+  // null = 그 점수를 모른다(S4 breakdown null).
+  stationScore: number | null
+  amenityScore: number | null
+  // null = 그 종류 자료가 없어 모른다(S4 amenity null). 화면은 '—'로 보인다.
+  amenity: [convenienceStore: number, cafe: number, clinic: number | null]
 }
 
 const d = (
@@ -28,8 +30,8 @@ const d = (
   name: string,
   [rent, deposit, share, n]: [number, number, number, number],
   [station, lines, walk, far = false]: [string, LineId[], number, boolean?],
-  [cost, stationScore, amenityScore]: [number, number, number],
-  amenity: [number, number, number],
+  [cost, stationScore, amenityScore]: [number, number | null, number | null],
+  amenity: [number, number, number | null],
   fallback: RentFallback = 'dong',
 ): DongFixture => ({ adm_cd10, name, rent, deposit, share, n, fallback, station, lines, walk, far, cost, stationScore, amenityScore, amenity })
 
@@ -41,7 +43,7 @@ export const DONGS: readonly DongFixture[] = [
   d('1162064500', '관악구 서원동', [47, 600, 0.58, 688], ['신림역', ['2', '신림'], 6], [85, 86, 82], [34, 61, 27]),
   d('1162073500', '관악구 대학동', [40, 300, 0.71, 940], ['관악산역', ['신림'], 7], [95, 70, 60], [24, 45, 8]),
   d('1159053000', '동작구 상도1동', [55, 1000, 0.4, 377], ['숭실대입구역', ['7'], 6], [64, 78, 70], [20, 28, 14]),
-  d('1162077500', '관악구 난곡동', [42, 500, 0.66, 24], ['서울대벤처타운역', ['신림'], 17, true], [90, 20, 45], [12, 9, 5], 'gu'),
+  d('1162077500', '관악구 난곡동', [42, 500, 0.66, 24], ['서울대벤처타운역', ['신림'], 17, true], [90, 20, 45], [12, 9, null], 'gu'),
   d('1162063000', '관악구 남현동', [58, 1000, 0.33, 160], ['사당역', ['2', '4'], 9], [60, 75, 66], [14, 22, 10]),
   d('1159062000', '동작구 사당1동', [63, 1000, 0.24, 260], ['사당역', ['2', '4'], 6], [48, 82, 74], [25, 40, 19]),
   d('1168064000', '강남구 역삼1동', [75, 1500, 0.12, 1210], ['강남역', ['2', '신분당'], 5], [25, 95, 98], [88, 190, 76]),
@@ -54,7 +56,7 @@ export const DONGS: readonly DongFixture[] = [
   d('1174051500', '강동구 강일동', [50, 1500, 0.44, 62], ['강일역', ['5'], 16, true], [68, 30, 40], [9, 12, 7]),
   d('1111053000', '종로구 사직동', [64, 1500, 0.22, 96], ['광화문역', ['5'], 6], [45, 90, 85], [17, 44, 21]),
   d('1111058000', '종로구 교남동', [60, 1000, 0.31, 140], ['독립문역', ['3'], 5], [55, 88, 70], [12, 26, 11]),
-  d('1111057000', '종로구 무악동', [58, 1000, 0.35, 45], ['독립문역', ['3'], 7], [60, 82, 52], [6, 10, 5]),
+  d('1111057000', '종로구 무악동', [58, 1000, 0.35, 45], ['독립문역', ['3'], 7], [60, 82, null], [6, 10, 5]),
   d('1141056500', '서대문구 충현동', [57, 1000, 0.37, 330], ['충정로역', ['2', '5'], 6], [62, 86, 72], [20, 34, 15]),
   d('1141055500', '서대문구 북아현동', [53, 800, 0.45, 255], ['아현역', ['2'], 8], [70, 76, 60], [14, 18, 9]),
   d('1144056500', '마포구 공덕동', [63, 1500, 0.24, 410], ['공덕역', ['5', '6', '경의중앙', '공항철도'], 5], [47, 94, 90], [36, 88, 41]),
@@ -172,6 +174,9 @@ export const COMMUTES: readonly Record<string, CommuteLeg[]>[] = [
     ],
   },
 ]
+
+// COMMUTES와 같은 순서. 통근을 못 재는 동(S2b unreachable)이다. 응답에서 빠지고 meta.commute.unreachable에 센다.
+export const UNREACHABLE: readonly (readonly string[])[] = [['1174051500'], [], []]
 
 export const MOCK_META: Omit<AreaMeta, 'commute' | 'candidates' | 'scores_missing' | 'empty_reason'> = {
   rent_period: '2025-08~2026-07',

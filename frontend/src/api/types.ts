@@ -38,8 +38,13 @@ export type CommuteLeg =
 // walk_only: 걷기만으로 가는 동(legs는 걷기 하나).
 export type CommuteMode = 'subway' | 'walk_only'
 
-// null = 그 점수를 모른다(가중합에서 빼고 계산한다).
-export type Breakdown = Record<FactorKey, number | null>
+// 교통·생활편의 점수는 null일 수 있다 = 그 점수를 모른다(가중합에서 빼고 계산한다).
+export interface Breakdown {
+  cost: number
+  commute: number
+  station: number | null
+  amenity: number | null
+}
 
 export interface Area {
   rank: number
@@ -78,7 +83,7 @@ export interface AreaMeta {
     // 목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다.
     dest_far_from_station: boolean
     walk_only: number
-    // 목적지까지 경로가 없어 뺀 동의 수.
+    // 지하철로 닿지 않고 도보도 상한을 넘어 통근을 못 재서 뺀 행정동 수(전체 기준).
     unreachable: number
   }
   candidates: number
