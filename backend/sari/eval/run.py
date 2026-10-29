@@ -266,10 +266,10 @@ def write_results(
         (out / name).write_text(text, encoding=encoding, newline="")
 
 
-def _git(*args: str) -> str:
+def _git(repo: Path, *args: str) -> str:
     return subprocess.run(  # noqa: S603 - 고정 인자, 셸 없음
         ["git", *args],  # noqa: S607 - PATH의 git
-        cwd=Path(__file__).parent,
+        cwd=repo,
         capture_output=True,
         text=True,
         timeout=10,
@@ -277,14 +277,16 @@ def _git(*args: str) -> str:
     ).stdout
 
 
-def git_sha() -> str:
-    """실행한 코드의 커밋(작업 트리에 커밋 안 한 변경이 있으면 끝에 -dirty).
+def git_sha(repo: Path = Path(__file__).parent) -> str:
+    """실행한 코드의 커밋(추적하는 파일에 커밋 안 한 변경이 있으면 끝에 -dirty).
+
+    추적하지 않는 파일(검증용 시작 표식, data/derived 그래프, 출력 폴더)은 dirty로 보지 않는다.
 
     git이 없거나 저장소 밖이면 "unknown"이고 실행은 막지 않는다.
     """
     try:
-        sha = _git("rev-parse", "HEAD").strip()
-        dirty = _git("status", "--porcelain").strip()
+        sha = _git(repo, "rev-parse", "HEAD").strip()
+        dirty = _git(repo, "status", "--porcelain", "--untracked-files=no").strip()
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     if not sha:
@@ -316,7 +318,9 @@ def _claim_heldout(digest: str) -> None:
             f.write(datetime.now(UTC).isoformat(timespec="seconds") + "\n")
     except FileExistsError:
         raise SystemExit(
-            f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다"
+            f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다. 앞 실행이 실패했다면"
+            " 결과 폴더가 없는지 확인하고, 이 표식을 지우고, 그 사실을 S8b 보고서에 적은 뒤"
+            " 다시 돌린다"
         ) from None
 
 
@@ -333,6 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             f"검증용 결과가 이미 있다({args.out} 또는 {HELDOUT_LOG}). 검증용은 한 번만 돌린다"
         )
+    sha = git_sha()  # 표식을 만들기 전에 읽어 요약과 실행 기록에 같은 값을 쓴다
     if args.split == "heldout" and digest == protocol.HELDOUT_SEED_SHA256:
         _claim_heldout(digest)  # 틀린 시드는 표식을 남기지 않고 generate가 거부한다
     graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
@@ -360,10 +365,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "dong_walk_sha256": file_sha256(walk_path),
         }
     summary = summarize(results, s) | {"data": data}
-    sha = git_sha()
     summary["settings"] |= {"split": args.split, "seed": args.seed, "git_sha": sha}
     write_results(args.out, personas, results, summary)
-    if args.split == "heldout":  # 결과를 다 쓴 뒤에 남긴다(중간 실패는 다시 돌릴 수 있다)
+    if args.split == "heldout":  # 결과를 다 쓴 뒤에 남긴다. 중간 실패는 시작 표식이 막는다
         _log_heldout(digest, args.out, sha)
     print(f"{args.split} seed={args.seed}: 페르소나 {len(personas)}명 → {args.out}")
     return 0
