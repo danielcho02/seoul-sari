@@ -1,0 +1,162 @@
+"""적재 Lambda(VPC 안): S3 manifest 생성 이벤트 → /tmp에 스냅샷 → 출처별 적재기 (docs/plan.md 3장).
+
+- 키는 `raw/<출처>/<YYYY-MM-DD>/manifest.json`만, 버킷은 `SARI_DATA_BUCKET`만 받는다.
+  나머지는 ValueError다.
+- manifest를 먼저 받고, 거기 적힌 파일만 같은 폴더에서 받는다. 그래서 데이터 파일을 먼저,
+  manifest를 마지막에 올린다(docs/deploy.md). 순서를 어기면 빠진 파일 때문에 실패한다.
+- 적재기 오류(LoadHeldError·RentLoadError 등)는 잡지 않는다. 호출이 실패해야 DLQ·알람이 동작한다.
+- 지하철 그래프 원천은 DB에 넣지 않으므로(로컬 sari.commute.build) 받지 않고 건너뛴다.
+- 사용자 데이터는 다루지 않는다. 로그에는 출처·수집일·파일 수·바이트·행 수만 남긴다.
+"""
+
+import json
+import logging
+import os
+import re
+import tempfile
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+from typing import Any, Protocol, cast
+from urllib.parse import unquote_plus
+
+import boto3
+import psycopg
+
+from sari.commute.build import SOURCES as _GRAPH_SOURCES
+from sari.data import adm_dong, amenity, kikmix, rent
+from sari.data.snapshot import FILE_RE, MANIFEST, SOURCE_RE
+from sari.db.env import database_url
+
+logger = logging.getLogger(__name__)
+
+# 출처 규칙은 스냅샷을 쓸 때와 같다. 숫자는 [0-9]로 써서 유니코드 숫자를 막는다.
+_KEY = re.compile(
+    rf"raw/({SOURCE_RE.pattern})/([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})/{re.escape(MANIFEST)}"
+)
+
+LOADERS: dict[str, Callable[[psycopg.Connection, Path], object]] = {
+    adm_dong.SOURCE: adm_dong.load_adm_dong,
+    kikmix.SOURCE: kikmix.load_beop_map,
+    rent.SOURCE: rent.load_rent,
+    amenity.SBIZ_SOURCE: amenity.load_amenity,
+    amenity.BUS_FILE_SOURCE: amenity.load_bus_stops,
+}
+GRAPH_SOURCES = frozenset(_GRAPH_SOURCES)
+
+
+class S3Client(Protocol):
+    def download_file(self, Bucket: str, Key: str, Filename: str) -> None: ...
+
+
+def parse_key(key: str) -> tuple[str, str]:
+    """(출처, 수집일). 경로 조작(.., 절대 경로, 하위 폴더)은 정규식 전체 일치에서 걸린다."""
+    match = _KEY.fullmatch(key)
+    if not match:
+        raise ValueError(f"raw/<출처>/<YYYY-MM-DD>/manifest.json 형식의 키가 아니다: {key!r}")
+    source, collected = match.groups()
+    try:
+        date.fromisoformat(collected)
+    except ValueError as e:
+        raise ValueError(f"수집일이 날짜가 아닌 키: {key!r}") from e
+    return source, collected
+
+
+def _connect() -> psycopg.Connection:
+    # Lambda에서는 PG* 환경변수(sari_loader, statement_timeout)를 쓴다. 로컬은 DATABASE_URL.
+    return psycopg.connect(database_url())
+
+
+def _fetch(s3: S3Client, bucket: str, key: str, path: Path) -> None:
+    try:
+        s3.download_file(Bucket=bucket, Key=key, Filename=str(path))
+    except Exception as e:  # boto3 ClientError(404·403) 등. 어느 객체인지 붙여 다시 올린다.
+        raise RuntimeError(f"s3://{bucket}/{key}를 받지 못했다: {e}") from e
+
+
+def _download(
+    s3: S3Client, bucket: str, prefix: str, folder: Path, source: str, collected: str
+) -> tuple[dict[str, Any], list[str]]:
+    folder.mkdir(parents=True)
+    _fetch(s3, bucket, f"{prefix}/{MANIFEST}", folder / MANIFEST)
+    manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{prefix}/{MANIFEST}이 JSON 객체가 아니다")
+    if (manifest.get("source"), manifest.get("collected")) != (source, collected):
+        raise ValueError(
+            f"manifest의 출처·수집일 {manifest.get('source')!r}·{manifest.get('collected')!r}이"
+            f" 키 {prefix}와 다르다"
+        )
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        raise ValueError(f"{prefix}/{MANIFEST}에 받을 파일 목록이 없다")
+    bad = sorted(n for n in files if not FILE_RE.fullmatch(n) or n == MANIFEST)
+    if bad:
+        raise ValueError(f"manifest의 파일 이름이 규칙에 맞지 않는다: {bad}")
+    for name in files:
+        _fetch(s3, bucket, f"{prefix}/{name}", folder / name)
+    return manifest, list(files)
+
+
+def load_object(
+    s3: S3Client,
+    bucket: str,
+    key: str,
+    *,
+    connect: Callable[[], psycopg.Connection] | None = None,
+    tmp_dir: Path | None = None,
+) -> dict[str, Any]:
+    source, collected = parse_key(key)
+    if source in GRAPH_SOURCES:
+        logger.info("%s %s: 지하철 그래프 원천이라 DB에 넣지 않는다", source, collected)
+        return {"status": "skipped", "source": source, "collected": collected}
+    loader = LOADERS.get(source)
+    if loader is None:
+        raise ValueError(f"적재기가 없는 출처: {source!r} (키 {key!r})")
+
+    prefix = key.rsplit("/", 1)[0]
+    # /tmp는 따뜻한 실행 환경의 다음 호출로 이어지므로 성공·실패 모두 지운다.
+    with tempfile.TemporaryDirectory(dir=tmp_dir) as tmp:
+        # 적재기가 경로 끝 세 부분을 load_unit.snapshot에 남기므로 S3와 같은 모양으로 받는다.
+        folder = Path(tmp, prefix)
+        manifest, names = _download(s3, bucket, prefix, folder, source, collected)
+        size = sum((folder / n).stat().st_size for n in names)
+        logger.info(
+            "%s 받음: 파일 %d개, %d바이트, manifest 행 %s",
+            prefix,
+            len(names),
+            size,
+            manifest.get("row_count"),
+        )
+        with (connect or _connect)() as conn:
+            result = loader(conn, folder)
+    logger.info("%s 적재 끝: %r", prefix, result)
+    return {
+        "status": "loaded",
+        "source": source,
+        "collected": collected,
+        "files": len(names),
+        "bytes": size,
+    }
+
+
+def handler(event: dict[str, Any], context: object) -> list[dict[str, Any]]:
+    # 루트 로거 기본 수준(WARNING)이면 INFO가 걸러져 단계별 행 수 로그가 남지 않는다.
+    logging.getLogger().setLevel(logging.INFO)
+    records = event.get("Records") or []
+    if not records:
+        raise ValueError("S3 이벤트에 Records가 없다")
+    # 권한은 계정 범위라 같은 계정의 다른 버킷도 부를 수 있다. 스택의 데이터 버킷만 받는다.
+    expected = os.environ.get("SARI_DATA_BUCKET", "")
+    if not expected:
+        raise ValueError("SARI_DATA_BUCKET이 비어 있어 이벤트 버킷을 확인할 수 없다")
+    buckets = {r["s3"]["bucket"]["name"] for r in records}
+    if buckets != {expected}:
+        raise ValueError(f"데이터 버킷이 아닌 버킷의 이벤트: {sorted(buckets - {expected})}")
+    s3 = cast(S3Client, boto3.client("s3"))  # boto3는 타입 정보가 없다
+    # S3 알림의 키는 URL 인코딩돼 온다(AWS 문서). 풀지 않으면 인코딩된 정상 키를 거부하므로
+    # 먼저 풀고, 푼 키를 parse_key로 검사한다.
+    return [
+        load_object(s3, r["s3"]["bucket"]["name"], unquote_plus(r["s3"]["object"]["key"]))
+        for r in records
+    ]
