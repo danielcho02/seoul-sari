@@ -52,7 +52,7 @@ from sari.data.buildings import (
     station_points,
 )
 from sari.data.buildings import main as buildings_main
-from sari.data.rent import load_rent
+from sari.data.rent import SOURCE, load_rent
 from sari.db.migrate import ensure_login_role
 from sari.scores import compute_dong_scores, score_points
 
@@ -74,6 +74,14 @@ def world(migrated_db, tmp_path):
     raw_root = tmp_path / "data"
     with psycopg.connect(migrated_db) as conn:
         seed_dongs(conn)
+        # S1b: 통계 기간 12개월이 모두 적재돼 있어야 rent_stats를 만든다. 나머지 달은 빈 달로 둔다.
+        conn.execute(
+            "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+            " SELECT %s, to_char(m, 'YYYY-MM'), 0, '', 'prior'"
+            " FROM generate_series(%s::date, %s::date, interval '1 month') m",
+            (SOURCE, *PERIOD),
+        )
+        conn.commit()
         load_rent(conn, rent_snapshot(raw_root, world_contracts()), expected_dongs=3)
         apt = apt_snapshot(tmp_path / "apt", world_complexes())
         load_apartments(conn, apt, max_bad_share=0.5)
