@@ -60,6 +60,7 @@ class Graph:
     lines: dict[str, Line]
     edges: tuple[Edge, ...]  # 방향 간선(양방향은 펼쳐 둔다)
     platform: dict[tuple[str, str], int]  # (역, 노선) → 노드 번호
+    nodes: tuple[tuple[str, str], ...]  # 노드 번호 → (역, 노선). 경로 복원용
     # 노드 v로 들어오는 간선 (출발 노드 u, 분, 환승 수). 역방향 다익스트라용이다.
     reverse_adj: tuple[tuple[tuple[int, float, int], ...], ...]
 
@@ -132,6 +133,8 @@ def _parse_edges(
             if line not in stations[sid].lines:
                 raise ValueError(f"{where}: 역 {sid}에 노선 {line}이 없다")
         minutes = _non_negative(raw["minutes"], f"{where} 분")
+        if minutes == 0:  # 0분 간선은 경로를 공짜로 만들고 다른 원천 값을 덮는다
+            raise ValueError(f"{where}: 분은 0보다 커야 한다")
         km = _non_negative(raw["km"], f"{where} km")
         edges.append(Edge(src, dst, line, minutes, km))
         oneway = raw.get("oneway", False)
@@ -155,7 +158,7 @@ def _compile(stations: Mapping[str, Station], lines: Mapping[str, Line], edges: 
                     # 환승 = 통로 도보 + 체감 페널티 + 새 노선 대기
                     cost = s.transfer_min + TRANSFER_PENALTY_MIN + lines[b].wait_min
                     incoming[platform[(s.id, b)]].append((platform[(s.id, a)], cost, 1))
-    return platform, tuple(tuple(adj) for adj in incoming)
+    return platform, tuple(nodes), tuple(tuple(adj) for adj in incoming)
 
 
 def parse_graph(data: Mapping[str, Any]) -> Graph:
@@ -167,8 +170,8 @@ def parse_graph(data: Mapping[str, Any]) -> Graph:
         edges = _parse_edges(data["edges"], stations, lines)
     except (KeyError, TypeError) as e:
         raise ValueError(f"그래프 형식 오류: {e!r}") from e
-    platform, reverse_adj = _compile(stations, lines, edges)
-    return Graph(stations, lines, tuple(edges), platform, reverse_adj)
+    platform, nodes, reverse_adj = _compile(stations, lines, edges)
+    return Graph(stations, lines, tuple(edges), platform, nodes, reverse_adj)
 
 
 def load_graph(path: Path) -> Graph:
