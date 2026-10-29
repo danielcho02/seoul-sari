@@ -166,7 +166,7 @@ def test_interval_edges_follow_row_order_and_restart_at_zero_rows(start):
         IntervalRow("1호선", "없는역", 1.0, 1.0),
     ]
     code_of = {(r.line, sources.normalize_name(r.name)): r.code for r in M}
-    edges, unmatched, _ = interval_edges(rows, code_of)
+    edges, unmatched = interval_edges(rows, code_of)
     assert edges == {
         ("1호선", "0150", "0151"): (1.5, 1.1),
         ("1호선", "0151", "0152"): (2.0, 0.8),
@@ -305,45 +305,71 @@ def test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported()
 YONGSAN = MasterRow("1003", "용산", "1호선", 37.5299, 126.9645)
 
 
-def test_one_way_loop_is_not_ridden_backwards():
-    # 6호선 응암순환(응암→역촌→불광→구산→응암, 단방향)과 양방향 새절-응암. 시간표에 한쪽 방향만
-    # 있는 구간은 단방향 간선이다. 역촌→응암은 2분 직행이 아니라 순환을 돌아 6분이다.
-    loop = [
-        MasterRow("2611", "새절", "6호선", 37.5910, 126.9135),
-        MasterRow("2612", "응암", "6호선", 37.5986, 126.9156),
-        MasterRow("2613", "역촌", "6호선", 37.6062, 126.9225),
-        MasterRow("2614", "불광", "6호선", 37.6105, 126.9297),
-        MasterRow("2615", "구산", "6호선", 37.6114, 126.9172),
-    ]
-    stops = [
-        *_trip(
-            "06호선",
-            "L1",
-            [
-                ("2611", _hm(7, 0)),
-                ("2612", _hm(7, 2)),
-                ("2613", _hm(7, 4)),
-                ("2614", _hm(7, 6)),
-                ("2615", _hm(7, 8)),
-                ("2612", _hm(7, 10)),
-            ],
-        ),
-        *_trip("06호선", "L2", [("2612", _hm(7, 20)), ("2611", _hm(7, 22))], inout="2"),
-    ]
-    graph_dict, report = build_graph(loop, [], [], stops)
+def _km(north: float, east: float) -> tuple[float, float]:
+    return 37.6 + north * 0.009, 126.92 + east * 0.0113  # 위도 1km ≈ 0.009°, 경도 1km ≈ 0.0113°
+
+
+# 6호선: 새절-응암 양방향 + 응암순환(params.ONEWAY_SEGMENTS, 단방향). 역 사이 약 1km.
+G6 = [
+    MasterRow("2611", "새절", "6호선", *_km(-1.0, 0.0)),
+    MasterRow("2612", "응암", "6호선", *_km(0.0, 0.0)),
+    MasterRow("2613", "역촌", "6호선", *_km(0.9, 0.5)),
+    MasterRow("2614", "불광", "6호선", *_km(1.8, 0.0)),
+    MasterRow("2615", "독바위", "6호선", *_km(1.8, -1.0)),
+    MasterRow("2616", "연신내", "6호선", *_km(0.9, -1.5)),
+    MasterRow("2617", "구산", "6호선", *_km(0.0, -1.0)),
+]
+# 15057802가 한 구간(run)으로 새절→응암→…→구산을 적고 닫는 구산→응암 행이 없는 경우.
+# 응암은 구간 중간 역이다(run 끝이 아니다).
+G6_INTERVALS = [IntervalRow("6호선", "새절", 0.0, 0.0)] + [
+    IntervalRow("6호선", r.name, 2.0, 1.0) for r in G6[1:]
+]
+G6_STOPS = [
+    *_trip(
+        "06호선",
+        "L1",
+        [(r.code, _hm(7, 2 * i)) for i, r in enumerate(G6)] + [("2612", _hm(7, 14))],
+    ),
+    *_trip("06호선", "L2", [("2612", _hm(7, 20)), ("2611", _hm(7, 22))], inout="2"),
+]
+
+
+def test_one_way_loop_from_the_allowlist_and_closure_at_a_mid_run_junction():
+    graph_dict, report = build_graph(G6, [], G6_INTERVALS, G6_STOPS)
+    # 닫는 구산→응암 2분 < 0.8 × 측정 경로 10분 → 채운다(응암이 구간 중간 역이어도).
+    assert report.timetable_filled == [("6호선", "2612", "2617")]
+    # 단방향은 params.ONEWAY_SEGMENTS(응암순환)에 있는 구간만이다. 새절-응암은 양방향.
     assert report.oneway_segments == [
         ("6호선", "2612", "2613"),
         ("6호선", "2613", "2614"),
         ("6호선", "2614", "2615"),
-        ("6호선", "2615", "2612"),
+        ("6호선", "2615", "2616"),
+        ("6호선", "2616", "2617"),
+        ("6호선", "2617", "2612"),
     ]
+    assert report.oneway_inferred == []
     graph = parse_graph(graph_dict)
-    walks = {"d": DongWalk(37.6062, 126.9225, (("2613", 1.0),), 0.0)}
-    result = commute_minutes(graph, 37.5986, 126.9156, walks).dongs["d"]
-    # 도보 1 + 대기 + 역촌→불광→구산→응암 6분. 거꾸로 타면 역촌→응암 2분이라 4분 짧게 나온다.
+    walks = {"d": DongWalk(*_km(0.9, 0.5), (("2613", 1.0),), 0.0)}
+    result = commute_minutes(graph, *_km(0.0, 0.0), walks).dongs["d"]
+    # 역촌→불광→독바위→연신내→구산 8분 + 닫는 구간 2분. 거꾸로 타면 역촌→응암 2분이다.
     wait = graph.lines["6호선"].wait_min
     assert result.mode == "subway"
-    assert result.minutes == pytest.approx(1 + wait + 6)
+    assert result.minutes == pytest.approx(1 + wait + 10)
+
+
+def test_missing_direction_page_keeps_edges_two_way_and_is_a_gap():
+    # 9호선은 양방향으로 다니는데 시청→서대문(4202 하행) 시간표 페이지 하나가 빠졌다.
+    # 허용 목록에 없는 구간은 단방향으로 만들지 않고 oneway_inferred 공백으로 막는다.
+    back = _trip("09호선", "R1", [("4203", _hm(8, 0)), ("4202", _hm(8, 3))], inout="2")
+    graph_dict, report = build_graph(M, [], INTERVALS, [*_stops(), *back], TINY)
+    assert all("oneway" not in e for e in graph_dict["edges"])
+    assert report.oneway_segments == []
+    assert report.oneway_inferred == [("9호선", "4201", "4202")]
+    assert list(report.gaps) == ["oneway_inferred"]
+    assert report.ok is False
+    graph = parse_graph(graph_dict)
+    city_hall = group_complexes(M)["4202"]
+    assert ("4201", "9호선") in {(e.dst, e.line) for e in graph.edges if e.src == city_hall}
 
 
 def test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported():
@@ -378,20 +404,38 @@ LINE7_INTERVALS = [IntervalRow("7호선", "가", 0.0, 0.0)] + [
 ]
 
 
-def test_fill_only_between_measured_run_ends_and_teleports_are_suspect():
-    # 측정 가..마(구간마다 2분). 나→라 1분은 측정 경로 중간 역 사이라 채우지 않고 버린다.
-    # 가→마 1분은 측정 구간의 두 끝이라 채우지만 직선 약 4km를 1분(240km/h)은 속도 검사에 걸린다.
+def test_one_minute_teleports_are_filled_but_caught_by_the_speed_cap():
+    # 측정 가..마(구간마다 2분). 나→라 1분(직선 2km = 120km/h), 가→마 1분(4km = 240km/h)은
+    # 비율 규칙으로는 채워지지만 7호선 상한 80km/h에 걸린다. timetable_suspect는 넘길 수 없다.
     # 코드 27{i}0: 가=2700, 나=2710, 라=2730, 마=2740.
     stops = [
         *_trip("07호선", "T1", [("2700", _hm(7, 0)), ("2740", _hm(7, 1))]),
         *_trip("07호선", "T2", [("2710", _hm(7, 10)), ("2730", _hm(7, 11))]),
     ]
-    graph_dict, report = build_graph(LINE7, [], LINE7_INTERVALS, stops)
-    assert report.timetable_skipped == [("7호선", "2710", "2730")]
-    assert report.timetable_filled == [("7호선", "2700", "2740")]
-    assert [(a, b) for _, a, b, *_ in report.timetable_suspect] == [("2700", "2740")]
+    _, report = build_graph(LINE7, [], LINE7_INTERVALS, stops)
+    assert report.timetable_filled == [("7호선", "2700", "2740"), ("7호선", "2710", "2730")]
+    assert [(a, b) for _, a, b, *_ in report.timetable_suspect] == [
+        ("2700", "2740"),
+        ("2710", "2730"),
+    ]
     assert "timetable_suspect" in report.gaps
     assert report.ok is False
+
+
+def test_speed_cap_is_per_line_so_shinbundang_passes_but_240_kmh_fails():
+    # 신분당선 청계산입구→판교 약 7.8km를 5분(약 94km/h): 신분당 상한 130km/h 안이다.
+    pair = [
+        MasterRow("4307", "청계산입구", "신분당선", 37.4480, 127.0560),
+        MasterRow("4308", "판교", "신분당선", 37.3948, 127.1112),
+    ]
+    assert 7.5 < haversine_km(37.4480, 127.0560, 37.3948, 127.1112) < 8.1
+    ok_trip = _trip("신분당선", "S1", [("4307", _hm(7, 0)), ("4308", _hm(7, 5))])
+    _, fine = build_graph(pair, [], [], ok_trip)
+    assert fine.timetable_suspect == []
+    # 같은 구간을 2분(약 234km/h)이면 신분당 상한도 넘는다.
+    fast = _trip("신분당선", "S2", [("4307", _hm(7, 0)), ("4308", _hm(7, 2))])
+    _, bad = build_graph(pair, [], [], fast)
+    assert [(a, b) for _, a, b, *_ in bad.timetable_suspect] == [("4307", "4308")]
 
 
 def test_timetable_pair_between_separate_interval_runs_is_kept():
