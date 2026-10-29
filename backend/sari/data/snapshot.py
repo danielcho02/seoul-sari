@@ -1,5 +1,6 @@
 """원본 스냅샷: `raw/<출처>/<수집일 YYYY-MM-DD>/` 아래 원본 파일과 manifest.json(docs/plan.md 3장).
 
+로컬 배치 결과(예상 월세 예측 등)는 같은 규칙으로 `derived/<출처>/<날짜>/`에 쓴다.
 로컬 경로 기준으로 쓴다. S3에는 같은 상대 경로로 올린다(`aws s3 cp --recursive`).
 """
 
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 MANIFEST = "manifest.json"
+AREAS = ("raw", "derived")
 _SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -29,14 +31,17 @@ def write_snapshot(
     source_url: str,
     base_date: str,
     row_count: int,
+    area: str = "raw",
 ) -> Path:
+    if area not in AREAS:
+        raise ValueError(f"스냅샷 영역은 {AREAS} 중 하나다: {area!r}")
     if not _SOURCE_RE.match(source):
         raise ValueError(f"출처 이름이 규칙에 맞지 않는다: {source!r}")
     for name in files:
         if not _FILE_RE.match(name) or name == MANIFEST:
             raise ValueError(f"파일 이름이 규칙에 맞지 않는다: {name!r}")
 
-    folder = root / "raw" / source / collected.isoformat()
+    folder = root / area / source / collected.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (folder / name).write_bytes(data)
