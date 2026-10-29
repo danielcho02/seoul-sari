@@ -332,6 +332,8 @@ def fetch_area_facts(
             converted = None if rate is None else rent_p50 + dep_p50 * rate / 1200
             rent_facts = RentFacts(n, float(share), rent_p50, dep_p50, converted, fallback)
         # dong_score 행이 없으면 카테고리 개수도 모두 모른다(빈 {}가 아니라 6개 모두 null).
-        amenity_counts = dict.fromkeys(CATEGORIES) if counts is None else dict(counts)
+        amenity_counts: dict[str, int | None] = (
+            {c: None for c in CATEGORIES} if counts is None else dict(counts)
+        )
         facts[code] = AreaFacts(code, name, rent_facts, amenity, transit, amenity_counts)
     return facts, meta
