@@ -2240,6 +2240,21 @@ img.media {
     padding: 0 16px;
   }
 
+  /* 좁은 화면에서는 로고·전환 버튼 줄에 자리가 없어 예시 데이터 꼬리표를 다음 줄로 내린다. */
+  .topbar:has(.sample-flag) {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 56px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    row-gap: 4px;
+  }
+
+  .sample-flag {
+    order: 3;
+    margin: 0;
+  }
+
   /* 조건 입력: 한 단계씩, 진행 막대와 이전/다음 */
   .input-screen {
     place-items: end stretch;
