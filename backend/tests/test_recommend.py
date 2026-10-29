@@ -139,8 +139,8 @@ def test_cost_uses_budget_share_only_when_conversion_rate_is_missing():
     ranked = rank(candidates, {"cost": 100, "commute": 0, "station": 0, "amenity": 0})
 
     assert [(r.candidate.facts.adm_cd10, r.breakdown["cost"]) for r in ranked] == [
-        ("b", 100.0),
-        ("a", 50.0),
+        ("b", 75.0),
+        ("a", 25.0),
     ]
 
 
@@ -180,15 +180,15 @@ def test_unknown_scores_are_left_out_of_percentiles_and_count_as_neutral_50():
 
     ranked = {r.candidate.facts.adm_cd10: r for r in rank(candidates, weights)}
 
-    assert ranked["a"].breakdown == {"cost": 100.0, "commute": 100.0, "station": None,
+    assert ranked["a"].breakdown == {"cost": 50.0, "commute": 50.0, "station": None,
                                      "amenity": None}  # fmt: skip
-    # (10×100 + 10×100 + 40×50 + 40×50) / 100
-    assert ranked["a"].score == pytest.approx(60.0)
-    assert ranked["b"].breakdown["station"] == 50.0  # 아는 2개 중 백분위(모름을 0으로 넣지 않는다)
-    assert ranked["b"].score == pytest.approx(60.0)
+    # 모두 같은 cost·commute는 50. (10×50 + 10×50 + 40×50 + 40×50) / 100
+    assert ranked["a"].score == pytest.approx(50.0)
+    assert ranked["b"].breakdown["station"] == 25.0  # 아는 2개 중 중간 순위(모름은 빠진다)
+    assert ranked["b"].score == pytest.approx(30.0)
     only_station = rank(candidates, {"cost": 0, "commute": 0, "station": 100, "amenity": 0})
     assert {r.candidate.facts.adm_cd10: r.score for r in only_station} == {
-        "a": 50.0, "b": 50.0, "c": 100.0
+        "a": 50.0, "b": 25.0, "c": 75.0
     }  # fmt: skip
 
 
@@ -220,8 +220,8 @@ def test_factor_unknown_for_every_candidate_is_null_not_100():
     ranked = rank(candidates, dict.fromkeys(FACTORS, 25))
 
     assert all(r.breakdown["station"] is None and r.breakdown["amenity"] is None for r in ranked)
-    # 모두 모르면 모두 50이라 순위에 영향이 없다: (100+100+50+50)/4, (75+100+50+50)/4
-    assert [(r.candidate.facts.adm_cd10, r.score) for r in ranked] == [("b", 75.0), ("a", 68.75)]
+    # 모두 모르면 모두 50이라 순위에 영향이 없다: (62.5+50+50+50)/4, (37.5+50+50+50)/4
+    assert [(r.candidate.facts.adm_cd10, r.score) for r in ranked] == [("b", 53.125), ("a", 46.875)]
 
 
 def _random_case(rng):
