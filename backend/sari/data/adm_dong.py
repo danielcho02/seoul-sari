@@ -18,7 +18,6 @@ from typing import Any
 
 import psycopg
 
-from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot, write_snapshot
 from sari.db.rows import fetch_one
 
@@ -49,7 +48,7 @@ _SGG = re.compile(r"^11\d{3}$")
 
 
 class LoadHeldError(RuntimeError):
-    """행 수가 직전 적재보다 급감해 교체하지 않았다."""
+    """행 수가 직전 적재보다 급감해 교체하지 않았다(kikmix 등 건수가 변하는 적재기용)."""
 
 
 @dataclass(frozen=True)
@@ -128,11 +127,19 @@ FROM (SELECT ST_GeomFromGeoJSON(t) AS g FROM unnest(%s::text[]) AS t) s
 """
 
 
+# 서울 전체를 넉넉히 감싸는 경위도 범위. ST_SetSRID(4326)는 입력 CRS를 덮어쓰므로
+# 투영좌표(미터)가 들어와도 "유효한" 폴리곤이 된다. 범위로 잡는다.
+SEOUL_EXTENT = (126.7, 37.4, 127.3, 37.75)  # 경도 최소, 위도 최소, 경도 최대, 위도 최대
+
+
 def _check_loaded(conn: psycopg.Connection, expected_rows: int) -> None:
-    rows, invalid, outside = fetch_one(
+    rows, invalid, outside, in_seoul = fetch_one(
         conn,
         "SELECT count(*), count(*) FILTER (WHERE NOT ST_IsValid(geom)),"
-        " count(*) FILTER (WHERE NOT ST_Intersects(geom, rep_point)) FROM adm_dong",
+        " count(*) FILTER (WHERE NOT ST_Intersects(geom, rep_point)),"
+        " ST_CoveredBy(ST_Extent(geom)::geometry, ST_MakeEnvelope(%s, %s, %s, %s))"
+        " FROM adm_dong",
+        SEOUL_EXTENT,
     )
     if rows != expected_rows:
         raise ValueError(f"적재 후 행 수 {rows}가 {expected_rows}와 다르다")
@@ -140,6 +147,8 @@ def _check_loaded(conn: psycopg.Connection, expected_rows: int) -> None:
         raise ValueError(f"보정 후에도 유효하지 않은 경계 {invalid}개")
     if outside:
         raise ValueError(f"대표점이 경계 밖에 있는 행정동 {outside}개(옮긴 대표점을 다시 확인)")
+    if not in_seoul:
+        raise ValueError(f"경계가 서울 범위 {SEOUL_EXTENT} 밖에 있다(입력 좌표계가 WGS84인지 확인)")
 
 
 def load_adm_dong(
@@ -163,15 +172,7 @@ def load_adm_dong(
 
     snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
     with conn.transaction():
-        previous = conn.execute(
-            "SELECT row_count FROM load_unit WHERE source = %s AND unit = %s",
-            (SOURCE, BASE_DATE),
-        ).fetchone()
-        before = previous[0] if previous else 0
-        plan = plan_unit_replacements({BASE_DATE: before}, {BASE_DATE: len(rows)})
-        if plan.held:
-            raise LoadHeldError(f"{SOURCE} {BASE_DATE}: 행 수 {before} → {len(rows)}")
-
+        # 행 수 급감 가드는 두지 않는다: 위의 "정확히 427개" 검사가 유일하고 더 강한 방어다.
         geometries = [r.geometry for r in rows]
         repaired, empty = fetch_one(conn, _GEOMETRY_CHECK, (geometries,))
         if empty:
