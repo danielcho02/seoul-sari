@@ -46,8 +46,9 @@ aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
 
 - 설정은 `infra/samconfig.toml`에 있다(스택 이름 `seoul-sari`, 리전 `us-east-1`). 값을 바꾸려면 `--parameter-overrides`를 쓴다.
 - CloudFront가 막혀 있으면(점검 ①) 위 명령의 `--parameter-overrides` 뒤에 `EnableCloudFront=false`를 덧붙인다.
-- 처음 배포하기 전에 `aws lambda get-account-settings --query "AccountLimit.ConcurrentExecutions"`를 본다. **10이면** AWS가 함수별 동시 실행 예약을 하나도 받지 않는다(`decreases account's UnreservedConcurrentExecution below its minimum value of [10]`로 배포 실패). 그때는 `LoaderReservedConcurrency=off`를 덧붙이고, 적재 직렬은 "스냅샷을 하나씩 올린다"(5장)로 지킨다.
-- 알람을 메일로 받으려면 `AlarmEmail=<주소>`를 덧붙이고, 배포 뒤 온 구독 확인 메일의 링크를 누른다.
+- 적재 Lambda 동시 실행 예약은 기본 꺼짐(`LoaderReservedConcurrency=off`)이다. 계정 한도가 10이면 AWS가 함수별 예약을 하나도 받지 않아(`decreases account's UnreservedConcurrentExecution below its minimum value of [10]`) 예약을 걸면 배포가 롤백되기 때문이다. 그래서 기본 배포에서 적재 직렬은 **사람이 지키는 통제**다. 순서와 방법은 5장. `aws lambda get-account-settings --query "AccountLimit.ConcurrentExecutions"`가 10보다 크면 `LoaderReservedConcurrency=1`을 덧붙여 AWS가 직렬을 보장하게 할 수 있다.
+- 알람을 메일로 받으려면 `AlarmEmail=<주소>`를 덧붙이고, 배포 뒤 온 구독 확인 메일의 링크를 누른다. 비우면 알람은 콘솔 전용이다(5장).
+- 데이터 버킷 이름은 `<스택 이름>-data-<계정 ID>`로 고정이다(적재 Lambda가 이 이름의 이벤트만 받는다). S3 버킷 이름 규칙 때문에 스택 이름은 소문자·숫자·하이픈만 쓴다.
 - 로컬 프런트(5173)에서 배포된 API를 부르려면 개발 스택에만 `DevOrigin=http://localhost:5173`을 준다.
 - 실패하면 `aws cloudformation describe-stack-events --stack-name seoul-sari --max-items 10`으로 원인을 본다. `ROLLBACK_COMPLETE` 상태면 스택을 지우고 다시 배포한다.
 
@@ -106,10 +107,11 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
 ```
 
 - 로그에 `받음: 파일 N개, …바이트, manifest 행 N` → 적재기 결과(행 수·교체·보류 단위) → `적재 끝`이 차례로 남는다.
-- 순서: `admdongkor` → `kikmix` → 나머지(`seoul-rent`, `sbiz_store`, `seoul_bus_stop`). S3 이벤트는 순서를 보장하지 않으므로 앞 적재의 `적재 끝`을 본 뒤 다음을 올린다. 스냅샷은 하나씩 올린다.
+- 순서: `admdongkor` → `kikmix` → 나머지(`seoul-rent`, `sbiz_store`, `seoul_bus_stop`). S3 이벤트는 순서를 보장하지 않으므로 앞 적재의 `적재 끝`을 본 뒤 다음을 올린다. 스냅샷은 하나씩 올린다. 기본 배포(`LoaderReservedConcurrency=off`)에서는 이 순서가 유일한 직렬 통제다. 둘을 한꺼번에 올리면 `kikmix`가 `admdongkor`보다 먼저 돌 수 있다.
 - 지하철 그래프 원천 4개(`seoul-station-master` 등)도 같은 규칙으로 보관한다. 적재 Lambda는 받지 않고 건너뛴다(그래프 파일은 로컬 `python -m sari.commute.build`).
 - 적재는 멱등이다. 같은 스냅샷을 다시 넣으려면 `manifest.json`만 다시 올린다.
-- 크기: 메모리 3008MB(`LoaderMemorySize`), `/tmp` 2048MB, 시간 제한 900초. 월세 96만 행 재적재가 지금 3.1GB까지 쓰고 `/tmp`를 444MB 넘게 쓴다. 계약월별 스트리밍(S1b)이 들어가면 `LoaderMemorySize=1536`으로 낮춘다. Learner Lab 안내서에는 Lambda 메모리·`/tmp` 한도가 없다(미확인). AWS 기본 한도는 메모리 128~10,240MB·`/tmp` 512~10,240MB·900초이고, 새 계정은 메모리 한도가 낮게 잡혀 있을 수 있다. 3008MB가 거부되면 값을 낮춰 다시 배포하고 그 값을 여기 적는다.
+- 크기: 메모리 1536MB(`LoaderMemorySize`), `/tmp` 2048MB, 시간 제한 900초. 근거는 S1b 측정(`docs/tdd/s1b-rent.tdd.md`)이다. 계약월별 스트리밍이 들어간 뒤 합성 96만 행 스냅샷 적재의 최대 메모리가 0.17GiB(약 174MB, 123.5초)였다(전에는 2.84GiB). 1536MB는 그 약 9배로, 측정하지 않은 적재기(상가·행정동 경계)와 Lambda에서 다를 메모리 사용량에 대한 여유이고, Lambda CPU가 메모리에 비례하므로 123.5초를 900초 안에 두려는 여유다. **이 값은 Lambda에서 측정하지 않았다.** 로컬 Windows의 peak working set이다. 첫 적재 뒤 CloudWatch 로그의 `REPORT … Max Memory Used`를 보고 여기 적는다. 스냅샷은 `/tmp`를 444MB 넘게 쓴다. Learner Lab 안내서에는 Lambda 메모리·`/tmp` 한도가 없다(미확인). AWS 기본 한도는 메모리 128~10,240MB·`/tmp` 512~10,240MB·900초이고, 새 계정은 메모리 한도가 낮게 잡혀 있을 수 있다.
+- 적재 Lambda는 버킷 이름이 스택의 데이터 버킷(`SARI_DATA_BUCKET`)이 아닌 이벤트를 받지 않고 실패한다. 트리거는 `raw/`로 시작하고 `/manifest.json`으로 끝나는 키뿐이다(`old_manifest.json`은 트리거되지 않는다).
 
 ### 실패했을 때: DLQ와 알람
 
@@ -122,6 +124,7 @@ aws sqs receive-message --queue-url <LoadDlqUrl> --max-number-of-messages 10
 - `LoadHeldError`·`RentHeldError`는 행 수가 직전보다 절반 넘게 줄어 **그 단위만** 교체하지 않은 것이다. 나머지 단위는 들어갔다. 원천을 확인하고 다시 수집한다.
 - 원인을 고친 뒤 `manifest.json`을 다시 올려 재적재한다. 남은 실패를 모두 확인했으면 `aws sqs purge-queue --queue-url <LoadDlqUrl>`로 큐를 비운다(메시지가 영구히 지워진다).
 - 알람은 셋이다. `LoadErrorsAlarm`·`CollectErrorsAlarm`은 Lambda 오류가 1건이라도 나면 울리고, `LoadDlqAlarm`은 큐에 메시지가 남아 있는 동안 계속 울린다. 수집이 실패하면 manifest가 없어 적재 알람은 울리지 않는다.
+- **`AlarmEmail`을 비우고 배포하면(기본값) 알람은 콘솔 전용이다.** 상태만 `ALARM`으로 바뀌고 아무에게도 알리지 않는다. 그때는 적재·수집을 돌린 뒤 사람이 아래 명령이나 CloudWatch 콘솔로 직접 확인해야 한다.
 
 ```bash
 aws cloudwatch describe-alarms --alarm-name-prefix seoul-sari --query "MetricAlarms[].[AlarmName,StateValue]" --output table
