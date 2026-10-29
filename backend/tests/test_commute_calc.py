@@ -208,7 +208,7 @@ def test_oneway_edge_is_not_ridden_backwards():
     )
 
     assert _one(graph, 3, _dong(-5, ("A", 2.0))).minutes == pytest.approx(2 + 2 + 4)
-    assert _one(graph, 0, _dong(8, ("B", 2.0))).minutes == pytest.approx(8 * W)
+    assert _one(graph, 0, _dong(8, ("B", 2.0))).minutes == math.inf  # 역행 불가, 도보 8W는 상한 밖
 
 
 def test_dong_station_walk_keeps_nearest_k_and_flags_far_dongs():
