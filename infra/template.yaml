@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: seoul-sari — API(HTTP API + Lambda)와 정적 사이트(S3, 선택적으로 CloudFront)
+Description: seoul-sari — API(HTTP API + Lambda), 정적 사이트(S3·CloudFront), VPC·RDS PostGIS
 
 Parameters:
   LabRoleName:
@@ -16,6 +16,29 @@ Parameters:
     Type: String
     Default: ""
     Description: 개발 스택에서만 http://localhost:5173 을 넣는다. 시연 스택은 비워 둔다.
+  # 비밀번호 세 개는 .env에만 두고 배포 때 --parameter-overrides로 넘긴다(docs/deploy.md).
+  DbMasterPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    AllowedPattern: "[A-Za-z0-9]+"
+    Description: RDS 마스터 비밀번호(영문·숫자). 마이그레이션 Lambda만 쓴다.
+  ApiDbPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    AllowedPattern: "[A-Za-z0-9]+"
+    Description: 읽기 전용 sari_api 사용자 비밀번호. 추천 API Lambda가 쓴다.
+  LoaderDbPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    AllowedPattern: "[A-Za-z0-9]+"
+    Description: 쓰기 sari_loader 사용자 비밀번호. 적재 Lambda(S1b~)가 쓴다.
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    Description: Learner Lab은 버스터블 nano~medium만 허용한다.
   EnableEnvCheck:
     Type: String
     AllowedValues: ["true", "false"]
@@ -42,6 +65,11 @@ Resources:
       DefaultRouteSettings:
         ThrottlingBurstLimit: 20
         ThrottlingRateLimit: 10
+      # /health/db는 인증 없이 요청마다 DB에 새로 연결한다. t3.micro 연결 수를 지키려고 낮게 건다.
+      RouteSettings:
+        "GET /health/db":
+          ThrottlingBurstLimit: 2
+          ThrottlingRateLimit: 1
       CorsConfiguration:
         AllowMethods: [GET, POST, OPTIONS]
         AllowHeaders: [content-type]
@@ -58,6 +86,20 @@ Resources:
       CodeUri: ../backend
       Handler: sari.api.main.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      VpcConfig:
+        SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+        SecurityGroupIds: [!Ref LambdaSecurityGroup]
+      Environment:
+        Variables:
+          PGHOST: !GetAtt Database.Endpoint.Address
+          PGPORT: !GetAtt Database.Endpoint.Port
+          PGDATABASE: sari
+          PGUSER: sari_api
+          PGPASSWORD: !Ref ApiDbPassword
+          PGSSLMODE: require
+          # Lambda가 15초에 끊겨도 DB 쪽 쿼리는 계속 돈다. t3.micro를 지키려고 10초에 끊는다.
+          # 그룹 역할(sari_read)에 걸면 구성원에게 상속되지 않으므로 연결 옵션으로 건다.
+          PGOPTIONS: "-c statement_timeout=10000"
       Events:
         Proxy:
           Type: HttpApi
@@ -65,6 +107,134 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /{proxy+}
             Method: ANY
+        # RouteSettings가 가리킬 라우트. /{proxy+}보다 구체적이라 이 라우트가 먼저 잡힌다.
+        HealthDb:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /health/db
+            Method: GET
+
+  # 이벤트 없이 수동으로만 부른다: aws lambda invoke --function-name <MigrateFunctionName> out.json
+  MigrateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: sari.db.migrate.handler
+      Timeout: 120
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      VpcConfig:
+        SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+        SecurityGroupIds: [!Ref LambdaSecurityGroup]
+      Environment:
+        Variables:
+          PGHOST: !GetAtt Database.Endpoint.Address
+          PGPORT: !GetAtt Database.Endpoint.Port
+          PGDATABASE: sari
+          PGUSER: sariadmin
+          PGPASSWORD: !Ref DbMasterPassword
+          PGSSLMODE: require
+          SARI_API_DB_PASSWORD: !Ref ApiDbPassword
+          SARI_LOADER_DB_PASSWORD: !Ref LoaderDbPassword
+
+  # --- 네트워크: 프라이빗 서브넷 2개, NAT 없음(CLAUDE.md 비용 규칙). S3는 게이트웨이 엔드포인트로 간다.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  PrivateSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      RouteTableIds: [!Ref PrivateRouteTable]
+
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: seoul-sari Lambdas in VPC (api, migrate, load)
+      VpcId: !Ref Vpc
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: seoul-sari RDS - 5432 from Lambda SG only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref LambdaSecurityGroup
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: seoul-sari 프라이빗 서브넷
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    # VPC 안 Lambda는 Secrets Manager에 닿지 못해(NAT 없음) NoEcho 파라미터를 쓴다(docs/plan.md 3장).
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1011]
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: "16.12"
+      # 버전을 고정했으므로 자동 마이너 업그레이드를 끈다(아니면 다음 스택 업데이트가 다운그레이드로 실패한다).
+      AutoMinorVersionUpgrade: false
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: "20"
+      StorageType: gp2
+      StorageEncrypted: true
+      MultiAZ: false
+      PubliclyAccessible: false
+      MonitoringInterval: 0
+      EnablePerformanceInsights: false
+      BackupRetentionPeriod: 1
+      DBName: sari
+      MasterUsername: sariadmin
+      MasterUserPassword: !Ref DbMasterPassword
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!Ref DbSecurityGroup]
 
   # API 경로 없이 aws lambda invoke와 Scheduler로만 부른다. 키는 invoke 페이로드로 받아 템플릿·환경변수에 남기지 않는다.
   EnvCheckFunction:
@@ -197,6 +367,8 @@ Resources:
           TargetOriginId: site
           ViewerProtocolPolicy: redirect-to-https
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+          # HSTS·X-Content-Type-Options·X-Frame-Options·Referrer-Policy (S3 웹사이트 모드에는 없다)
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # Managed-SecurityHeadersPolicy
 
 Outputs:
   ApiUrl:
@@ -208,6 +380,12 @@ Outputs:
   DistributionId:
     Condition: UseCloudFront
     Value: !Ref Distribution
+  MigrateFunctionName:
+    Value: !Ref MigrateFunction
+  DbEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  VpcId:
+    Value: !Ref Vpc
   EnvCheckFunctionName:
     Condition: UseEnvCheck
     Value: !Ref EnvCheckFunction
