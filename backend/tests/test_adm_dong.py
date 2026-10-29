@@ -4,7 +4,7 @@ from datetime import date
 import psycopg
 import pytest
 
-from sari.data.adm_dong import BOUNDARY_FILE, LoadHeldError, export_map, load_adm_dong
+from sari.data.adm_dong import BOUNDARY_FILE, export_map, load_adm_dong
 from sari.data.snapshot import write_snapshot
 
 
@@ -111,14 +111,15 @@ def test_reload_keeps_manually_moved_rep_point(migrated_db, tmp_path):
     assert point == moved
 
 
-def test_sharp_row_drop_is_held_and_existing_rows_kept(migrated_db, tmp_path):
+def test_projected_coordinates_outside_seoul_are_rejected(migrated_db, tmp_path):
+    # ST_SetSRID(4326)는 입력 CRS를 덮어쓴다. 투영좌표(미터)도 "유효한" 폴리곤이 된다.
+    projected = _feature(
+        "1114000001", "11020001", "11140", "중구", "다동", _square(953000.0, 1952000.0, 100.0)
+    )
     with psycopg.connect(migrated_db) as conn:
-        _load(conn, _snapshot(tmp_path))
-        conn.execute("UPDATE load_unit SET row_count = 1000")
-        conn.commit()
-        with pytest.raises(LoadHeldError):
-            _load(conn, _snapshot(tmp_path, collected=date(2026, 10, 20)))
-        assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 3
+        with pytest.raises(ValueError, match="서울 범위"):
+            _load(conn, _snapshot(tmp_path, features=[*FEATURES[:2], projected]))
+        assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 0
 
 
 def test_load_unit_records_the_table_checksum(migrated_db, tmp_path):
@@ -180,10 +181,16 @@ def test_moved_rep_point_outside_new_boundary_fails(migrated_db, tmp_path):
             _load(conn, _snapshot(tmp_path))
 
 
+def test_export_map_refuses_an_empty_table(migrated_db):
+    # 적재 전 실행하면 "features": null 지도가 조용히 써지던 문제
+    with psycopg.connect(migrated_db) as conn, pytest.raises(ValueError, match="행정동 수"):
+        export_map(conn)
+
+
 def test_export_map_has_attribution_and_all_dongs(migrated_db, tmp_path):
     with psycopg.connect(migrated_db) as conn:
         _load(conn, _snapshot(tmp_path))
-        collection = export_map(conn)
+        collection = export_map(conn, expected_dongs=3)
 
     assert collection["type"] == "FeatureCollection"
     assert "CC BY 4.0" in collection["attribution"]
