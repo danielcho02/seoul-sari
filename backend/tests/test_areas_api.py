@@ -1,8 +1,10 @@
 """S4 POST /v1/recommendations/areas: 계약, 페르소나 하드 필터, 빈 결과, 입력 검증, 보안."""
 
 import copy
+import dataclasses
 import json
 import logging
+import math
 import statistics
 import time
 from typing import get_args
@@ -99,6 +101,7 @@ def test_contract_spells_out_error_codes_and_non_null_fields():
         "mode",
         "dest_far_from_station",
         "walk_only",
+        "unreachable",
     }
     assert schemas["Commute"]["properties"]["mode"]["enum"] == ["subway", "walk_only"]
     assert "legs" in schemas["Commute"]["required"]
@@ -274,13 +277,36 @@ def test_destination_without_nearby_station_is_visible(api):
 
     assert areas
     assert {a["commute"]["mode"] for a in areas} == {"walk_only"}
+    unreachable = commute_minutes(GRAPH, DAEHAK["lat"], DAEHAK["lng"], COMMUTE.dongs).unreachable
     assert body["meta"]["commute"] == {
-        "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas)
+        "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas),
+        "unreachable": unreachable,  # 도보 상한을 넘는 먼 동은 뺀다. S2b 배치 값 그대로다
     }  # fmt: skip
     assert all("목적지까지 걸어서" in a["reason"]["text"] for a in areas)
     for a in areas:  # 도보만이면 walk leg 하나
         _check_legs(a)
         assert len(a["commute"]["legs"]) == 1
+
+
+def test_unreachable_dongs_are_dropped_and_counted_in_meta(api, monkeypatch):
+    # S2b는 지하철로 닿지 않고 도보도 상한을 넘는 동을 mode=unreachable(minutes=inf)로 낸다.
+    # hard_filter가 빼므로 응답 mode는 subway|walk_only 그대로이고, 뺀 수는 meta에 싣는다.
+    cut = "1162059500"  # 청룡동. P1 결과에 들어가는 동
+
+    def with_unreachable(*args):
+        batch = commute_minutes(*args)
+        gone = dataclasses.replace(batch.dongs[cut], minutes=math.inf, mode="unreachable")
+        return dataclasses.replace(batch, dongs={**batch.dongs, cut: gone}, unreachable=1)
+
+    assert cut in {
+        a["adm_cd10"] for a in _post(api, {**fx.P1, "limit": 20}).json()["data"]["areas"]
+    }
+    monkeypatch.setattr(areas, "commute_minutes", with_unreachable)
+
+    body = _post(api, {**fx.P1, "limit": 20}).json()
+
+    assert cut not in {a["adm_cd10"] for a in body["data"]["areas"]}
+    assert body["meta"]["commute"]["unreachable"] == 1
 
 
 def test_housing_type_subset_counts_only_those_contracts(api):
@@ -304,7 +330,8 @@ def test_housing_type_subset_counts_only_those_contracts(api):
 def test_raising_a_weight_never_lowers_top5_mean_of_that_factor(api, name, factor):
     def top5_mean(weights):
         areas = _post(api, {**fx.PERSONAS[name], "weights": weights}).json()["data"]["areas"][:5]
-        return sum(a["breakdown"][factor] for a in areas) / len(areas)
+        known = [a["breakdown"][factor] for a in areas if a["breakdown"][factor] is not None]
+        return sum(known) / len(known) if known else 0.0
 
     base = fx.PERSONAS[name]["weights"]
     raised = {**base, factor: min(100, base[factor] + 40)}
@@ -368,6 +395,35 @@ def test_medians_come_from_the_precomputed_table(migrated_db):
     assert rent is not None
     assert (rent.median_rent, rent.median_deposit) == (999, 9999)
     assert rent.median_converted_rent == pytest.approx(999 + 9999 * 5.8 / 1200)
+
+
+def test_unknown_scores_and_counts_are_null_not_500_or_100(client, migrated_db, monkeypatch):
+    # S3는 데이터가 없는 카테고리 개수를 null로, 계산 못 한 점수를 NULL로 둔다(모름).
+    with psycopg.connect(migrated_db) as conn:
+        fx.seed(conn)
+        conn.execute(
+            "UPDATE dong_score SET amenity_score = NULL,"
+            """ amenity_counts = '{"convenience_store": null, "cafe": 20}'"""
+        )
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+
+    res = _post(client, {**fx.P1, "limit": 20})
+
+    assert res.status_code == 200
+    body = res.json()
+    areas = body["data"]["areas"]
+    assert areas
+    # 모든 후보의 생활편의 점수를 모르면 백분위는 100이 아니라 null이다.
+    assert {a["breakdown"]["amenity"] for a in areas} == {None}
+    assert all(a["amenity"] in ({"convenience_store": None, "cafe": 20}, {}) for a in areas)
+    assert body["meta"]["scores_missing"] == len(areas)
+
+
+def test_scores_missing_counts_returned_areas_with_any_unknown_score(api):
+    body = _post(api, {**fx.P1, "limit": 20}).json()
+
+    unknown = [a for a in body["data"]["areas"] if None in a["breakdown"].values()]
+    assert body["meta"]["scores_missing"] == len(unknown)
 
 
 # ── 빈 결과·데이터 없음 ─────────────────────────────────────

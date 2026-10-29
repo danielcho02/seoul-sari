@@ -9,6 +9,8 @@ uv run python -m sari.data.amenity load-bus <스냅샷 폴더>       # bus_stop 
 실패는 조용히 넘기지 않는다(종료 코드 1).
 - 버린 행 비율이 한도(--max-drop-share, 기본 5%)를 넘으면 아무것도 쓰지 않고 ValueError.
 - 행 수 급감으로 보류된 단위가 있으면 나머지 단위를 커밋한 뒤 LoadHeldError.
+- amenity 첫 적재에서 들어온 행이 없거나 unknown_category가 50%를 넘으면 아무것도 쓰지 않고
+  ValueError. 들어온 행이 0인 카테고리는 경고한다.
 """
 
 import argparse
@@ -16,7 +18,6 @@ import csv
 import io
 import logging
 import math
-import os
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ import psycopg
 from sari.data.adm_dong import LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot
+from sari.db.env import database_url
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +225,30 @@ _TARGETS = {
 }
 
 
+# 첫 적재에서 6개 카테고리 밖(unknown_category) 행이 이 비율을 넘으면 업종코드 체계가 다르다고 본다.
+MAX_UNKNOWN_SHARE_FIRST_LOAD = 0.5
+
+
+def _check_first_amenity_load(
+    previous: Mapping[str, int], incoming: Mapping[str, int], dropped: Counter, parsed: int
+) -> None:
+    """첫 적재는 행 수 급감 가드(before=0)가 없다. 코드 체계가 다른 파일을 0행으로 커밋하지 않게
+    여기서 멈춘다. 0행 카테고리는 점수에서 inactive로 빠지므로 매번 경고한다."""
+    if empty := [u for u, n in incoming.items() if n == 0]:
+        logger.warning("%s: 들어온 행이 0인 카테고리 — %s", SBIZ_SOURCE, ", ".join(empty))
+    if previous:
+        return
+    if not sum(incoming.values()):
+        raise ValueError(f"{SBIZ_SOURCE}: 첫 적재인데 들어온 행이 없다 — {dict(dropped)}")
+    unknown = dropped.get("unknown_category", 0)
+    if unknown / parsed > MAX_UNKNOWN_SHARE_FIRST_LOAD:
+        raise ValueError(
+            f"{SBIZ_SOURCE}: 첫 적재인데 unknown_category {unknown}/{parsed}"
+            f"({unknown / parsed:.0%})가 {MAX_UNKNOWN_SHARE_FIRST_LOAD:.0%}를 넘는다."
+            " 업종코드 체계를 확인한다"
+        )
+
+
 def _load(
     conn: psycopg.Connection,
     snapshot_dir: Path,
@@ -246,6 +272,7 @@ def _load(
     rows, duplicates = _dedupe(rows)
     if duplicates:
         dropped["duplicate_id"] += duplicates
+    parsed = len(rows) + sum(dropped.values())
 
     target = _TARGETS[table]
     unit_of = (lambda c: c) if table == "amenity" else (lambda c: "all")
@@ -292,11 +319,16 @@ def _load(
 
         incoming = dict.fromkeys(target["units"], 0)
         incoming |= dict(conn.execute("SELECT unit, count(*) FROM s3_stage GROUP BY unit"))
+        # 직전 값이 아니라 최고 값과 비교한다(1000 → 501 → 251처럼 조금씩 줄어드는 적재를 막는다).
+        # greatest는 NULL을 건너뛴다(high-water 열이 생기기 전 행). rent.py와 같다.
         previous = dict(
             conn.execute(
-                "SELECT unit, row_count FROM load_unit WHERE source = %s", (source,)
+                "SELECT unit, greatest(row_count, max_row_count) FROM load_unit WHERE source = %s",
+                (source,),
             ).fetchall()
         )
+        if table == "amenity":
+            _check_first_amenity_load(previous, incoming, dropped, parsed)
         plan = plan_unit_replacements(previous, incoming)
         params = {"source": source, "units": plan.replace, "base_date": manifest["base_date"]}
         # 보류 단위의 행은 쓰지 않는다. 지우기·넣기 모두 남은 s3_stage만 본다.
@@ -307,11 +339,13 @@ def _load(
         checksums = dict(conn.execute(target["checksum"], params).fetchall())
         for unit in plan.replace:
             conn.execute(
-                "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-                " VALUES (%s, %s, %s, %s, %s)"
+                "INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)"
+                " VALUES (%s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (source, unit) DO UPDATE SET row_count = EXCLUDED.row_count,"
+                " max_row_count = greatest(load_unit.max_row_count, load_unit.row_count,"
+                " EXCLUDED.row_count),"
                 " checksum = EXCLUDED.checksum, snapshot = EXCLUDED.snapshot, loaded_at = now()",
-                (source, unit, incoming[unit], checksums.get(unit, ""), snapshot),
+                (source, unit, incoming[unit], incoming[unit], checksums.get(unit, ""), snapshot),
             )
 
     result = PointLoadResult(
@@ -348,7 +382,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     load = load_amenity if args.cmd == "load-amenity" else load_bus_stops
     try:
-        with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+        with psycopg.connect(database_url()) as conn:
             load(conn, args.snapshot, max_drop_share=args.max_drop_share)
     except LoadHeldError as err:
         # 나머지 단위는 커밋됐다. 스케줄 잡이 성공처럼 보이지 않게 실패로 끝낸다(rent.py와 같다).

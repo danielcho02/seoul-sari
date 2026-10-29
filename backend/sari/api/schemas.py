@@ -8,7 +8,6 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sari.commute.build import SEOUL_BBOX
-from sari.commute.calc import Mode
 from sari.recommend import EmptyReason, Fallback
 
 AreaBand = Literal["le33", "33to60", "gt60"]  # rent_contract.area_band와 같은 값
@@ -91,15 +90,20 @@ class Breakdown(BaseModel):
 
     cost: float
     commute: float
-    station: float
-    amenity: float
+    station: float | None = Field(
+        description="null = 이 동의 교통 점수를 모른다(백분위·가중합에서 빠진다)"
+    )
+    amenity: float | None = Field(
+        description="null = 이 동의 생활편의 점수를 모른다(백분위·가중합에서 빠진다)"
+    )
 
 
 class Rent(BaseModel):
     median_rent: float
     median_deposit: float
     median_converted_rent: float | None = Field(
-        description="월세 + 보증금 × 전월세전환율 / 12의 중앙값. 전환율이 없으면 null"
+        description="월세 중앙값 + 보증금 중앙값 × 전월세전환율 / 12(중앙값끼리 환산한 값이고 "
+        "계약별 환산 월세의 중앙값이 아니다). 전환율이 없으면 null"
     )
     budget_fit_share: float = Field(ge=0, le=1)
     n: int
@@ -135,7 +139,10 @@ Leg = Annotated[WalkLeg | RideLeg | TransferLeg, Field(discriminator="mode")]
 class Commute(BaseModel):
     minutes: int
     transfers: int = Field(description="walk_only면 0")
-    mode: Mode = Field(description="subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다")
+    # 응답 계약: unreachable(통근 inf)은 hard_filter가 빼므로 응답에 나오지 않는다
+    mode: Literal["subway", "walk_only"] = Field(
+        description="subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다"
+    )
     legs: list[Leg] = Field(
         description="경로. 정수 분의 합 = minutes(최대 나머지 반올림). walk_only면 walk 하나"
     )
@@ -165,7 +172,9 @@ class Area(BaseModel):
     rent: Rent
     commute: Commute
     nearest_station: NearestStation
-    amenity: dict[str, int]
+    amenity: dict[str, int | None] = Field(
+        description="카테고리별 시설 수. null = 그 카테고리 자료가 없어 모른다"
+    )
     reason: Reason
 
 
@@ -187,6 +196,9 @@ class CommuteMeta(BaseModel):
         description="목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다"
     )
     walk_only: int = Field(description="돌려준 동 중 걷는 편이 가장 빠른 동의 수")
+    unreachable: int = Field(
+        description="지하철로 닿지 않고 도보도 상한을 넘어 통근을 못 재서 뺀 행정동 수(전체 기준)"
+    )
 
 
 class AreaMeta(BaseModel):
@@ -194,6 +206,9 @@ class AreaMeta(BaseModel):
     sources: Sources
     commute: CommuteMeta
     candidates: int = Field(description="하드 필터를 통과한 행정동 수")
+    scores_missing: int = Field(
+        description="돌려준 동 중 교통·생활편의 점수를 하나라도 모르는(breakdown null) 동의 수"
+    )
     empty_reason: EmptyReason | None = Field(description="areas가 비었을 때만 값이 있다")
 
 
