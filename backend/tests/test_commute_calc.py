@@ -5,7 +5,9 @@
 입력(dong_station_walk)이므로 테스트에서 분을 직접 넣어 계산식만 따로 검증한다.
 """
 
+import json
 import math
+import random
 
 import pytest
 
@@ -16,6 +18,7 @@ from sari.commute.calc import (
     commute_minutes,
     dong_station_walk,
     haversine_km,
+    route_legs,
     walk_minutes,
 )
 from sari.commute.graph import GRAPH_VERSION, parse_graph
@@ -63,7 +66,7 @@ def _dong(km: float, *walks: tuple[str, float]) -> DongWalk:
 
 
 def _one(graph, dest_km: float, dong: DongWalk):
-    return commute_minutes(graph, _lat(dest_km), LNG, {"d": dong})["d"]
+    return commute_minutes(graph, _lat(dest_km), LNG, {"d": dong}).dongs["d"]
 
 
 def test_walk_minutes_uses_detour_and_speed():
@@ -83,6 +86,7 @@ def test_shortest_route_wins():
 
     assert result.minutes == pytest.approx(2 + 2 + 8)
     assert result.transfers == 0
+    assert result.mode == "subway"
 
 
 @pytest.mark.parametrize(
@@ -114,11 +118,16 @@ def test_unreachable_destination_beyond_walk_cap_is_unreachable():
         {"1": 4, "2": 4},
     )
 
-    result = _one(graph, 9, _dong(0, ("A", 2.0)))
+    batch = commute_minutes(graph, _lat(9), LNG, {"d": _dong(0, ("A", 2.0))})
+    result = batch.dongs["d"]
 
     assert 9 * W > params.MAX_WALK_ONLY_MIN
     assert result.minutes == math.inf
     assert result.transfers == 0
+    assert result.mode == "unreachable"
+    assert batch.unreachable == 1  # API meta에 싣는 도달 불가 동 수
+    assert batch.dest_far_from_station is False  # 목적지 옆에는 역(D)이 있다
+    assert route_legs(graph, batch, ["d"]) == {"d": []}  # 경로가 없다
 
 
 def test_unreachable_destination_within_walk_cap_walks():
@@ -128,9 +137,12 @@ def test_unreachable_destination_within_walk_cap_walks():
         {"1": 4, "2": 4},
     )
 
-    result = _one(graph, 9, _dong(8, ("A", 2.0)))  # A는 닿지 않지만 도보 1W ≈ 17분은 상한 안이다
+    batch = commute_minutes(graph, _lat(9), LNG, {"d": _dong(8, ("A", 2.0))})
+    result = batch.dongs["d"]  # A는 닿지 않지만 도보 1W ≈ 17분은 상한 안이다
 
     assert result.minutes == pytest.approx(1 * W)
+    assert result.mode == "walk_only"
+    assert batch.unreachable == 0
 
 
 def test_long_walk_over_cap_loses_to_slower_subway():
@@ -142,15 +154,18 @@ def test_long_walk_over_cap_loses_to_slower_subway():
     assert 3.5 * W > params.MAX_WALK_ONLY_MIN
     assert result.minutes == pytest.approx(1.0 + 2 + 70 + 0.5 * W)
     assert result.transfers == 0
+    assert result.mode == "subway"
 
 
 def test_no_station_within_radius_of_destination_walks_only():
     # B는 목적지에서 1.5km라 반경 밖이다. 반경을 무시하면 17+2+4+1.5W ≈ 49분이 나온다.
     graph = _graph({"A": (0, ["1"]), "B": (3, ["1"])}, [("A", "B", "1", 4, 3.0)], {"1": 4})
 
-    result = _one(graph, 4.5, _dong(1.5, ("A", 17.0)))
+    batch = commute_minutes(graph, _lat(4.5), LNG, {"d": _dong(1.5, ("A", 17.0))})
 
-    assert result.minutes == pytest.approx(3.0 * W)
+    assert batch.dongs["d"].minutes == pytest.approx(3.0 * W)
+    assert batch.dongs["d"].mode == "walk_only"
+    assert batch.dest_far_from_station is True  # API meta: 목적지 1km 안에 역이 없다
 
 
 def test_walking_beats_subway():
@@ -161,6 +176,7 @@ def test_walking_beats_subway():
 
     assert result.minutes == pytest.approx(1.2 * W)
     assert result.transfers == 0
+    assert result.mode == "walk_only"
 
 
 def test_same_origin_and_destination_station_has_no_wait_or_ride():
@@ -170,6 +186,7 @@ def test_same_origin_and_destination_station_has_no_wait_or_ride():
 
     assert result.minutes == pytest.approx(2.0 + 0.3 * W)
     assert result.transfers == 0
+    assert result.mode == "walk_only"  # 열차를 타지 않는다
 
 
 def test_korail_segment_edge_uses_same_math():
@@ -225,7 +242,7 @@ def test_dong_station_walk_keeps_nearest_k_and_flags_far_dongs():
     assert walks["near"].stations[0][1] == pytest.approx(0.5 * W)
     assert walks["far"].nearest_km == pytest.approx(1.5)
 
-    results = commute_minutes(graph, _lat(6), LNG, walks)
+    results = commute_minutes(graph, _lat(6), LNG, walks).dongs
 
     assert results["near"].far_from_station is False
     assert results["far"].far_from_station is True  # D4: "버스 이용 시 달라질 수 있음"
@@ -264,3 +281,124 @@ def test_dong_walk_needs_at_least_one_station():
         DongWalk(lat=_lat(0), lng=LNG, stations=(), nearest_km=0.5)
     with pytest.raises(ValueError, match="k"):
         dong_station_walk({"d": (_lat(0), LNG)}, _ab_graph().stations.values(), k=0)
+
+
+def _named_graph():
+    """2호선 낙성대-서울대입구-신림, 신림선 신림-서원. 신림은 환승역이고 id ≠ 표시 이름이다."""
+    stations = [
+        ("nak", "낙성대", 0.0, ["2"]),
+        ("snu", "서울대입구", 1.5, ["2"]),
+        ("sil", "신림", 3.0, ["2", "신림"]),
+        ("swn", "서원", 4.0, ["신림"]),
+    ]
+    return parse_graph(
+        {
+            "version": GRAPH_VERSION,
+            "lines": [
+                {"id": "2", "name": "2호선", "headway_min": 4},  # 대기 2분
+                {"id": "신림", "name": "신림선", "headway_min": 6},  # 대기 3분
+            ],
+            "stations": [
+                {"id": sid, "name": name, "lat": _lat(km), "lng": LNG, "lines": lines}
+                | {"transfer_min": 3.0}
+                for sid, name, km, lines in stations
+            ],
+            "edges": [
+                {"from": "nak", "to": "snu", "line": "2", "minutes": 2.0, "km": 1.5},
+                {"from": "snu", "to": "sil", "line": "2", "minutes": 2.5, "km": 1.5},
+                {"from": "sil", "to": "swn", "line": "신림", "minutes": 1.5, "km": 1.0},
+            ],
+        }
+    )
+
+
+def test_route_legs_reconstruct_the_chosen_path_with_display_names():
+    graph = _named_graph()
+    dong = DongWalk(lat=_lat(-0.3), lng=LNG, stations=(("nak", 2.0),), nearest_km=0.3)
+    batch = commute_minutes(graph, _lat(4.2), LNG, {"d": dong})
+    result = batch.dongs["d"]
+
+    legs = route_legs(graph, batch, ["d"])["d"]
+
+    # 대기는 그 노선 ride에, 환승은 통로 도보 + 페널티. 차내 2+2.5분, 1.5분.
+    assert legs == [
+        {"mode": "walk", "to_station": "낙성대", "minutes": pytest.approx(2.0)},
+        {
+            "mode": "ride",
+            "line": "2",
+            "from_station": "낙성대",
+            "to_station": "신림",
+            "stops": 2,
+            "minutes": pytest.approx(2.0 + 2.0 + 2.5),
+        },
+        {
+            "mode": "transfer",
+            "station": "신림",
+            "minutes": pytest.approx(3.0 + params.TRANSFER_PENALTY_MIN),
+        },
+        {
+            "mode": "ride",
+            "line": "신림",
+            "from_station": "신림",
+            "to_station": "서원",
+            "stops": 1,
+            "minutes": pytest.approx(3.0 + 1.5),
+        },
+        {"mode": "walk", "from_station": "서원", "minutes": pytest.approx(0.2 * W)},
+    ]
+    assert math.fsum(leg["minutes"] for leg in legs) == pytest.approx(result.minutes)
+    assert (result.mode, result.transfers) == ("subway", 1)
+    json.dumps(legs, ensure_ascii=False, allow_nan=False)  # API 응답에 그대로 싣는다
+
+
+# no-station-near-dest: 목적지 1.5km 안에 역이 없고 도보 2W ≈ 35분은 상한 안이다.
+@pytest.mark.parametrize("dest_km", [1.0, -1.5], ids=["walking-wins", "no-station-near-dest"])
+def test_walk_only_result_is_a_single_walk_leg(dest_km):
+    graph = _named_graph()
+    dong = DongWalk(lat=_lat(0.5), lng=LNG, stations=(("nak", 0.5 * W),), nearest_km=0.5)
+    batch = commute_minutes(graph, _lat(dest_km), LNG, {"d": dong})
+
+    legs = route_legs(graph, batch, ["d"])["d"]
+
+    assert batch.dongs["d"].mode == "walk_only"
+    assert legs == [{"mode": "walk", "minutes": pytest.approx(batch.dongs["d"].minutes)}]
+
+
+def test_route_legs_only_for_requested_dongs_and_unknown_codes_are_rejected():
+    graph = _named_graph()
+    dongs = {
+        code: DongWalk(lat=_lat(-0.3), lng=LNG, stations=(("nak", 2.0),), nearest_km=0.3)
+        for code in ("a", "b")
+    }
+    batch = commute_minutes(graph, _lat(4.2), LNG, dongs)
+
+    assert set(route_legs(graph, batch, ["b"])) == {"b"}
+    with pytest.raises(ValueError, match="zz"):
+        route_legs(graph, batch, ["zz"])
+
+
+def test_route_legs_match_commute_minutes_for_every_dong_on_seoul_sized_graph():
+    from sari.commute.bench import DONGS, LAT0, LAT1, LNG0, LNG1, synthetic_graph
+
+    rng = random.Random(7)  # noqa: S311 — 재현 가능한 합성 데이터용, 보안과 무관
+    graph = synthetic_graph(rng)
+    reps = {f"D{i}": (rng.uniform(LAT0, LAT1), rng.uniform(LNG0, LNG1)) for i in range(DONGS)}
+    walks = dong_station_walk(reps, graph.stations.values())
+    rides = 0
+    for dest in rng.sample(list(graph.stations.values()), 5):
+        batch = commute_minutes(graph, dest.lat + 0.002, dest.lng, walks)
+        all_legs = route_legs(graph, batch, batch.dongs)
+        for code, result in batch.dongs.items():
+            legs = all_legs[code]
+            if result.mode == "unreachable":
+                assert (legs, result.minutes) == ([], math.inf)
+                continue
+            assert math.fsum(leg["minutes"] for leg in legs) == pytest.approx(result.minutes)
+            if result.mode == "walk_only":
+                assert [leg["mode"] for leg in legs] == ["walk"]
+                continue
+            assert legs[0]["mode"] == legs[-1]["mode"] == "walk"
+            assert sum(leg["mode"] == "transfer" for leg in legs) == result.transfers
+            assert all(leg["stops"] >= 1 for leg in legs if leg["mode"] == "ride")
+            rides += 1
+    assert rides > 100  # 지하철 경로가 실제로 검증됐다
