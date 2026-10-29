@@ -161,6 +161,8 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
     f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = graph.stations[cm.nearest_station]
     converted = rent.median_converted_rent
+    if cm.mode == "unreachable":  # hard_filter가 inf 통근을 빼므로 여기 오면 버그다
+        raise RuntimeError(f"닿지 않는 동이 결과에 들어왔다: {f.adm_cd10}")
     minutes = round(cm.minutes)
     return Area(
         rank=position,
