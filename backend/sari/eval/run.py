@@ -1,9 +1,10 @@
-"""S8a 시뮬레이션 실행기: 페르소나 → 엔진 1위·기준선 3개 → KPI 1~3 → 요약·CSV/JSON·차트 명세.
+"""S8a 시뮬레이션 실행기: 페르소나 → 엔진 1위·기준선 4개 → KPI 1~3 → 요약·CSV/JSON·차트 명세.
 
 uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
     DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK는 API와 같다(읽기 전용 연결로만 읽는다).
     protocol.py의 빈 값(TODO)을 모두 채워야 돈다. 검증용(--split heldout)은 결과 보고 때 한 번만
-    돈다: 시드가 사전 등록 해시와 맞아야 하고, 출력 폴더가 이미 있으면 멈춘다.
+    돈다: 시드가 사전 등록 해시와 맞아야 하고, 출력 폴더가 이미 있거나 그 해시가 실행 기록
+    (HELDOUT_LOG, 커밋한다)에 있으면 멈춘다.
 
 엔진은 API(_recommend)와 같은 함수(fetch_area_facts → commute_minutes → hard_filter → rank)를
 같은 순서로 부른다. 목적지는 공공데이터 역 좌표이고 사용자 입력이 아니다.
@@ -14,10 +15,12 @@ import csv
 import io
 import json
 import os
+import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,11 +32,16 @@ from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, file_sha256, rep_poi
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.commute.graph import Graph
 from sari.eval import protocol
-from sari.eval.baselines import cheapest_near_gu, cheapest_on_line, nearest_in_budget
+from sari.eval.baselines import (
+    cheapest_near_gu,
+    cheapest_on_line,
+    cheapest_within_commute_radius,
+    nearest_in_budget,
+)
 from sari.eval.charts import THEMES, chart_specs
 from sari.eval.fare import shortest_km_to
 from sari.eval.kpi import ARMS, Outcome, PersonaResult, outcome, summarize
-from sari.eval.personas import Budget, Persona, generate, resolve_destinations
+from sari.eval.personas import Budget, Persona, generate, resolve_destinations, seed_digest
 from sari.eval.protocol import Settings
 from sari.recommend import (
     HOUSING_TYPES,
@@ -47,6 +55,8 @@ from sari.recommend import (
 
 ALL_HOUSING_TYPES = list(HOUSING_TYPES.values())  # API 기본값(4종 모두)과 같다
 GU_TOUCH_DEG = 1e-5  # 경계 단순화로 생긴 약 1m 틈은 맞닿은 구로 본다
+# 검증용 실행 기록(추가만 한다). 저장소에 커밋해 다른 폴더·클론에서 다시 돌리는 것도 막는다.
+HELDOUT_LOG = Path(__file__).resolve().parents[3] / "docs" / "eval" / "heldout-runs.tsv"
 
 # 역마다 가장 가까운 행정동(폴리곤 안이면 거리 0)과 그 폴리곤 안에 있는지.
 _STATION_DONG = """
@@ -181,6 +191,7 @@ def evaluate(
             "B1": nearest_in_budget(p, facts, points),
             "B2": cheapest_near_gu(facts, world.gu_neighbors[dest_gu]),
             "B3": cheapest_on_line(p, facts, _line_dongs(world, p.station)),
+            "B4": cheapest_within_commute_radius(p, facts, points),
         }
         km = shortest_km_to(world.graph, p.station)
         arms: dict[str, Outcome | None] = {}
@@ -255,6 +266,35 @@ def write_results(
         (out / name).write_text(text, encoding=encoding, newline="")
 
 
+def git_sha() -> str:
+    """실행한 코드의 커밋. git이 없거나 저장소 밖이면 "unknown"(실행은 막지 않는다)."""
+    try:
+        done = subprocess.run(  # noqa: S603 - 고정 인자, 셸 없음
+            ["git", "rev-parse", "HEAD"],  # noqa: S607 - PATH의 git
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return done.stdout.strip() or "unknown"
+
+
+def _heldout_logged(digest: str) -> bool:
+    if not HELDOUT_LOG.exists():
+        return False
+    lines = HELDOUT_LOG.read_text(encoding="utf-8").splitlines()
+    return any(line.split("\t")[0] == digest for line in lines)
+
+
+def _log_heldout(digest: str, out: Path, sha: str) -> None:
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
+    with HELDOUT_LOG.open("a", encoding="utf-8", newline="") as f:
+        f.write(f"{digest}\t{stamp}\t{out}\t{sha}\n")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m sari.eval.run")
     parser.add_argument("--split", choices=("tuning", "heldout"), required=True)
@@ -263,8 +303,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     s = protocol.settings()  # 사전 등록 값이 비어 있으면 여기서 멈춘다
-    if args.split == "heldout" and args.out.exists():
-        raise SystemExit(f"검증용 결과가 이미 있다({args.out}). 검증용은 한 번만 돌린다")
+    digest = seed_digest(args.seed)
+    if args.split == "heldout" and (args.out.exists() or _heldout_logged(digest)):
+        raise SystemExit(
+            f"검증용 결과가 이미 있다({args.out} 또는 {HELDOUT_LOG}). 검증용은 한 번만 돌린다"
+        )
     graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
     walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
@@ -290,8 +333,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "dong_walk_sha256": file_sha256(walk_path),
         }
     summary = summarize(results, s) | {"data": data}
-    summary["settings"] |= {"split": args.split, "seed": args.seed}
+    sha = git_sha()
+    summary["settings"] |= {"split": args.split, "seed": args.seed, "git_sha": sha}
     write_results(args.out, personas, results, summary)
+    if args.split == "heldout":  # 결과를 다 쓴 뒤에 남긴다(중간 실패는 다시 돌릴 수 있다)
+        _log_heldout(digest, args.out, sha)
     print(f"{args.split} seed={args.seed}: 페르소나 {len(personas)}명 → {args.out}")
     return 0
 

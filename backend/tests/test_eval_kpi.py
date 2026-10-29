@@ -199,8 +199,8 @@ def test_summary_differences_use_pairs_with_both_picks_except_kpi3():
     # 헤드라인 KPI 3은 통근 조건을 뺀 3개. 첫 페르소나의 B2는 통근만 못 맞춰 헤드라인 차이는 0이다.
     assert rone["B2"]["kpi3"]["mean"] == pytest.approx((0 + 0 - 1 + 0) / 4)
     assert rone["B2"]["kpi3_with_commute"]["mean"] == pytest.approx((0.25 + 0 - 1 + 0) / 4)
-    cheapest = rone["cheapest"]["kpi1"]  # -2(52), +5(55), +1(49)
-    assert (cheapest["n"], cheapest["mean"]) == (3, pytest.approx(4 / 3))
+    cheapest = rone["cheapest"]["kpi1"]  # 0(B4 50), +5(55), +1(49)
+    assert (cheapest["n"], cheapest["mean"]) == (3, pytest.approx(2.0))
     lo, hi = cheapest["ci"]
     assert lo <= cheapest["mean"] <= hi
 

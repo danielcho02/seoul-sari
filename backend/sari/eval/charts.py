@@ -173,7 +173,7 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
             "엔진 1위가 기준선보다 KPI 1~3 어느 것도 나쁘지 않은 페르소나 비율",
             sub + " · 빈 추천은 실패로 센다",
             "지배 비율",
-            rows("dominance", _pct) + [_row("세 기준선 모두", rone["all"]["dominance"], _pct)],
+            rows("dominance", _pct) + [_row("네 기준선 모두", rone["all"]["dominance"], _pct)],
             [],
             {"domain": [0, 1]},
             ".0%",
@@ -199,7 +199,7 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
         "kpi3": _spec(
             t,
             "KPI 3 조건 충족률 차이(엔진 − 기준선)",
-            sub,
+            sub + " · 통근 조건 제외(엔진 자신의 필터라서)",
             "조건 충족률 차이(%p, 양수면 엔진이 더 많이 충족)",
             rows("kpi3", _pp, 100.0),
             [0],

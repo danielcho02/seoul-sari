@@ -2,6 +2,9 @@
 
 빈 추천은 실패다(D6): 지배 비율과 KPI 3의 분모에서 빼지 않는다. KPI 1·2의 평균 차이는 값이 있는
 쌍에서만 내고, 빈 추천 수는 요약에 항상 함께 싣는다.
+
+KPI 3 헤드라인(지배 비율·판정에 쓴다)은 통근 조건을 뺀 3개(보증금·월세·면적)다. 통근 조건은 엔진
+자신의 하드 필터와 같아 엔진이 늘 맞추기 때문이다. 4개 조건 값은 kpi3_with_commute로 함께 낸다.
 """
 
 import math
@@ -16,7 +19,7 @@ from sari.eval.baselines import BASELINES
 from sari.eval.fare import subway_fare
 from sari.eval.personas import Persona
 from sari.eval.protocol import COMMUTE_DAYS, Settings
-from sari.recommend import RentFacts
+from sari.recommend import MIN_BUDGET_SHARE, RentFacts
 
 ARMS = ("engine", *BASELINES)
 WON_PER_MAN = 10_000
@@ -36,7 +39,14 @@ class Outcome:
 
     @property
     def conditions(self) -> float:
+        """4개 조건 충족률(통근 포함, 보조 지표)."""
         return sum(self.met) / len(self.met)
+
+    @property
+    def conditions_ex_commute(self) -> float:
+        """KPI 3 헤드라인: 통근 조건을 뺀 3개 조건 충족률."""
+        deposit, rent, _, area = self.met
+        return (deposit + rent + area) / 3
 
 
 @dataclass(frozen=True)
@@ -100,7 +110,7 @@ def dominates(engine: Outcome | None, baseline: Outcome | None, *, cap: bool = F
     return (
         e_cost <= b_cost
         and engine.minutes <= baseline.minutes
-        and engine.conditions >= baseline.conditions
+        and engine.conditions_ex_commute >= baseline.conditions_ex_commute
     )
 
 
@@ -126,8 +136,10 @@ def _stat(values: list[float], s: Settings) -> dict[str, Any]:
     }
 
 
-def _conditions(o: Outcome | None) -> float:
-    return 0.0 if o is None else o.conditions  # 빈 추천은 충족한 조건이 없다
+def _conditions(o: Outcome | None, *, commute: bool = False) -> float:
+    if o is None:  # 빈 추천은 충족한 조건이 없다
+        return 0.0
+    return o.conditions if commute else o.conditions_ex_commute
 
 
 def _scenario(results: Sequence[PersonaResult], s: Settings, *, cap: bool) -> dict[str, Any]:
@@ -143,6 +155,9 @@ def _scenario(results: Sequence[PersonaResult], s: Settings, *, cap: bool) -> di
             "kpi1": _stat([cost(e) - cost(o) for e, o in both], s),
             "kpi2": _stat([e.minutes - o.minutes for e, o in both], s),
             "kpi3": _stat([_conditions(e) - _conditions(o) for e, o in pairs], s),
+            "kpi3_with_commute": _stat(
+                [_conditions(e, commute=True) - _conditions(o, commute=True) for e, o in pairs], s
+            ),
         }
     every = [
         all(dominates(r.arms["engine"], r.arms[b], cap=cap) for b in BASELINES) for r in results
@@ -158,17 +173,33 @@ def _scenario(results: Sequence[PersonaResult], s: Settings, *, cap: bool) -> di
     return out
 
 
+def _baseline_nonempty(results: Sequence[PersonaResult], s: Settings) -> dict[str, Any]:
+    """민감도: 기준선이 빈 페르소나를 뺀 지배 비율·KPI 3(빈 기준선을 엔진 승으로 세지 않는다)."""
+    out: dict[str, Any] = {}
+    for b in BASELINES:
+        pairs = [(r.arms["engine"], o) for r in results if (o := r.arms[b]) is not None]
+        out[b] = {
+            "dominance": _stat([float(dominates(e, o)) for e, o in pairs], s),
+            "kpi3": _stat([_conditions(e) - _conditions(o) for e, o in pairs], s),
+        }
+    return out
+
+
 def _judge(stat: Mapping[str, Any], rule: Callable[[list[float]], bool]) -> bool | None:
     return None if stat["ci"] is None else rule(stat["ci"])
 
 
-def _decisions(rone: Mapping[str, Any], s: Settings, empty_share: float) -> dict[str, Any]:
+def _decisions(
+    rone: Mapping[str, Any], s: Settings, empty_share: float, baseline_empty: Mapping[str, int]
+) -> dict[str, Any]:
     """트레이드오프형 성공 기준(D6): KPI 1은 가장 싼 기준선 대비 +X1 이내, KPI 2·3은 개선.
 
-    KPI 1·2 판정은 추천이 나온 페르소나만 보므로 빈 추천 비율을 판정 옆에 항상 싣는다.
+    KPI 1·2 판정은 추천이 나온 페르소나만 보므로 빈 추천 비율을 판정 옆에 항상 싣는다. 기준선이 비면
+    엔진이 지지 않은 것으로 세므로 기준선별 빈 결과 수도 싣는다(민감도는 baseline_nonempty).
     """
     return {
         "engine_empty_share": empty_share,
+        "baseline_empty": dict(baseline_empty),
         "kpi1_within_margin": _judge(
             rone["cheapest"]["kpi1"], lambda ci: ci[1] <= s.kpi1_margin_man
         ),
@@ -185,6 +216,7 @@ def _settings_echo(s: Settings) -> dict[str, Any]:
         "legal_cap_pct": s.legal_cap_pct,
         "max_commute_choices": list(s.max_commute_choices),
         "kpi1_margin_man": s.kpi1_margin_man,
+        "min_budget_share": MIN_BUDGET_SHARE,  # 엔진 하드 필터의 예산 안 계약 비율 하한(조정 대상)
         "fare": {
             "base_won": s.fare.base_won,
             "base_km": s.fare.base_km,
@@ -197,17 +229,19 @@ def _settings_echo(s: Settings) -> dict[str, Any]:
 
 
 def summarize(results: Sequence[PersonaResult], s: Settings) -> dict[str, Any]:
-    """JSON으로 그대로 쓸 수 있는 요약. rone = 기준 시나리오, legal_cap = 전환율 민감도."""
+    """JSON으로 그대로 쓸 수 있는 요약. rone = 기준 시나리오, legal_cap = 전환율 민감도,
+    baseline_nonempty = 빈 기준선을 뺀 민감도."""
     if not results:
         raise ValueError("요약할 페르소나 결과가 없다")
     rone = _scenario(results, s, cap=False)
     empty = sum(r.arms["engine"] is None for r in results)
+    baseline_empty = {b: sum(r.arms[b] is None for r in results) for b in BASELINES}
     return {
         "n_personas": len(results),
         "engine_empty": empty,
-        "baseline_empty": {b: sum(r.arms[b] is None for r in results) for b in BASELINES},
         "rone": rone,
         "legal_cap": _scenario(results, s, cap=True),
-        "decisions": _decisions(rone, s, empty / len(results)),
+        "baseline_nonempty": _baseline_nonempty(results, s),
+        "decisions": _decisions(rone, s, empty / len(results), baseline_empty),
         "settings": _settings_echo(s),
     }
