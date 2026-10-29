@@ -55,9 +55,9 @@ class AreaFacts:
     adm_cd10: str
     name: str
     rent: RentFacts | None  # 같은 조건의 월세 계약이 서울 전체에도 없으면 None
-    amenity_score: float | None  # dong_score가 없으면 None
+    amenity_score: float | None  # 모름: NULL이거나 dong_score 행이 없다
     transit_score: float | None
-    amenity_counts: dict[str, int]
+    amenity_counts: dict[str, int | None]  # null = 그 카테고리 자료가 없어 모름(S3)
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,7 @@ class Candidate:
 @dataclass(frozen=True)
 class Ranked:
     candidate: Candidate
-    breakdown: dict[str, float]
+    breakdown: dict[str, float | None]  # None = 그 항목 점수를 모른다
     score: float
 
 
@@ -134,7 +134,13 @@ def hard_filter(
     return candidates, None if candidates else empty_reason(len(budget_ok), len(commute_ok))
 
 
-def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float]]:
+def _known_percentiles(values: Sequence[float | None]) -> list[float | None]:
+    """모름(None)은 백분위에서 빼고 None으로 둔다. 모두 모르면 모두 None(100으로 부풀리지 않음)."""
+    ranks = iter(percentile_ranks([v for v in values if v is not None]))
+    return [None if v is None else next(ranks) for v in values]
+
+
+def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float | None]]:
     cost = percentile_ranks([c.rent.budget_fit_share for c in candidates])
     converted = [c.rent.median_converted_rent for c in candidates]
     known = [v for v in converted if v is not None]
@@ -142,22 +148,27 @@ def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float
         cheap = percentile_ranks([-v for v in known])
         cost = [(a + b) / 2 for a, b in zip(cost, cheap, strict=True)]
     commute = percentile_ranks([-c.commute.minutes for c in candidates])
-    # S3 점수가 없는 동은 가장 낮게 본다(전부 없으면 모두 같은 값이라 순위에 영향이 없다).
-    station = percentile_ranks([c.facts.transit_score or 0.0 for c in candidates])
-    amenity = percentile_ranks([c.facts.amenity_score or 0.0 for c in candidates])
+    station = _known_percentiles([c.facts.transit_score for c in candidates])
+    amenity = _known_percentiles([c.facts.amenity_score for c in candidates])
     return [
         {"cost": a, "commute": b, "station": s, "amenity": m}
         for a, b, s, m in zip(cost, commute, station, amenity, strict=True)
     ]
 
 
+def _weighted(b: Mapping[str, float | None], weights: Mapping[str, float]) -> float:
+    """아는 항목만으로 중요도를 다시 정규화한 가중합. 아는 항목 중요도가 모두 0이면 0점."""
+    known = {f: v for f in FACTORS if (v := b[f]) is not None}
+    total = sum(weights[f] for f in known)
+    return sum(weights[f] * v for f, v in known.items()) / total if total > 0 else 0.0
+
+
 def rank(candidates: Sequence[Candidate], weights: Mapping[str, float]) -> list[Ranked]:
-    """중요도를 합 1로 정규화한 가중합으로 정렬한다. 같은 점수는 행정동 코드 순."""
-    total = sum(weights[f] for f in FACTORS)
-    if total <= 0:
+    """중요도를 합 1로 정규화한 가중합으로 정렬한다(모르는 항목은 빼고). 같은 점수는 코드 순."""
+    if sum(weights[f] for f in FACTORS) <= 0:
         raise ValueError("중요도 합이 0이다")
     ranked = [
-        Ranked(c, b, sum(weights[f] * b[f] for f in FACTORS) / total)
+        Ranked(c, b, _weighted(b, weights))
         for c, b in zip(candidates, _factor_percentiles(candidates), strict=True)
     ]
     return sorted(ranked, key=lambda r: (-r.score, r.candidate.facts.adm_cd10))
@@ -168,22 +179,28 @@ def _num(value: float) -> str:
 
 
 _FALLBACK_NOTE = {
-    "gu": "이 동은 거래 표본이 적어 시세는 구 전체 값입니다.",
-    "seoul": "이 동과 구는 거래 표본이 적어 시세는 서울 전체 값입니다.",
+    "gu": "이 동은 거래 표본이 적어 시세와 예산 안 비율은 구 전체 값입니다.",
+    "seoul": "이 동과 구는 거래 표본이 적어 시세와 예산 안 비율은 서울 전체 값입니다.",
 }
+_SCOPE = {"gu": "구 전체", "seoul": "서울 전체"}
 
 
-def reason_text(r: Ranked, station_name: str) -> str:
-    """계산된 수치만으로 만든 문장. 수치 밖의 판단(좋다·싸다 등)은 넣지 않는다."""
+def reason_text(r: Ranked, station_name: str, period: str) -> str:
+    """계산된 수치만으로 만든 문장. 수치 밖의 판단(좋다·싸다 등)은 넣지 않는다.
+
+    period는 월세 통계 기간(YYYY-MM~YYYY-MM)이다. 대체된 동은 수치의 범위(구·서울 전체)를 밝힌다.
+    """
     f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = station_name if station_name.endswith("역") else f"{station_name}역"
     if cm.mode == "subway":
         trip = f"목적지까지 지하철로 {round(cm.minutes)}분(환승 {cm.transfers}회) 걸립니다."
     else:  # 열차를 타지 않는 편이 가장 빨랐다
         trip = f"목적지까지 걸어서 {round(cm.minutes)}분 걸립니다."
+    scope = _SCOPE.get(rent.fallback)
     parts = [
-        f"{f.name}의 월세 중앙값은 {_num(rent.median_rent)}만원"
-        f"(보증금 {_num(rent.median_deposit)}만원)이고, 최근 12개월 월세 계약 중 "
+        f"{scope or f.name + '의'} 월세 중앙값은 {_num(rent.median_rent)}만원"
+        f"(보증금 {_num(rent.median_deposit)}만원)이고, {period} "
+        f"{scope + ' ' if scope else ''}월세 계약 중 "
         f"{round(rent.budget_fit_share * 100)}%가 예산 안입니다.",
         f"{station}까지 걸어서 {round(cm.nearest_walk_min)}분, {trip}",
     ]
@@ -298,7 +315,8 @@ def fetch_area_facts(
         if fallback is not None:
             rent_p50, dep_p50 = float(rent), float(dep)
             rate = meta.rate_pct
-            # 전환율로 환산한 중앙값(월세 중앙값 + 보증금 중앙값 × 전환율 / 12)
+            # 중앙값끼리 환산한 값(월세 중앙값 + 보증금 중앙값 × 전환율 / 12). 계약별 환산값의
+            # 중앙값이 아니다(rent_stats에는 중앙값만 미리 계산돼 있다).
             converted = None if rate is None else rent_p50 + dep_p50 * rate / 1200
             rent_facts = RentFacts(n, float(share), rent_p50, dep_p50, converted, fallback)
         facts[code] = AreaFacts(code, name, rent_facts, amenity, transit, dict(counts or {}))
