@@ -9,7 +9,8 @@ uv run python -m sari.data.amenity load-bus <스냅샷 폴더>       # bus_stop 
 실패는 조용히 넘기지 않는다(종료 코드 1).
 - 버린 행 비율이 한도(--max-drop-share, 기본 5%)를 넘으면 아무것도 쓰지 않고 ValueError.
 - 행 수 급감으로 보류된 단위가 있으면 나머지 단위를 커밋한 뒤 LoadHeldError.
-- amenity 첫 적재에서 들어온 행이 없거나 unknown_category가 50%를 넘으면 아무것도 쓰지 않고
+- amenity 첫 적재에서 들어온 행이 없거나 invalid_code(개편 형식이 아닌 업종코드)가 50%를 넘으면
+  아무것도 쓰지 않고
   ValueError. 들어온 행이 0인 카테고리는 경고한다.
 """
 
@@ -64,10 +65,16 @@ _BY_MIDCLASS = {  # 소분류코드 앞 4자리(중분류) → 상권업종중�
 }
 
 
+def _is_2023_code(code: str) -> bool:
+    """개편 소분류 형식 "영문 1 + 숫자 5". 아니면 업종코드 체계가 다른 파일이다."""
+    code = code.strip()
+    return len(code) == 6 and code[0].isascii() and code[0].isalpha() and code[1:].isdigit()
+
+
 def _mapping(code: str) -> tuple[str, tuple[str | None, str]] | None:
     """(대조할 분류명 열 'sub'|'mid', (카테고리, 기대 분류명)). 모르는 코드는 None."""
     code = code.strip()
-    if len(code) != 6 or not (code[0].isascii() and code[0].isalpha() and code[1:].isdigit()):
+    if not _is_2023_code(code):
         return None
     if code in _BY_SUBCLASS:
         return "sub", _BY_SUBCLASS[code]
@@ -164,9 +171,12 @@ SBIZ_COLUMNS = {
 
 def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
     """매핑한 코드의 분류명이 파일과 다르면(코드표가 틀렸거나 분류가 또 바뀜) ValueError."""
-    mismatches = set()
+    mismatches, invalid = set(), Counter()
 
     def classify(rec: dict[str, str]) -> str | None:
+        if not _is_2023_code(rec["code"]):
+            invalid["invalid_code"] += 1
+            return None
         found = _mapping(rec["code"])
         if found is None or found[1][0] is None:
             return None
@@ -176,7 +186,12 @@ def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
             mismatches.add((rec["code"].strip()[: 6 if column == "sub" else 4], expected, actual))
         return category
 
-    result = _parse(raw, SBIZ_COLUMNS, classify)
+    rows, dropped = _parse(raw, SBIZ_COLUMNS, classify)
+    # _parse는 classify가 None이면 모두 unknown_category로 센다. 형식이 틀린 코드는 따로 뺀다.
+    dropped = Counter(dropped)
+    dropped.subtract({"unknown_category": invalid["invalid_code"]})
+    dropped.update(invalid)
+    result = rows, {reason: n for reason, n in dropped.items() if n}
     if mismatches:
         listed = ", ".join(f"{c}: 기대 '{e}', 파일 '{a}'" for c, e, a in sorted(mismatches))
         raise ValueError(f"업종코드 매핑이 파일의 분류명과 다르다 — {listed}")
@@ -225,8 +240,9 @@ _TARGETS = {
 }
 
 
-# 첫 적재에서 6개 카테고리 밖(unknown_category) 행이 이 비율을 넘으면 업종코드 체계가 다르다고 본다.
-MAX_UNKNOWN_SHARE_FIRST_LOAD = 0.5
+# 첫 적재에서 형식이 틀린 업종코드(invalid_code)가 이 비율을 넘으면 코드 체계가 다르다고 본다.
+# 형식이 맞는 범위 밖 업종(unknown_category, 실파일의 대부분)은 세지 않는다.
+MAX_INVALID_SHARE_FIRST_LOAD = 0.5
 
 
 def _check_first_amenity_load(
@@ -240,11 +256,11 @@ def _check_first_amenity_load(
         return
     if not sum(incoming.values()):
         raise ValueError(f"{SBIZ_SOURCE}: 첫 적재인데 들어온 행이 없다 — {dict(dropped)}")
-    unknown = dropped.get("unknown_category", 0)
-    if unknown / parsed > MAX_UNKNOWN_SHARE_FIRST_LOAD:
+    invalid = dropped.get("invalid_code", 0)
+    if invalid / parsed > MAX_INVALID_SHARE_FIRST_LOAD:
         raise ValueError(
-            f"{SBIZ_SOURCE}: 첫 적재인데 unknown_category {unknown}/{parsed}"
-            f"({unknown / parsed:.0%})가 {MAX_UNKNOWN_SHARE_FIRST_LOAD:.0%}를 넘는다."
+            f"{SBIZ_SOURCE}: 첫 적재인데 invalid_code {invalid}/{parsed}"
+            f"({invalid / parsed:.0%})가 {MAX_INVALID_SHARE_FIRST_LOAD:.0%}를 넘는다."
             " 업종코드 체계를 확인한다"
         )
 
