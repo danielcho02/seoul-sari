@@ -351,7 +351,8 @@ def test_route_legs_reconstruct_the_chosen_path_with_display_names():
     json.dumps(legs, ensure_ascii=False, allow_nan=False)  # API 응답에 그대로 싣는다
 
 
-@pytest.mark.parametrize("dest_km", [1.0, 10.0], ids=["walking-wins", "no-station-near-dest"])
+# no-station-near-dest: 목적지 1.5km 안에 역이 없고 도보 2W ≈ 35분은 상한 안이다.
+@pytest.mark.parametrize("dest_km", [1.0, -1.5], ids=["walking-wins", "no-station-near-dest"])
 def test_walk_only_result_is_a_single_walk_leg(dest_km):
     graph = _named_graph()
     dong = DongWalk(lat=_lat(0.5), lng=LNG, stations=(("nak", 0.5 * W),), nearest_km=0.5)
@@ -389,6 +390,9 @@ def test_route_legs_match_commute_minutes_for_every_dong_on_seoul_sized_graph():
         all_legs = route_legs(graph, batch, batch.dongs)
         for code, result in batch.dongs.items():
             legs = all_legs[code]
+            if result.mode == "unreachable":
+                assert (legs, result.minutes) == ([], math.inf)
+                continue
             assert math.fsum(leg["minutes"] for leg in legs) == pytest.approx(result.minutes)
             if result.mode == "walk_only":
                 assert [leg["mode"] for leg in legs] == ["walk"]
