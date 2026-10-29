@@ -196,6 +196,9 @@ class CommuteMeta(BaseModel):
         description="목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다"
     )
     walk_only: int = Field(description="돌려준 동 중 걷는 편이 가장 빠른 동의 수")
+    unreachable: int = Field(
+        description="지하철로 닿지 않고 도보도 상한을 넘어 통근을 못 재서 뺀 행정동 수(전체 기준)"
+    )
 
 
 class AreaMeta(BaseModel):

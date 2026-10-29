@@ -277,9 +277,10 @@ def test_destination_without_nearby_station_is_visible(api):
 
     assert areas
     assert {a["commute"]["mode"] for a in areas} == {"walk_only"}
+    unreachable = commute_minutes(GRAPH, DAEHAK["lat"], DAEHAK["lng"], COMMUTE.dongs).unreachable
     assert body["meta"]["commute"] == {
         "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas),
-        "unreachable": 0,
+        "unreachable": unreachable,  # 도보 상한을 넘는 먼 동은 뺀다. S2b 배치 값 그대로다
     }  # fmt: skip
     assert all("목적지까지 걸어서" in a["reason"]["text"] for a in areas)
     for a in areas:  # 도보만이면 walk leg 하나
