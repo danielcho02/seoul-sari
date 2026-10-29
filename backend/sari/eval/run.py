@@ -266,20 +266,30 @@ def write_results(
         (out / name).write_text(text, encoding=encoding, newline="")
 
 
+def _git(*args: str) -> str:
+    return subprocess.run(  # noqa: S603 - 고정 인자, 셸 없음
+        ["git", *args],  # noqa: S607 - PATH의 git
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    ).stdout
+
+
 def git_sha() -> str:
-    """실행한 코드의 커밋. git이 없거나 저장소 밖이면 "unknown"(실행은 막지 않는다)."""
+    """실행한 코드의 커밋(작업 트리에 커밋 안 한 변경이 있으면 끝에 -dirty).
+
+    git이 없거나 저장소 밖이면 "unknown"이고 실행은 막지 않는다.
+    """
     try:
-        done = subprocess.run(  # noqa: S603 - 고정 인자, 셸 없음
-            ["git", "rev-parse", "HEAD"],  # noqa: S607 - PATH의 git
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        )
+        sha = _git("rev-parse", "HEAD").strip()
+        dirty = _git("status", "--porcelain").strip()
     except (OSError, subprocess.SubprocessError):
         return "unknown"
-    return done.stdout.strip() or "unknown"
+    if not sha:
+        return "unknown"
+    return f"{sha}-dirty" if dirty else sha
 
 
 def _heldout_logged(digest: str) -> bool:
@@ -295,6 +305,21 @@ def _log_heldout(digest: str, out: Path, sha: str) -> None:
         f.write(f"{digest}\t{stamp}\t{out}\t{sha}\n")
 
 
+def _claim_heldout(digest: str) -> None:
+    """검증용 시작 표식을 배타적으로 만든다. 겹쳐 시작한 두 번째 실행은 계산 전에 멈춘다.
+
+    표식은 지우지 않는다. 계산 중 실패해 결과가 없으면 사람이 확인하고 지운 뒤 다시 돌린다.
+    """
+    marker = HELDOUT_LOG.parent / f"heldout-{digest}.started"
+    try:
+        with marker.open("x", encoding="utf-8") as f:
+            f.write(datetime.now(UTC).isoformat(timespec="seconds") + "\n")
+    except FileExistsError:
+        raise SystemExit(
+            f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다"
+        ) from None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m sari.eval.run")
     parser.add_argument("--split", choices=("tuning", "heldout"), required=True)
@@ -308,6 +333,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             f"검증용 결과가 이미 있다({args.out} 또는 {HELDOUT_LOG}). 검증용은 한 번만 돌린다"
         )
+    if args.split == "heldout" and digest == protocol.HELDOUT_SEED_SHA256:
+        _claim_heldout(digest)  # 틀린 시드는 표식을 남기지 않고 generate가 거부한다
     graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
     walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:

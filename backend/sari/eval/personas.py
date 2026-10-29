@@ -1,8 +1,8 @@
 """페르소나 생성(D6: 하드 조건만, 선호 가중치 없음)과 조정용·검증용 시드 분리.
 
 예산은 통계 기간의 실제 신규 월세 계약 한 건(면적 구간·보증금·월세)을 시드로 뽑아 그대로 상한으로
-쓴다. 목적지는 사전 등록한 역 순서의 3·6·9…번째를 검증용 전용으로 떼어 두고(조정용은 나머지만
-본다), 분할의 역들을 시드로 섞은 뒤 차례로 돌려 고르게 나눈다.
+쓴다. 목적지는 사전 등록한 공간 묶음 가운데 검증용 묶음을 떼어 두고(조정용은 나머지만 본다, 검증용
+역은 조정용 역에서 2km 이상), 분할의 역들을 시드로 섞은 뒤 차례로 돌려 고르게 나눈다.
 random의 sample·choice는 파이썬 버전이 바뀌면 결과가 달라질 수 있어 재현은 Python 3.12 기준이다.
 """
 
@@ -14,12 +14,13 @@ from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from sari.commute.build import SEOUL_BBOX
+from sari.commute.calc import haversine_km
 from sari.commute.graph import Graph, Station
 from sari.commute.sources import normalize_name
+from sari.eval import protocol
 
 Split = Literal["tuning", "heldout"]
 HELDOUT_MIN_SEED = 2**40
-HELDOUT_EVERY = 3  # 목적지 순서의 3·6·9…번째(0부터 세면 2, 5, 8…)는 검증용 전용
 
 
 @dataclass(frozen=True)
@@ -71,13 +72,34 @@ def heldout_destinations(destinations: Sequence[Station]) -> list[Station]:
     return _split_destinations("heldout", destinations)
 
 
+def _is_heldout(station: Station) -> bool:
+    clusters = protocol.DESTINATION_CLUSTERS
+    held = {normalize_name(n) for c in protocol.HELDOUT_CLUSTERS for n in clusters[c]}
+    return normalize_name(station.name) in held
+
+
 def _split_destinations(split: str, destinations: Sequence[Station]) -> list[Station]:
-    want_heldout = split == "heldout"
-    return [
-        d
-        for i, d in enumerate(destinations)
-        if (i % HELDOUT_EVERY == HELDOUT_EVERY - 1) == want_heldout
-    ]
+    return [d for d in destinations if _is_heldout(d) == (split == "heldout")]
+
+
+def min_split_gap_km(destinations: Sequence[Station]) -> float:
+    """검증용 역과 조정용 역 사이 직선거리의 최솟값(한쪽이 비면 무한대)."""
+    held = _split_destinations("heldout", destinations)
+    tune = _split_destinations("tuning", destinations)
+    gaps = [haversine_km(h.lat, h.lng, t.lat, t.lng) for h in held for t in tune]
+    return min(gaps, default=float("inf"))
+
+
+def _check_split_gap(destinations: Sequence[Station]) -> None:
+    gap = protocol.HELDOUT_MIN_GAP_KM
+    if min_split_gap_km(destinations) < gap:  # 조정이 검증용 이웃 역을 사실상 조정한다
+        close = sorted(
+            f"{h.name}–{t.name}"
+            for h in _split_destinations("heldout", destinations)
+            for t in _split_destinations("tuning", destinations)
+            if haversine_km(h.lat, h.lng, t.lat, t.lng) < gap
+        )
+        raise ValueError(f"검증용 역이 조정용 역과 {gap}km 안이다(묶음을 고친다): {close}")
 
 
 def resolve_destinations(graph: Graph, names: Iterable[str]) -> list[Station]:
@@ -115,6 +137,7 @@ def generate(
 ) -> list[Persona]:
     """split·seed가 같으면 같은 페르소나를 낸다. 조정용은 검증용 시드·목적지를 쓰지 않는다."""
     _check_seed(split, seed, heldout_sha256)
+    _check_split_gap(destinations)
     destinations = _split_destinations(split, destinations)
     if not destinations or not budgets or not max_commute_choices:
         raise ValueError("목적지·예산·최대 통근 후보가 비어 있다")
