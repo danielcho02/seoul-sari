@@ -309,27 +309,30 @@ def compute_dong_scores(
 
     서울 전체에 자료가 없는 카테고리(inactive)는 개수를 null로 두고 inputs_version에 남긴다.
     자료가 있는 카테고리가 하나도 없으면 amenity_score는 NULL이다.
-    """
-    _check_inputs(conn, stations, expected_dongs)
-    points = _dong_rep_points(conn)
-    measured = measure_points(conn, points, stations)
-    reference = sort_reference(
-        {c: [m.counts.get(c, 0) for m in measured.values()] for c in CATEGORIES}
-    )
-    active = _active(reference)
-    inactive = [c for c in CATEGORIES if c not in active]
-    snapshots = conn.execute(
-        "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
-        " WHERE source = ANY(%s) GROUP BY source ORDER BY source",
-        ([SBIZ_SOURCE, BUS_FILE_SOURCE],),
-    ).fetchall()
-    version = ";".join(
-        [f"stations={station_version}"]
-        + [f"{s}={v}" for s, v in snapshots]
-        + [f"inactive={','.join(inactive)}"]
-    )
 
+    입력 SELECT보다 먼저 트랜잭션을 연다(적재기와 같은 규칙). 열린 트랜잭션 없이 부르면 교체가
+    커밋되고, 호출자 트랜잭션 안이면 SAVEPOINT라 커밋은 호출자 몫이다.
+    """
     with conn.transaction():
+        _check_inputs(conn, stations, expected_dongs)
+        points = _dong_rep_points(conn)
+        measured = measure_points(conn, points, stations)
+        reference = sort_reference(
+            {c: [m.counts.get(c, 0) for m in measured.values()] for c in CATEGORIES}
+        )
+        active = _active(reference)
+        inactive = [c for c in CATEGORIES if c not in active]
+        snapshots = conn.execute(
+            "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
+            " WHERE source = ANY(%s) GROUP BY source ORDER BY source",
+            ([SBIZ_SOURCE, BUS_FILE_SOURCE],),
+        ).fetchall()
+        version = ";".join(
+            [f"stations={station_version}"]
+            + [f"{s}={v}" for s, v in snapshots]
+            + [f"inactive={','.join(inactive)}"]
+        )
+
         conn.execute("DELETE FROM dong_score")
         with conn.cursor() as cur:
             cur.executemany(
@@ -376,8 +379,13 @@ def score_points(
             f"점 {len(points)}개를 한 번에 낼 수 없다. {MAX_POINTS_PER_CALL}개씩 나눠서 부른다"
         )
     stored = conn.execute("SELECT amenity_counts FROM dong_score").fetchall()
-    if not stored:
-        raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
+    dongs = conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0]
+    # 대표점을 옮긴 동은 행이 지워진다. 빠진 동이 있으면 백분위 기준이 치우친다.
+    if not stored or len(stored) != dongs:
+        raise ValueError(
+            f"dong_score {len(stored)}행이 adm_dong {dongs}개 동과 다르다."
+            " compute_dong_scores를 다시 실행한다"
+        )
     # 자료가 없던 카테고리는 null로 저장돼 있다. 0으로 읽으면 기준 분포가 모두 0이라 빠진다.
     reference = sort_reference({c: [row[0].get(c) or 0 for row in stored] for c in CATEGORIES})
     return {
