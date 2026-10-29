@@ -18,10 +18,10 @@ def test_health_db_returns_postgis_version(migrated_db, monkeypatch):
     res = client.get("/health/db")
 
     assert res.status_code == 200
+    # 공개 응답에는 상태와 PostGIS 버전(plan S1a 수락 기준)만 둔다. 행 수는 내보내지 않는다.
+    assert res.json().keys() == {"status", "postgis"}
     assert res.json()["status"] == "ok"
     assert res.json()["postgis"].startswith("3.")
-    # 적재 전에도 200이다. 행정동 수는 상태 판단이 아니라 보고용이다.
-    assert res.json()["adm_dong"] == 0
 
 
 def test_health_db_reports_an_unmigrated_database(empty_db, monkeypatch):
