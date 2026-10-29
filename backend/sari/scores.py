@@ -22,6 +22,7 @@ import psycopg
 
 from sari.data.adm_dong import EXPECTED_DONGS
 from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, SBIZ_SOURCE
+from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
 
@@ -379,7 +380,7 @@ def score_points(
             f"점 {len(points)}개를 한 번에 낼 수 없다. {MAX_POINTS_PER_CALL}개씩 나눠서 부른다"
         )
     stored = conn.execute("SELECT amenity_counts FROM dong_score").fetchall()
-    dongs = conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0]
+    dongs = fetch_one(conn, "SELECT count(*) FROM adm_dong")[0]
     # 대표점을 옮긴 동은 행이 지워진다. 빠진 동이 있으면 백분위 기준이 치우친다.
     if not stored or len(stored) != dongs:
         raise ValueError(
