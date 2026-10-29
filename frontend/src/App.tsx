@@ -1,60 +1,289 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { mockClient } from './api/mockClient'
+import type { AreaClient, AreaRequest } from './api/types'
+import ConditionForm from './components/ConditionForm'
+import DataGuide from './components/DataGuide'
+import HealthStatus from './components/HealthStatus'
+import InputScreen from './components/InputScreen'
+import { PhotoCredits } from './components/Media'
+import Sheet from './components/Sheet'
+import type { MapDestination } from './components/SeoulMap'
+import Stage, { type ResultView } from './components/Stage'
+import { useRecommendation, type RecommendationState } from './hooks/useRecommendation'
+import { INITIAL_FORM, toRequest, validateForm, type FormValues } from './lib/form'
+import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
+import { priorityLabel } from './lib/presets'
+import { sortAreas, type SortKey } from './lib/rank'
+import { suggestRelaxations, type Suggestion } from './lib/relax'
 
-// 배포본은 빌드 때 API URL을 받는다. 비어 있으면 같은 출처(로컬 Vite 프록시)로 부른다.
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
-const HEALTH_TIMEOUT_MS = 10_000
+// 화면 전환은 URL이 아니라 메모리 상태다. 브라우저 뒤로 가기만 history 상태로 받는데,
+// 상태에는 단계 이름 하나만 넣는다. 목적지(좌표·역 이름)는 URL·history·저장소 어디에도 두지 않는다.
+const HISTORY_KEY = 'seoulSari'
+type Step = 'input' | 'results' | 'detail'
+const stepOf = (state: unknown): Step | null =>
+  typeof state === 'object' && state !== null && HISTORY_KEY in state ? (state as Record<string, Step>)[HISTORY_KEY] : null
+const pushStep = (step: Step) => window.history.pushState({ [HISTORY_KEY]: step }, '')
 
-type Health =
-  | { state: 'loading' }
-  | { state: 'ok' }
-  | { state: 'error'; message: string }
+// 조건 시트에서 고치면 잠깐 기다렸다가 다시 찾는다(타자 칠 때마다 부르지 않게).
+const RERUN_MS = 300
+// 결과가 이 수 이하이면 목록 아래에도 조건 넓히기를 보여 준다.
+const PARTIAL_MAX = 2
 
-function errorMessage(error: unknown): string {
-  if (error instanceof DOMException && error.name === 'TimeoutError') return '응답 시간 초과'
-  return error instanceof Error ? error.message : '알 수 없는 오류'
+interface Props {
+  // S5b에서 실제 API 클라이언트를 넘긴다(추천과 후보 수를 함께). 기본값은 목업이다.
+  client?: AreaClient
 }
 
-const STATUS_TEXT: Record<Health['state'], string> = {
-  loading: 'API 확인 중…',
-  ok: 'API 정상',
-  error: '',
+// "서울대입구역 (2호선)" → "서울대입구역"
+const placeName = (label: string) => label.replace(/\s*\(.*\)$/, '')
+
+// "서울대입구역 · 1000/60 · 40분 · 가격 우선"
+function summary(v: FormValues): string {
+  const place = v.destination ? placeName(v.destination.label) : '목적지'
+  return `${place} · ${v.maxDeposit}/${v.maxRent} · ${v.maxCommute}분 · ${priorityLabel(v.weights)}`
 }
 
-export default function App() {
-  const [health, setHealth] = useState<Health>({ state: 'loading' })
+// 다시 찾을지 비교하는 열쇠. 중요도도 넣는다: 서버가 가중합 순으로 자른 상위 N이 중요도에 따라 달라진다.
+const filterKey = (r: AreaRequest) => JSON.stringify(r)
+
+export default function App({ client = mockClient }: Props) {
+  const { state, submit, retry } = useRecommendation(client.recommend)
+  const count = client.countCandidates
+  const [values, setValues] = useState<FormValues>(INITIAL_FORM)
+  const [screen, setScreen] = useState<'input' | 'results'>('input')
+  // 결과·상세에서 새로고침했으면 입력부터 다시 한다는 것을 한 번 알려 준다.
+  const [reloadNote, setReloadNote] = useState(() => {
+    const step = stepOf(window.history.state)
+    return step === 'results' || step === 'detail'
+  })
+  const [sheet, setSheet] = useState<'conditions' | 'guide' | null>(null)
+  const [view, setView] = useState<ResultView>('list')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [railHover, setRailHover] = useState<string | null>(null)
+  const [mapHover, setMapHover] = useState<string | null>(null)
+  const [level, setLevel] = useState<FocusLevel>('dong')
+  const [preview, setPreview] = useState<FocusLevel | null>(null)
+  const [sort, setSort] = useState<SortKey>('score')
+  // 선택 없이 "전체 보기"를 누르면 결과 범위 대신 서울 전체를 보여 준다.
+  const [cityView, setCityView] = useState(false)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const lastSent = useRef('')
+  const [sentDest, setSentDest] = useState<MapDestination | null>(null)
+
+  // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
+  const areas = useMemo(() => (state.status === 'success' ? state.areas : []), [state])
+  const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
+  const selected = areas.find((a) => a.adm_cd10 === selectedId)
+  // 조건 넓히기 칩은 클라이언트에 후보 수를 물어 채운다. 결과가 올 때마다 한 번, 그 결과를 낸 조건(sentValues)에서 넓혀 센다.
+  // 칩은 그 칩을 센 결과와 같을 때만 보이고, null은 아직 세는 중이다. 실패한 칩은 보이지 않는다.
+  const sentValues = useRef<FormValues>(INITIAL_FORM)
+  const [counted, setCounted] = useState<{ state: RecommendationState; items: Suggestion[] } | null>(null)
+  const needsCount = state.status === 'success' && state.areas.length <= PARTIAL_MAX
+  const suggestions = !needsCount ? [] : counted?.state === state ? counted.items : null
+  useEffect(() => {
+    if (state.status !== 'success' || state.areas.length > PARTIAL_MAX) return
+    const controller = new AbortController()
+    const settle = (items: Suggestion[]) => !controller.signal.aborted && setCounted({ state, items })
+    // 칩마다의 실패는 allSettled가 받는다. 거부로 오는 것은 넓히기 단계 자체의 오류(예: count가 동기로 throw)다.
+    // 칩 없이 다 센 것으로 두어 '조건 바꾸기'를 보인다. console에는 남기지 않는다(오류에 목적지가 섞일 수 있어 privacy.test가 막는다).
+    suggestRelaxations(sentValues.current, state.areas.length, count, controller.signal).then(settle, () => settle([]))
+    return () => controller.abort()
+  }, [state, count])
+  // 우선순위: 상세 패널에서 미리 보는 단계 > 결과 목록 hover > 선택한 동의 고정 단계 > 결과 범위.
+  const focus: MapFocus =
+    selected && preview
+      ? focusOf(selected, preview)
+      : railHover
+        ? { level: 'dong', code: railHover }
+        : selected
+          ? focusOf(selected, level)
+          : areas.length && !cityView
+            ? { level: 'areas', codes: areas.map((a) => a.adm_cd10) }
+            : { level: 'seoul' }
 
   useEffect(() => {
-    const controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HEALTH_TIMEOUT_MS)])
-    fetch(`${API_BASE}/health`, { signal })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const body: unknown = await res.json()
-        const isOk = typeof body === 'object' && body !== null && 'status' in body && body.status === 'ok'
-        if (!isOk) throw new Error('예상하지 못한 응답')
-        setHealth({ state: 'ok' })
-      })
-      .catch((error: unknown) => {
-        // 언마운트(StrictMode 포함)로 취소한 요청은 상태를 바꾸지 않는다.
-        if (controller.signal.aborted) return
-        setHealth({ state: 'error', message: errorMessage(error) })
-      })
-    return () => controller.abort()
+    window.history.replaceState({ [HISTORY_KEY]: 'input' }, '')
+    const onPop = (e: PopStateEvent) => {
+      const step = stepOf(e.state)
+      setSelectedId(null)
+      setPreview(null)
+      setSheet(null)
+      setScreen(step === 'results' || step === 'detail' ? 'results' : 'input')
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
   }, [])
 
+  // 요청이 끝나면 결과 제목으로 초점을 옮긴다. 조건 시트(모달)가 열려 있으면 그 안의 초점을 그대로 둔다.
+  const sheetOpen = useRef(false)
+  useEffect(() => {
+    sheetOpen.current = sheet !== null
+  }, [sheet])
+  useEffect(() => {
+    if (sheetOpen.current) return
+    if (state.status === 'success' || state.status === 'error') heading.current?.focus()
+  }, [state])
+
+  const run = useCallback(
+    (request: AreaRequest, label: string, sent: FormValues) => {
+      lastSent.current = filterKey(request)
+      sentValues.current = sent
+      // 지도의 목적지 핀은 결과를 낸 요청의 목적지다(고치는 중인 입력값이 아니라).
+      setSentDest({ name: placeName(label), ...request.destination })
+      setSelectedId(null)
+      setCityView(false)
+      if (stepOf(window.history.state) === 'detail') window.history.replaceState({ [HISTORY_KEY]: 'results' }, '')
+      submit(request)
+    },
+    [submit],
+  )
+
+  // 결과 화면에서 조건을 고치면(시트) 곧바로 다시 찾는다.
+  useEffect(() => {
+    if (screen !== 'results' || Object.keys(validateForm(values)).length) return
+    const request = toRequest(values)
+    if (filterKey(request) === lastSent.current) return
+    const timer = setTimeout(() => run(request, values.destination?.label ?? '', values), RERUN_MS)
+    return () => clearTimeout(timer)
+  }, [values, screen, run])
+
+  function start(request: AreaRequest) {
+    run(request, values.destination?.label ?? '', values)
+    setReloadNote(false)
+    setSheet(null)
+    if (screen === 'input') {
+      setScreen('results')
+      pushStep('results')
+    }
+  }
+
+  function backToInput() {
+    const step = stepOf(window.history.state)
+    if (step === 'detail') window.history.go(-2)
+    else if (step === 'results') window.history.back()
+    else setScreen('input')
+  }
+
+  function select(admCd10: string) {
+    setSelectedId(admCd10)
+    setLevel('dong')
+    setPreview(null)
+    if (stepOf(window.history.state) !== 'detail') pushStep('detail')
+  }
+
+  function closeDetail() {
+    setPreview(null)
+    if (stepOf(window.history.state) === 'detail') window.history.back()
+    else setSelectedId(null)
+  }
+
+  function apply(suggestion: Suggestion) {
+    setValues(suggestion.values)
+    run(toRequest(suggestion.values), suggestion.values.destination?.label ?? '', suggestion.values)
+  }
+
   return (
-    <main className="shell">
-      <h1>seoul-sari</h1>
-      <p className="tagline">예산·통근·생활편의로 고르는 서울 동네 추천</p>
-      {/* 상태 영역은 계속 두고 글자만 바꿔야 스크린 리더가 변화를 읽는다. */}
-      <p role="status" className={health.state === 'ok' ? 'badge badge-ok' : undefined}>
-        {STATUS_TEXT[health.state]}
-      </p>
-      {health.state === 'error' && (
-        <p role="alert" className="badge badge-error">
-          API 연결 실패: {health.message}
-        </p>
+    <div className={`app on-${screen}`}>
+      <a className="skip-link" href="#main">
+        본문으로 건너뛰기
+      </a>
+      <header className="topbar">
+        <h1 className="wordmark">
+          {/* 로고 A(docs/design/logo/a-lockup-*.svg). 글자는 currentColor(--text), 노선은 --accent라 밝은·어두운 화면을 토큰이 바꾼다. */}
+          <svg className="logo" viewBox="0 0 121.43 40" aria-hidden="true" focusable="false">
+            <g fill="none" strokeWidth="2.86" strokeLinecap="round" strokeLinejoin="round">
+              <path stroke="currentColor" d="M9.29 7.14L1.43 38.57M7.5 14.29L17.14 38.57M25.71 7.14V38.57M20 22.86H25.71M32.86 18.57H58.57M45.71 18.57V21.43M34.29 27.14H57.14V32.86H34.29V38.57H57.14M72.14 7.14L65.71 21.43M70.21 11.43L78.57 21.43M87.14 7.14V21.43M87.14 14.29H92.86M65.71 27.14H87.14V32.86H65.71V38.57H87.14M120 7.14V38.57" />
+              <path stroke="var(--accent)" d="M48.24 6.76L53.57 1.43H90L102.09 13.52M42.14 9.29a3.57 3.57 0 1 0 7.14 0a3.57 3.57 0 1 0 -7.14 0M100 18.57a7.14 7.14 0 1 0 14.29 0a7.14 7.14 0 1 0 -14.29 0" />
+            </g>
+          </svg>
+          <span className="sr-only">서울살이 seoul-sari</span>
+        </h1>
+        {client.isSample && (
+          <p className="sample-flag" role="note" aria-label="예시 데이터">
+            예시 데이터 <span aria-hidden="true">—</span> 실제 시세 아님
+          </p>
+        )}
+        <div className="segmented" role="group" aria-label="추천 대상">
+          <span className="seg is-on" aria-current="page">
+            동네 추천
+          </span>
+          <button type="button" className="seg" disabled>
+            건물 추천 <small>준비 중</small>
+          </button>
+        </div>
+      </header>
+
+      {screen === 'input' ? (
+        <InputScreen values={values} onChange={setValues} onSubmit={start} busy={state.status === 'loading'} reloadNote={reloadNote} />
+      ) : (
+        <Stage
+          state={state}
+          areas={areas}
+          sorted={sorted}
+          sort={sort}
+          selected={selected}
+          hoveredId={railHover ?? mapHover}
+          focus={focus}
+          level={preview ?? level}
+          summary={summary(values)}
+          destination={sentDest}
+          suggestions={suggestions}
+          isSample={client.isSample}
+          view={view}
+          headingRef={heading}
+          onBack={backToInput}
+          onEditConditions={() => setSheet('conditions')}
+          onOpenGuide={() => setSheet('guide')}
+          onView={setView}
+          onSort={setSort}
+          onSelect={select}
+          onRailHover={setRailHover}
+          onMapHover={setMapHover}
+          onClearZoom={() => (selected ? setLevel('seoul') : setCityView(true))}
+          onCloseDetail={closeDetail}
+          onPreviewLevel={setPreview}
+          onLockLevel={(lv) => {
+            setLevel(lv)
+            setPreview(null)
+          }}
+          onRetry={retry}
+          onApply={apply}
+        />
       )}
-    </main>
+
+      <footer className="foot">
+        <p className="legal">
+          {/* 예시 데이터일 때는 실거래 기반이라고 쓰지 않는다. */}
+          {!client.isSample && <><span>과거 실거래 기반 추정 시세(관리비 별도)</span> · </>}
+          <span>통근시간은 지하철 기준</span>
+        </p>
+        <details className="photo-credits">
+          <summary>사진 출처</summary>
+          <PhotoCredits />
+        </details>
+        <button type="button" className="text-button" onClick={() => setSheet('guide')}>
+          데이터 안내
+        </button>
+        <HealthStatus />
+      </footer>
+
+      {sheet === 'conditions' && (
+        <Sheet title="조건" onClose={() => setSheet(null)}>
+          <ConditionForm
+            values={values}
+            onChange={setValues}
+            onSubmit={start}
+            busy={state.status === 'loading'}
+            mode="sheet"
+            submitLabel="결과 보기"
+          />
+        </Sheet>
+      )}
+      {sheet === 'guide' && (
+        <Sheet title="데이터 안내" onClose={() => setSheet(null)} className="sheet-wide">
+          <DataGuide meta={state.status === 'success' ? state.meta : null} isSample={client.isSample} />
+        </Sheet>
+      )}
+    </div>
   )
 }

@@ -10,11 +10,11 @@
 ## 확정 기술 스택 (다시 논의하지 않는다)
 
 - 백엔드 API: Python 3.12 + FastAPI → AWS Lambda(Mangum) + API Gateway HTTP API
-- 데이터 파이프라인: Python 3.12(httpx, lxml, pandas, geopandas, pyproj). EventBridge Scheduler → 수집 Lambda → S3 원본 스냅샷(`raw/<출처>/<수집일>/`) → 정제 → DB. 단, data.go.kr 자료는 해외·클라우드 IP 차단 보고가 있어 국내 PC에서 같은 수집 코드로 받아 같은 `raw/` 경로로 올린다(S0 점검 ③ 결과로 확정, `docs/plan.md` 3장)
+- 데이터 파이프라인: Python 3.12(httpx, lxml, pandas, geopandas, pyproj). EventBridge 규칙(SAM `Schedule`, IAM 역할 불필요 — `docs/plan.md` D7) → 수집 Lambda → S3 원본 스냅샷(`raw/<출처>/<수집일>/`) → 정제 → DB. 단, data.go.kr 자료는 해외·클라우드 IP 차단 보고가 있어 국내 PC에서 같은 수집 코드로 받아 같은 `raw/` 경로로 올린다(S0 점검 ③ 결과로 확정, `docs/plan.md` 3장)
 - 통근시간: 지하철 그래프 + 표준 라이브러리 `heapq` 다익스트라(MVP). 버스는 2단계(KTDB GTFS + r5py)
 - DB: Amazon RDS for PostgreSQL + PostGIS
 - AI: scikit-learn(예상 월세 추정), Amazon Bedrock의 Claude 경량 모델(추천 이유 문장 — 계산된 수치만 입력하고, 실패하면 템플릿 문장)
-- 프런트: TypeScript + React + Vite, 카카오맵 JS SDK → S3 + CloudFront 정적 배포
+- 프런트: TypeScript + React + Vite, 카카오맵 JS SDK → S3 정적 배포. S3 웹사이트(HTTP)가 기본이고 CloudFront는 S0 점검 ①이 통과하면 켠다(`docs/plan.md` D7)
 - IaC·CI: AWS SAM, GitHub Actions(PR마다 ruff·pytest·vitest)
 - 도구: uv, ruff, pytest / npm, ESLint, Vitest
 - 구조: `backend/`(API와 배치 잡이 공통 코드를 공유하는 Python 프로젝트 하나), `frontend/`, `infra/`, `docs/`
@@ -37,10 +37,11 @@
 
 ## 명령어
 
-CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --locked`·ruff check·ruff format --check·`uv run pyright sari`·pytest(PostGIS 서비스로 DB 테스트 포함, `--cov-fail-under=80`)·requirements.txt 일치, 프런트 `npm ci`·lint·test·build, 인프라 `sam validate --lint`·`sam build`·API 패키지 크기(240MB 미만). 아래 목록 중 `npm run coverage`(임계값 없음)·개발 서버·`sam deploy`는 CI가 돌리지 않는다. 배포는 `docs/deploy.md`.
+CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --locked --group model`·ruff check·ruff format --check·`uv run pyright sari`·pytest(PostGIS 서비스로 DB 테스트 포함, `--cov-fail-under=80`)·requirements.txt 일치, 프런트 `npm ci`·lint·`npm run coverage`(vitest 임계값 80%)·build·`npm run check:bundle`, 인프라 `sam validate --lint`·`sam build`·API 패키지 크기(240MB 미만). 아래 목록 중 개발 서버·`sam deploy`는 CI가 돌리지 않는다. 배포는 `docs/deploy.md`.
 
-- 백엔드(`backend/`): `uv sync` · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
+- 백엔드(`backend/`): `uv sync --group model`(CI와 같다. 빼면 `sari.model` 테스트가 import 오류) · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
 - DB(로컬): `docker compose up -d db` · `uv run python -m sari.db.migrate` · 행정동 `uv run python -m sari.data.adm_dong fetch|load <스냅샷 폴더>|export-map`, 행정동↔법정동 `uv run python -m sari.data.kikmix fetch|load <스냅샷 폴더>`(adm_dong 다음에). DB 테스트는 `TEST_DATABASE_URL`이 있어야 돈다(`.env.example`). 마이그레이션 파일은 `backend/sari/db/migrations/YYYYMMDDHHMM_설명.sql`(적용기가 모든 파일을 한 트랜잭션에서 돌리므로 `CREATE INDEX CONCURRENTLY`는 쓸 수 없고, `ALTER TYPE ... ADD VALUE`로 더한 값은 같은 실행 안에서 쓸 수 없다)
+- 예상 월세 모델(S7a, 로컬 배치 전용): `uv sync --group model` · `uv run python -m sari.model.rent_model train|evaluate|export --as-of <원본 수집일>`(DB는 `DATABASE_URL`, `--synthetic <seed>`면 합성 데이터). 결과는 `data/derived/rent-model/<수집일>/`. scikit-learn·pandas는 `model` 그룹에만 있고 `requirements.txt`(API Lambda)에는 넣지 않는다. 모델 카드 `docs/eval/rent-model.md`
 - 의존성을 바꾸면: `uv export --no-dev --no-hashes --no-emit-project -o requirements.txt`(SAM 빌드용, CI가 일치를 검사한다)
 - 프런트(`frontend/`): `npm ci` · `npm run lint` · `npm test` · `npm run coverage` · `npm run build` · 개발 서버 `npm run dev`(`/health`를 8000으로 프록시)
 - 인프라(`infra/`): `sam validate --lint` · `sam build` · `sam deploy`

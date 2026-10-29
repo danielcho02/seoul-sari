@@ -42,6 +42,13 @@ def test_snapshot_layout_and_manifest(tmp_path):
     }
 
 
+def test_derived_results_use_the_same_layout_under_derived(tmp_path):
+    folder = _write(tmp_path, area="derived", source="rent-model")
+
+    assert folder == tmp_path / "derived" / "rent-model" / "2026-10-19"
+    assert read_snapshot(folder)[0]["source"] == "rent-model"
+
+
 def test_read_snapshot_returns_manifest_and_bytes(tmp_path):
     folder = _write(tmp_path)
 
@@ -83,6 +90,7 @@ def test_read_snapshot_rejects_tampered_file(tmp_path):
         {"source": "Admdong"},
         {"files": {"../x.json": b"{}"}},
         {"files": {"manifest.json": b"{}"}},
+        {"area": "../raw"},
         {"source": "admdongkor\n"},  # `$`는 끝 줄바꿈 앞에서도 맞는다. 전체 일치로 막는다.
         {"files": {"boundary.geojson\n": b"{}"}},
     ],
