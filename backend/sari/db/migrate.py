@@ -4,7 +4,8 @@
 AWS: VPC 안 Lambda(handler)로 실행한다. RDS는 밖에서 접속할 수 없다.
 
 모든 미적용 파일과 로그인 사용자 설정을 한 트랜잭션에서 돌린다. 그래서 트랜잭션 안에서
-못 쓰는 문(`CREATE INDEX CONCURRENTLY`, `ALTER TYPE ... ADD VALUE` 등)은 마이그레이션에 쓸 수 없다.
+못 쓰는 문(`CREATE INDEX CONCURRENTLY` 등)은 마이그레이션에 쓸 수 없다. `ALTER TYPE ... ADD VALUE`는
+되지만(PG 12+), 새 값은 커밋 전에 쓸 수 없으므로 같은 실행의 뒤 파일에서도 쓰지 않는다.
 """
 
 import hashlib
