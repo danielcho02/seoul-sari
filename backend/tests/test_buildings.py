@@ -41,6 +41,7 @@ from s6a_fixtures import (
 from sari.commute.build import file_sha256
 from sari.commute.calc import dong_station_walk
 from sari.commute.graph import load_graph
+from sari.data import buildings
 from sari.data.adm_dong import LoadHeldError
 from sari.data.apartments import load_apartments
 from sari.data.buildings import (
@@ -50,7 +51,6 @@ from sari.data.buildings import (
     load_buildings,
     station_points,
 )
-from sari.data import buildings
 from sari.data.buildings import main as buildings_main
 from sari.data.rent import load_rent
 from sari.db.migrate import ensure_login_role
@@ -170,8 +170,8 @@ def test_stats_percentiles_match_hand_computation(world):
     # 월세 40·50·60·70, 보증금 500·1000·1000·2000 → percentile_cont(선형 보간)
     assert [float(v) for v in got[:6]] == [47.5, 55, 62.5, 875, 1000, 1250]
     assert got[6:] == (4, date(2026, 5, 10), 2015, *PERIOD)
-    # A2는 구간마다 3·1·1건이라 후보 기준(3건) 미만 구간은 통계를 두지 않는다.
-    assert [(b[0], b[1], float(b[2])) for b in bands] == [("le33", 3, 90)]
+    # A2는 구간마다 4·1·1건이라 후보 기준(3건) 미만 구간은 통계를 두지 않는다.
+    assert [(b[0], b[1], float(b[2])) for b in bands] == [("le33", 4, 95)]
 
 
 def test_display_name_falls_back_to_dong_jibun_and_type(world):
