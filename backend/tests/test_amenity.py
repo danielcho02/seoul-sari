@@ -19,6 +19,7 @@ from sari.data.adm_dong import LoadHeldError
 from sari.data.amenity import (
     BUS_FILE_SOURCE,
     CATEGORIES,
+    MAX_DROP_SHARE,
     SBIZ_SOURCE,
     category_of,
     load_amenity,
@@ -95,7 +96,8 @@ def test_parse_sbiz_drops_and_counts_unknown_and_bad_rows():
     assert [r.source_id for r in rows] == ["s1", "s2", "s6", "s1", "s7"]
     assert rows[0].category == "convenience_store"
     assert (rows[0].lon, rows[0].lat) == (126.98, 37.58)
-    assert dropped == {"unknown_category": 2, "bad_coord": 2, "bad_row": 1}
+    # 주점(I21101)은 형식이 맞는 범위 밖 업종, 옛 코드(Q01A01)는 형식이 틀린 코드다.
+    assert dropped == {"unknown_category": 1, "invalid_code": 1, "bad_coord": 2, "bad_row": 1}
 
 
 def test_parse_sbiz_reads_cp949():
@@ -159,7 +161,8 @@ def test_load_drops_points_outside_seoul_and_reports_counts(migrated_db, tmp_pat
 
     assert stored == (["s1", "s2", "s7"], "2026-06-30", True)
     assert result.dropped == {
-        "unknown_category": 2,
+        "unknown_category": 1,
+        "invalid_code": 1,
         "bad_coord": 2,
         "duplicate_id": 1,
         "outside_seoul": 1,
@@ -198,32 +201,55 @@ def test_drop_share_gate_ignores_out_of_scope_rows_and_allows_the_limit(migrated
     assert result.dropped == {"bad_coord": 1, "unknown_category": 5}
 
 
+OLD_SCHEME_ROWS = [[f"o{i}", "옛코드", "Q01A01", "126.98", "37.58"] for i in range(3)]
+
+
 @pytest.mark.parametrize(
-    ("rows", "message"),
+    ("rows", "share", "message"),
     [
-        # 업종코드 체계가 다른 파일: 모든 행이 unknown_category라 들어올 행이 없다.
-        ([[f"o{i}", "옛코드", "Q01A01", "126.98", "37.58"] for i in range(3)], "들어온 행이 없다"),
-        # 일부만 맞는 파일: 3행 중 2행(67%)이 6개 카테고리 밖이다.
+        # 업종코드 체계가 다른 파일: 기본 한도면 버린 행 비율 관문에서 invalid_code로 멈춘다.
+        (OLD_SCHEME_ROWS, MAX_DROP_SHARE, "invalid_code"),
+        # 관문을 꺼도 첫 적재 관문이 멈춘다: 들어온 행이 없다.
+        (OLD_SCHEME_ROWS, LENIENT, "들어온 행이 없다"),
+        # 일부만 맞는 파일: 3행 중 2행(67%)이 형식이 틀린 코드다.
         (
             [
                 ["s1", "편의점A", "G20405", "126.98", "37.58"],
                 ["o1", "옛코드", "Q01A01", "126.98", "37.58"],
                 ["o2", "옛코드", "Q01A02", "126.98", "37.58"],
             ],
-            "unknown_category",
+            LENIENT,
+            "invalid_code 2/3",
         ),
     ],
 )
-def test_first_load_fails_when_codes_do_not_match(migrated_db, tmp_path, rows, message):
+def test_first_load_fails_when_codes_do_not_match(migrated_db, tmp_path, rows, share, message):
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
         with pytest.raises(ValueError, match=message):
-            load_amenity(conn, _sbiz_snapshot(tmp_path, rows))
+            load_amenity(conn, _sbiz_snapshot(tmp_path, rows), max_drop_share=share)
         written = conn.execute(
             "SELECT (SELECT count(*) FROM amenity), (SELECT count(*) FROM load_unit)"
         ).fetchone()
 
     assert written == (0, 0)
+
+
+def test_first_load_succeeds_when_most_rows_are_valid_out_of_scope_codes(migrated_db, tmp_path):
+    # 실제 서울 파일은 대부분 6개 카테고리 밖 업종(주점·소매·서비스)이다. 첫 적재를 막지 않는다.
+    rows = [
+        ["s1", "편의점A", "G20405", "126.98", "37.58"],
+        ["s2", "카페B", "I21201", "127.00", "37.58"],
+        ["s3", "식당C", "I20101", "127.02", "37.58"],
+        ["s4", "약국D", "G21501", "126.99", "37.58"],
+    ]
+    rows += [[f"bar{i}", "술집", "I21101", "126.98", "37.58"] for i in range(6)]
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        result = load_amenity(conn, _sbiz_snapshot(tmp_path, rows))
+
+    assert result.dropped == {"unknown_category": 6}
+    assert sum(result.loaded.values()) == 4
 
 
 def test_load_warns_for_categories_without_incoming_rows(migrated_db, tmp_path, caplog):
