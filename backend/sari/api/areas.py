@@ -39,7 +39,7 @@ from sari.commute.build import (
     load_dong_walk,
     rep_points,
 )
-from sari.commute.calc import DongWalk, commute_minutes, route_legs
+from sari.commute.calc import CommuteBatch, DongWalk, commute_minutes, route_legs
 from sari.commute.calc import Leg as RouteLeg
 from sari.commute.graph import Graph, parse_graph
 from sari.commute.sources import FRONTEND_LINE_IDS
@@ -242,7 +242,7 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
     meta = AreaMeta(
         rent_period=period,
         sources=_sources(src, computed.isoformat()),
-        commute=_commute_meta(areas, batch.dest_far_from_station),
+        commute=_commute_meta(areas, batch),
         candidates=len(candidates),
         scores_missing=sum(None in r.breakdown.values() for r in ranked),
         empty_reason=empty,
@@ -250,12 +250,13 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
     return AreaEnvelope(success=True, data=AreaData(areas=areas), error=None, meta=meta)
 
 
-def _commute_meta(areas: list[Area], dest_far_from_station: bool) -> CommuteMeta:
+def _commute_meta(areas: list[Area], batch: CommuteBatch) -> CommuteMeta:
     """도보만으로 계산된 결과가 지하철 값처럼 보이지 않게 meta에 드러낸다."""
     return CommuteMeta(
         mode="subway",
-        dest_far_from_station=dest_far_from_station,
+        dest_far_from_station=batch.dest_far_from_station,
         walk_only=sum(a.commute.mode == "walk_only" for a in areas),
+        unreachable=batch.unreachable,
     )
 
 

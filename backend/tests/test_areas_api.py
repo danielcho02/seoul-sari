@@ -1,8 +1,10 @@
 """S4 POST /v1/recommendations/areas: 계약, 페르소나 하드 필터, 빈 결과, 입력 검증, 보안."""
 
 import copy
+import dataclasses
 import json
 import logging
+import math
 import statistics
 import time
 from typing import get_args
@@ -99,6 +101,7 @@ def test_contract_spells_out_error_codes_and_non_null_fields():
         "mode",
         "dest_far_from_station",
         "walk_only",
+        "unreachable",
     }
     assert schemas["Commute"]["properties"]["mode"]["enum"] == ["subway", "walk_only"]
     assert "legs" in schemas["Commute"]["required"]
@@ -274,13 +277,36 @@ def test_destination_without_nearby_station_is_visible(api):
 
     assert areas
     assert {a["commute"]["mode"] for a in areas} == {"walk_only"}
+    unreachable = commute_minutes(GRAPH, DAEHAK["lat"], DAEHAK["lng"], COMMUTE.dongs).unreachable
     assert body["meta"]["commute"] == {
-        "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas)
+        "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas),
+        "unreachable": unreachable,  # 도보 상한을 넘는 먼 동은 뺀다. S2b 배치 값 그대로다
     }  # fmt: skip
     assert all("목적지까지 걸어서" in a["reason"]["text"] for a in areas)
     for a in areas:  # 도보만이면 walk leg 하나
         _check_legs(a)
         assert len(a["commute"]["legs"]) == 1
+
+
+def test_unreachable_dongs_are_dropped_and_counted_in_meta(api, monkeypatch):
+    # S2b는 지하철로 닿지 않고 도보도 상한을 넘는 동을 mode=unreachable(minutes=inf)로 낸다.
+    # hard_filter가 빼므로 응답 mode는 subway|walk_only 그대로이고, 뺀 수는 meta에 싣는다.
+    cut = "1162059500"  # 청룡동. P1 결과에 들어가는 동
+
+    def with_unreachable(*args):
+        batch = commute_minutes(*args)
+        gone = dataclasses.replace(batch.dongs[cut], minutes=math.inf, mode="unreachable")
+        return dataclasses.replace(batch, dongs={**batch.dongs, cut: gone}, unreachable=1)
+
+    assert cut in {
+        a["adm_cd10"] for a in _post(api, {**fx.P1, "limit": 20}).json()["data"]["areas"]
+    }
+    monkeypatch.setattr(areas, "commute_minutes", with_unreachable)
+
+    body = _post(api, {**fx.P1, "limit": 20}).json()
+
+    assert cut not in {a["adm_cd10"] for a in body["data"]["areas"]}
+    assert body["meta"]["commute"]["unreachable"] == 1
 
 
 def test_housing_type_subset_counts_only_those_contracts(api):
