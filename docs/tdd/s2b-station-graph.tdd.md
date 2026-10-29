@@ -27,7 +27,7 @@
 | 0분 간선은 graph.py가 거부하고 조립이 멈춘다(시간표 값을 덮지 않는다) | `test_invalid_graph_is_rejected[zero-minutes]`, `test_zero_minute_interval_edge_fails_instead_of_hiding_the_timetable_value` | 통과 |
 | 보고 `failures`: 역·노선·간선 최소 개수(기본 500·9·250, CLI `--min-*`) 미달, 고립 역, 맞지 않는 역간 소요시간 행. 비어야 `ok` | `test_report_fails_below_minimum_counts_and_on_unmatched_interval_rows` | 통과 |
 | 빈(INFO-200) 역사마스터는 종료 코드 1, 파일을 쓰지 않는다 | `test_cli_fails_on_an_empty_station_master` | 통과 |
-| 통근 결과 `mode`(subway·walk_only), 목적지 1km 안에 역이 없으면 `CommuteBatch.dest_far_from_station`(API meta) | `test_shortest_route_wins`, `test_unreachable_destination_falls_back_to_walking`, `test_no_station_within_radius_of_destination_walks_only`, `test_walking_beats_subway`, `test_same_origin_and_destination_station_has_no_wait_or_ride` | 통과 |
+| 통근 결과 `mode`(subway·walk_only), 목적지 1km 안에 역이 없으면 `CommuteBatch.dest_far_from_station`(API meta) | `test_shortest_route_wins`, `test_unreachable_destination_beyond_walk_cap_is_unreachable`(후속 4에서 이름·기대값 변경), `test_no_station_within_radius_of_destination_walks_only`, `test_walking_beats_subway`, `test_same_origin_and_destination_station_has_no_wait_or_ride` | 통과 |
 
 `commute_minutes`의 반환형이 `dict`에서 `CommuteBatch(dongs, dest_far_from_station)`로 바뀌었다(S4 API는 `.dongs`를 쓴다). 대표점은 해시 대신 walk 파일에 이미 있는 동별 좌표와 비교한다(어느 동이 바뀌었는지 오류에 나온다).
 
@@ -57,6 +57,29 @@
 성능: `uv run python -m sari.commute.bench --repeats 200`(427동 계산 + 상위 10개 legs 복원) 중앙값 3.9ms, 최댓값 7.7ms. 수락 기준 300ms.
 
 미확인: 1호선 밖 ROUTE 표기(별칭 표는 흔한 운행·법정 이름으로 채웠다). 실데이터 보고의 `unmapped_lines`로 확인한다.
+
+## 후속 4: Santa 적대적 리뷰
+
+| 단계 | 커밋 | 결과 |
+|---|---|---|
+| 병합 | `chore: merge S2a walk-only cap into S2b` | S2a의 도보 상한(`MAX_WALK_ONLY_MIN` 60분, 넘으면 `math.inf`)을 받았다 |
+| RED | `test: reproduce dropped timetable edges, unreported self-edges, ungated coverage gaps (RED)` | 6개 실패. 따로 시작하는 측정 구간 사이의 서울역-남영 시간표 간선이 사라짐(리뷰 HIGH 재현), `timetable_skipped`·`self_edges`·`disconnected_platforms` 없음, 속도 검사 없음, 공백이 있어도 CLI 종료 코드 0 |
+| GREEN | `fix: keep timetable edges between separate interval runs and gate coverage gaps (GREEN)` | 전체 170 통과(DB 포함) |
+| RED | `test: mark unreachable dongs and count them in the batch (RED)` | 2개 실패(`mode`가 walk_only, `CommuteBatch.unreachable` 없음) |
+| GREEN | `fix: mark unreachable dongs and expose CommuteBatch.unreachable (GREEN)` | 전체 170 통과(DB 포함, 0 건너뜀), `pytest --cov=sari` 94%(build 99%·calc 99%·graph 99%·sources 96%), `pyright sari` 0 errors |
+
+| 보장 | 테스트 | 결과 |
+|---|---|---|
+| 시간표 쌍은 두 역이 같은 노선 측정 구간으로 이미 이어져 있을 때만 버리고, 버린 쌍을 `timetable_skipped`에 모두 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported` | 통과 |
+| 두 역이 각각 측정 자료에 나오기만 하면(따로 시작하는 구간) 시간표 간선을 남긴다 | `test_timetable_pair_between_separate_interval_runs_is_kept` | 통과 |
+| 한 환승역으로 묶여 버린 같은 노선 구간은 `self_edges`로 보고 | `test_same_line_edge_inside_one_complex_is_reported` | 통과 |
+| 역간 소요시간 속도(km ÷ 분 × 60)가 15~80km/h 밖이면 `interval_suspect`(초를 분으로 읽은 값 0.7km/h, 90km/h) | `test_interval_speed_outside_15_to_80_kmh_is_suspect` | 통과 |
+| `gaps`: 간선 없는 노선, 시간표·역간 소요시간 없는 역, 역사마스터에 없는 시간표 역, 의심스러운 역간 소요시간, 열차 간선이 없거나 끊긴 승강장(`disconnected_platforms`). 고립 역 0이어도 `ok`가 아니다 | `test_coverage_gaps_fail_the_build_even_without_isolated_stations` | 통과 |
+| CLI: `gaps`가 있으면 종료 코드 1·파일 없음, `--allow-gaps`면 쓰고 허용한 항목을 stderr에 찍는다 | `test_cli_fails_on_coverage_gaps_unless_allowed` | 통과 |
+| 지하철로 닿지 않고 도보가 60분을 넘으면 `mode="unreachable"`, `minutes=inf`, legs `[]`, `CommuteBatch.unreachable`에 센다 | `test_unreachable_destination_beyond_walk_cap_is_unreachable`, `test_route_legs_match_commute_minutes_for_every_dong_on_seoul_sized_graph` | 통과 |
+| 상한 안 도보는 walk_only, 상한을 넘는 도보는 더 느린 지하철에 진다 | `test_unreachable_destination_within_walk_cap_walks`, `test_long_walk_over_cap_loses_to_slower_subway`, `test_walk_only_result_is_a_single_walk_leg[...]` | 통과 |
+
+성능(2026-10-29 재측정): `uv run python -m sari.commute.bench --repeats 50` 중앙값 2.9ms, 최댓값 6.1ms. 합성 그래프는 연결이 끊긴 부분이 있어 목적지에 따라 427동 중 89~317동이 `unreachable`이다(이전에는 긴 도보로 계산됐다).
 
 ## 열 이름 확인 상태
 
@@ -94,7 +117,7 @@
 | CLI: 빠진 출처 거부 | `test_cli_rejects_missing_source` | 통과 |
 | `dong_station_walk` JSON 쓰기·읽기, 그래프 sha256·대표점 확인 | 아래 후속 2 표 | 통과 |
 | adm_dong 대표점 읽기(DB) | `test_rep_points_are_read_from_adm_dong` | 통과 |
-| (리뷰) 양 끝이 역간 소요시간에 있는 역이면 시간표의 건너뛴 쌍을 쓰지 않는다. 역간 소요시간 밖 역과의 구간은 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped` | 통과 |
+| (리뷰, 후속 4에서 규칙 변경) 같은 노선 역간 소요시간 구간으로 이미 이어진 두 역의 시간표 쌍(건너뛴 쌍)만 버린다. 역간 소요시간 밖 역과의 구간은 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported` | 통과 |
 | (리뷰) 시간표·역간 소요시간이 모두 없는 역 보고 | `test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul` | 통과 |
 | (리뷰) 역간 소요시간 구간의 직선거리가 km × 2 + 0.3보다 길면 보고(행 순서 가정 점검) | `test_interval_edge_far_longer_than_stated_km_is_reported` | 통과 |
 | (리뷰) 역간 소요시간 빈 칸 = 0(노선 첫 역), 오류에 역명 포함 | `test_intervals_csv_parses_minutes_seconds_and_km` | 통과 |
@@ -107,7 +130,8 @@
 - 환승 도보는 모두 params 기본값(3분)이다. 역별 실측값은 없다.
 - 시간표 간선 km는 좌표 직선거리라 실제 선로 거리보다 짧다(S8a 운임에 영향).
 - 역사마스터가 코레일 1호선 구간 역을 `1호선`이 아닌 다른 이름으로 담으면, 노선이 바뀌는 쌍으로 보고 간선을 만들지 않는다. 그러면 고립 역 검사에서 드러난다.
-- 같은 환승역 안에 같은 노선 승강장이 둘이면 그 사이 간선은 버린다.
+- 같은 환승역 안에 같은 노선 승강장이 둘이면 그 사이 간선은 버리고 `self_edges`로 보고한다.
+- 2호선처럼 순환하는 노선에서 15057802에 닫는 구간(마지막 역 → 첫 역) 행이 없으면, 시간표의 닫는 구간은 "사이에 측정된 역이 있는 쌍"으로 보여 버려지고 `timetable_skipped`에 남는다. 실데이터 보고에서 확인한다.
 
 ## 키 수집 후 할 일
 
