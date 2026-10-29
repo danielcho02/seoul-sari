@@ -126,5 +126,6 @@ export interface AreaClient {
   // 지어낸 예시 데이터면 true. 화면이 배너를 띄우고 실거래 문구·출처를 숨긴다.
   isSample: boolean
   recommend: RecommendAreas
-  countCandidates: (request: AreaRequest) => number
+  // 조건을 넓혔을 때의 후보 수. 실패하면 reject한다(0으로 바꾸지 않는다). 화면은 그 칩을 숨긴다.
+  countCandidates: (request: AreaRequest, signal?: AbortSignal) => Promise<number>
 }

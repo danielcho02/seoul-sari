@@ -44,11 +44,17 @@ function nearestDestination({ lat, lng }: LatLng): number {
   return dist.indexOf(Math.min(...dist))
 }
 
-// S4처럼 아는 항목만으로 중요도를 다시 정규화한 가중합. 아는 항목 중요도가 모두 0이면 0점.
-function weighted(breakdown: Area['breakdown'], weights: AreaRequest['weights']): number {
-  const known = FACTORS.filter((k) => breakdown[k] !== null)
-  const total = known.reduce((s, k) => s + weights[k], 0)
-  return total > 0 ? known.reduce((s, k) => s + (breakdown[k] ?? 0) * weights[k], 0) / total : 0
+// S4 점수: 모르는 교통·생활편의 점수(null)는 중간 백분위 50으로 넣고, 분모는 늘 중요도 전체 합이다.
+// (S4는 아는 동끼리만 백분위를 낸다. 목업 점수는 지어낸 고정값이라 백분위 계산은 흉내 내지 않는다.)
+const NEUTRAL_SCORE = 50
+function weighted(breakdown: Area['breakdown'], weights: AreaRequest['weights'], total: number): number {
+  return FACTORS.reduce((s, k) => s + (breakdown[k] ?? NEUTRAL_SCORE) * weights[k], 0) / total
+}
+
+const UNKNOWN_LABELS = { station: '교통', amenity: '생활편의' } as const
+function unknownScoreText(dong: DongFixture): string {
+  const missing = [dong.stationScore === null && UNKNOWN_LABELS.station, dong.amenityScore === null && UNKNOWN_LABELS.amenity].filter(Boolean)
+  return missing.length ? ` ${missing.join('·')} 점수 자료가 없어 총점에서 중간값(${NEUTRAL_SCORE})으로 계산했습니다.` : ''
 }
 
 const commuteScore = (minutes: number) => Math.max(0, Math.min(100, Math.round(100 - (minutes - 5) * 2)))
@@ -89,7 +95,8 @@ function toArea(dong: DongFixture, legs: CommuteLeg[], band: AreaBand) {
         (mode === 'walk_only'
           ? `목적지까지 걸어서 ${minutes}분 걸립니다.`
           : `${dong.station}까지 걸어서 ${dong.walk}분, 목적지까지 지하철로 ${minutes}분(환승 ${transfers}회) 걸립니다.`) +
-        FALLBACK_TEXT[dong.fallback],
+        FALLBACK_TEXT[dong.fallback] +
+        unknownScoreText(dong),
       source: 'template' as const,
     },
   }
@@ -118,7 +125,7 @@ export function recommendNow(req: AreaRequest): AreaResponse {
   const candidates = all.filter((a) => fitsBudget(a) && fitsCommute(a))
 
   const areas: Area[] = candidates
-    .map((a) => ({ ...a, score: Math.round(weighted(a.breakdown, req.weights) * 10) / 10 }))
+    .map((a) => ({ ...a, score: Math.round(weighted(a.breakdown, req.weights, total) * 10) / 10 }))
     .sort((a, b) => b.score - a.score)
     .slice(0, req.limit)
     .map((a, i) => ({ rank: i + 1, ...a }))
@@ -158,10 +165,12 @@ export function createMockRecommend(delayMs: number): RecommendAreas {
     })
 }
 
-// 조건 완화 제안에 쓰는 후보 수(목업 즉시 계산).
-export function countCandidates(req: AreaRequest): number {
+// 조건 완화 제안에 쓰는 후보 수. 실제 API처럼 비동기이고, 오류는 0이 아니라 reject로 알린다.
+export async function countCandidates(req: AreaRequest, signal?: AbortSignal): Promise<number> {
+  if (signal?.aborted) throw abortError()
   const res = recommendNow(req)
-  return res.success ? res.meta.candidates : 0
+  if (!res.success) throw new Error(res.error.message)
+  return res.meta.candidates
 }
 
 // 추천과 후보 수를 한 객체로 묶어 S5b가 둘을 함께 바꾸게 한다. 숫자는 지어낸 값이라 isSample이다.

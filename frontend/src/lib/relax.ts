@@ -22,18 +22,23 @@ export interface Suggestion {
 
 const MAX_SUGGESTIONS = 3
 
-// count는 넓힌 조건의 후보 수를 돌려준다(목업은 즉시 계산, S5b에서는 API 결과로 바꾼다).
-export function suggestRelaxations(
+// count는 넓힌 조건의 후보 수를 돌려준다(AreaClient.countCandidates). 세지 못한 칩은 빼고, 0이나 추정값으로 채우지 않는다.
+export async function suggestRelaxations(
   values: FormValues,
   current: number,
-  count: (request: AreaRequest) => number,
-): Suggestion[] {
-  return RELAXATIONS.flatMap(({ label, apply }) => {
+  count: (request: AreaRequest, signal?: AbortSignal) => Promise<number>,
+  signal?: AbortSignal,
+): Promise<Suggestion[]> {
+  const tries = RELAXATIONS.flatMap(({ label, apply }) => {
     const next = apply(values)
-    if (Object.keys(validateForm(next)).length) return []
-    const n = count(toRequest(next))
-    return n > current ? [{ label, count: n, values: next }] : []
+    return Object.keys(validateForm(next)).length ? [] : [{ label, values: next }]
   })
+  const counted = await Promise.allSettled(tries.map((t) => count(toRequest(t.values), signal)))
+  return tries
+    .flatMap((t, i) => {
+      const r = counted[i]
+      return r.status === 'fulfilled' && r.value > current ? [{ ...t, count: r.value }] : []
+    })
     .sort((a, b) => b.count - a.count)
     .slice(0, MAX_SUGGESTIONS)
 }

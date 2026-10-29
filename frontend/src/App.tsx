@@ -9,7 +9,7 @@ import { PhotoCredits } from './components/Media'
 import Sheet from './components/Sheet'
 import type { MapDestination } from './components/SeoulMap'
 import Stage, { type ResultView } from './components/Stage'
-import { useRecommendation } from './hooks/useRecommendation'
+import { useRecommendation, type RecommendationState } from './hooks/useRecommendation'
 import { INITIAL_FORM, toRequest, validateForm, type FormValues } from './lib/form'
 import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
@@ -74,10 +74,19 @@ export default function App({ client = mockClient }: Props) {
   const areas = useMemo(() => (state.status === 'success' ? state.areas : []), [state])
   const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
-  const suggestions = useMemo(
-    () => (state.status === 'success' && state.areas.length <= PARTIAL_MAX ? suggestRelaxations(values, state.areas.length, count) : []),
-    [state, values, count],
-  )
+  // 조건 넓히기 칩은 클라이언트에 후보 수를 물어 채운다. 세는 동안과 실패한 칩은 보이지 않는다.
+  // 칩은 그 칩을 센 결과·조건과 같을 때만 보인다(새 결과나 조건이면 다 셀 때까지 숨긴다).
+  const [counted, setCounted] = useState<{ state: RecommendationState; values: FormValues; items: Suggestion[] } | null>(null)
+  const suggestions = counted && counted.state === state && counted.values === values ? counted.items : []
+  useEffect(() => {
+    if (state.status !== 'success' || state.areas.length > PARTIAL_MAX) return
+    const controller = new AbortController()
+    suggestRelaxations(values, state.areas.length, count, controller.signal).then(
+      (items) => !controller.signal.aborted && setCounted({ state, values, items }),
+      () => undefined, // allSettled라 여기로 오지 않는다. 와도 칩 없이 둔다.
+    )
+    return () => controller.abort()
+  }, [state, values, count])
   // 우선순위: 상세 패널에서 미리 보는 단계 > 결과 목록 hover > 선택한 동의 고정 단계 > 결과 범위.
   const focus: MapFocus =
     selected && preview
@@ -103,8 +112,13 @@ export default function App({ client = mockClient }: Props) {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  // 요청이 끝나면 결과 제목으로 초점을 옮긴다.
+  // 요청이 끝나면 결과 제목으로 초점을 옮긴다. 조건 시트(모달)가 열려 있으면 그 안의 초점을 그대로 둔다.
+  const sheetOpen = useRef(false)
   useEffect(() => {
+    sheetOpen.current = sheet !== null
+  }, [sheet])
+  useEffect(() => {
+    if (sheetOpen.current) return
     if (state.status === 'success' || state.status === 'error') heading.current?.focus()
   }, [state])
 
@@ -211,6 +225,7 @@ export default function App({ client = mockClient }: Props) {
           summary={summary(values)}
           destination={sentDest}
           suggestions={suggestions}
+          isSample={client.isSample}
           view={view}
           headingRef={heading}
           onBack={backToInput}
