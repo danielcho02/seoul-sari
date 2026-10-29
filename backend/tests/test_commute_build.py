@@ -21,7 +21,13 @@ from sari.commute.build import (
     load_dong_walk,
     timetable_minutes,
 )
-from sari.commute.calc import commute_minutes, dong_station_walk, haversine_km, route_legs
+from sari.commute.calc import (
+    DongWalk,
+    commute_minutes,
+    dong_station_walk,
+    haversine_km,
+    route_legs,
+)
 from sari.commute.graph import parse_graph
 from sari.commute.sources import CoordRow, IntervalRow, MasterRow, StopTime
 from sari.data.snapshot import write_snapshot
@@ -76,6 +82,8 @@ def _stops() -> list[StopTime]:
         t = _hm(7, i * 6)
         out += _trip("01호선", f"K{i}", [("0150", t), ("1002", t + 3)])
     out += _trip("01호선", "W1", [("0150", _hm(7, 1)), ("1002", _hm(7, 30))], weekday=False)
+    # 1호선 시청→종각(역간 소요시간 구간과 같은 값). 측정 구간 역에도 시간표가 있다.
+    out += _trip("01호선", "S0", [("0151", _hm(7, 0)), ("0152", _hm(7, 2))])
     return out
 
 
@@ -131,10 +139,12 @@ def test_every_alias_names_two_different_normalized_stations():
 
 def test_timetable_minutes_are_median_of_consecutive_differences_without_express():
     minutes = timetable_minutes(_stops(), _line_of())
+    # 키는 (노선, 출발역, 도착역)으로 방향을 남긴다.
     assert minutes == {
         ("9호선", "4201", "4202"): 2.0,
         ("9호선", "4202", "4203"): 3.0,
         ("1호선", "0150", "1002"): 3.0,
+        ("1호선", "0151", "0152"): 2.0,
     }
 
 
@@ -156,7 +166,7 @@ def test_interval_edges_follow_row_order_and_restart_at_zero_rows(start):
         IntervalRow("1호선", "없는역", 1.0, 1.0),
     ]
     code_of = {(r.line, sources.normalize_name(r.name)): r.code for r in M}
-    edges, unmatched = interval_edges(rows, code_of)
+    edges, unmatched, _ = interval_edges(rows, code_of)
     assert edges == {
         ("1호선", "0150", "0151"): (1.5, 1.1),
         ("1호선", "0151", "0152"): (2.0, 0.8),
@@ -295,6 +305,47 @@ def test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported()
 YONGSAN = MasterRow("1003", "용산", "1호선", 37.5299, 126.9645)
 
 
+def test_one_way_loop_is_not_ridden_backwards():
+    # 6호선 응암순환(응암→역촌→불광→구산→응암, 단방향)과 양방향 새절-응암. 시간표에 한쪽 방향만
+    # 있는 구간은 단방향 간선이다. 역촌→응암은 2분 직행이 아니라 순환을 돌아 6분이다.
+    loop = [
+        MasterRow("2611", "새절", "6호선", 37.5910, 126.9135),
+        MasterRow("2612", "응암", "6호선", 37.5986, 126.9156),
+        MasterRow("2613", "역촌", "6호선", 37.6062, 126.9225),
+        MasterRow("2614", "불광", "6호선", 37.6105, 126.9297),
+        MasterRow("2615", "구산", "6호선", 37.6114, 126.9172),
+    ]
+    stops = [
+        *_trip(
+            "06호선",
+            "L1",
+            [
+                ("2611", _hm(7, 0)),
+                ("2612", _hm(7, 2)),
+                ("2613", _hm(7, 4)),
+                ("2614", _hm(7, 6)),
+                ("2615", _hm(7, 8)),
+                ("2612", _hm(7, 10)),
+            ],
+        ),
+        *_trip("06호선", "L2", [("2612", _hm(7, 20)), ("2611", _hm(7, 22))], inout="2"),
+    ]
+    graph_dict, report = build_graph(loop, [], [], stops)
+    assert report.oneway_segments == [
+        ("6호선", "2612", "2613"),
+        ("6호선", "2613", "2614"),
+        ("6호선", "2614", "2615"),
+        ("6호선", "2615", "2612"),
+    ]
+    graph = parse_graph(graph_dict)
+    walks = {"d": DongWalk(37.6062, 126.9225, (("2613", 1.0),), 0.0)}
+    result = commute_minutes(graph, 37.5986, 126.9156, walks).dongs["d"]
+    # 도보 1 + 대기 + 역촌→불광→구산→응암 6분. 거꾸로 타면 역촌→응암 2분이라 4분 짧게 나온다.
+    wait = graph.lines["6호선"].wait_min
+    assert result.mode == "subway"
+    assert result.minutes == pytest.approx(1 + wait + 6)
+
+
 def test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported():
     # 2호선 순환 A-B-C-D: 15057802에는 A..D만 있고 닫는 D→A 행이 없다. 시간표 D→A 2분은
     # 측정 경로(반대쪽으로 6분)를 다시 덮는 것이 아니라 빠진 구간이다 → 간선으로 남긴다.
@@ -316,6 +367,31 @@ def test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported():
     assert frozenset(("0201", "0204")) in pairs
     assert report.timetable_filled == [("2호선", "0201", "0204")]
     assert report.timetable_skipped == []
+
+
+LINE7 = [
+    MasterRow(f"27{i}0", name, "7호선", 37.600 + i * 0.009, 127.05)
+    for i, name in enumerate(["가", "나", "다", "라", "마"])
+]  # 역 사이 약 1km
+LINE7_INTERVALS = [IntervalRow("7호선", "가", 0.0, 0.0)] + [
+    IntervalRow("7호선", name, 2.0, 1.0) for name in ["나", "다", "라", "마"]
+]
+
+
+def test_fill_only_between_measured_run_ends_and_teleports_are_suspect():
+    # 측정 가..마(구간마다 2분). 나→라 1분은 측정 경로 중간 역 사이라 채우지 않고 버린다.
+    # 가→마 1분은 측정 구간의 두 끝이라 채우지만 직선 약 4km를 1분(240km/h)은 속도 검사에 걸린다.
+    # 코드 27{i}0: 가=2700, 나=2710, 라=2730, 마=2740.
+    stops = [
+        *_trip("07호선", "T1", [("2700", _hm(7, 0)), ("2740", _hm(7, 1))]),
+        *_trip("07호선", "T2", [("2710", _hm(7, 10)), ("2730", _hm(7, 11))]),
+    ]
+    graph_dict, report = build_graph(LINE7, [], LINE7_INTERVALS, stops)
+    assert report.timetable_skipped == [("7호선", "2710", "2730")]
+    assert report.timetable_filled == [("7호선", "2700", "2740")]
+    assert [(a, b) for _, a, b, *_ in report.timetable_suspect] == [("2700", "2740")]
+    assert "timetable_suspect" in report.gaps
+    assert report.ok is False
 
 
 def test_timetable_pair_between_separate_interval_runs_is_kept():
@@ -365,6 +441,17 @@ def test_interval_speed_outside_15_to_80_kmh_is_suspect():
 
 
 TINY = build.Minimums(stations=1, lines=1, edges=1)
+
+
+def test_measured_line_with_no_timetable_is_a_gap():
+    # 1호선 시간표가 통째로 빠졌다. 역간 소요시간이 간선을 채워도 배차(대기)와 시간표 확인이 없다.
+    nine_only = [s for s in _stops() if s.line == "09호선"]
+    _, report = build_graph(M, [], INTERVALS, nine_only, TINY)
+    assert report.lines_without_wait == ["1호선"]
+    assert report.stations_without_timetable == ["0150", "0151", "0152", "1002"]
+    assert {"lines_without_wait", "stations_without_timetable"} <= set(report.gaps)
+
+
 # 2호선 시청은 1호선·9호선 시청과 같은 환승역으로 묶여 역 단위로는 고립되지 않지만, 2호선에는
 # 간선이 하나도 없다(빈 시간표). 승강장 단위로는 끊겨 있다.
 CITY_HALL_2 = MasterRow("2601", "시청", "2호선", 37.5655, 126.9770)
@@ -377,26 +464,30 @@ def test_coverage_gaps_fail_the_build_even_without_isolated_stations():
     assert report.failures == []
     assert report.disconnected_platforms == ["0151:2호선"]
     assert report.ok is False
-    assert [g.split(":")[0] for g in report.gaps] == [
-        "간선이 없는 노선",
-        "시간표·역간 소요시간이 없는 역",
-        "역사마스터에 없는 시간표 역",
-        "열차 간선이 없거나 끊긴 승강장",
+    assert list(report.gaps) == [
+        "uncovered_lines",
+        "stations_without_timetable",
+        "unknown_timetable_stations",
+        "lines_without_wait",
+        "disconnected_platforms",
     ]
+    assert report.gaps["uncovered_lines"].startswith("간선이 없는 노선: 1개")
 
     rows = [*INTERVALS[:2], IntervalRow("1호선", "종각", 2.0, 0.1)]
     _, suspect = build_graph(M, [], rows, _stops(), TINY)
-    assert [g.split(":")[0] for g in suspect.gaps] == ["의심스러운 역간 소요시간 구간"]
+    assert list(suspect.gaps) == ["interval_suspect"]
 
     _, fine = build_graph(M, [], INTERVALS, _stops(), TINY)
-    assert (fine.ok, fine.gaps) == (True, [])
+    assert (fine.ok, fine.gaps) == (True, {})
 
 
 # 합성 데이터는 실데이터 기본 최소 개수(역·노선·간선)보다 작아서 CLI 테스트에서 낮춘다.
 SMALL = ["--min-stations", "1", "--min-lines", "1", "--min-edges", "1"]
 
 
-def _write_sources(root: Path, master: list[MasterRow]) -> list[Path]:
+def _write_sources(
+    root: Path, master: list[MasterRow], stops: list[StopTime] | None = None
+) -> list[Path]:
     master_payload = {
         sources.MASTER_SERVICE: {
             "RESULT": {"CODE": "INFO-000"},
@@ -424,7 +515,7 @@ def _write_sources(root: Path, master: list[MasterRow]) -> list[Path]:
             sources.TT_WEEK: "1" if s.weekday else "2",
             sources.TT_EXPRESS: "D" if s.express else "G",
         }
-        for s in _stops()
+        for s in (_stops() if stops is None else stops)
     ]
     tt_payload = {"SearchSTNTimeTableByIDService": {"RESULT": {"CODE": "INFO-000"}, "row": tt_rows}}
     coord_header = ",".join(
@@ -497,11 +588,36 @@ def test_cli_fails_on_coverage_gaps_unless_allowed(tmp_path, capsys):
     assert not out.exists()
     assert json.loads(capsys.readouterr().out)["uncovered_lines"] == {"2": [["2601", "시청"]]}
 
-    assert build.main([*dirs, "--out", str(out), *SMALL, "--allow-gaps"]) == 0
+    # 범주마다 따로 허용한다. 하나만 허용하면 나머지 공백으로 여전히 실패한다.
+    assert build.main([*dirs, "--out", str(out), *SMALL, "--allow-gaps", "uncovered_lines"]) == 1
+    assert not out.exists()
+    capsys.readouterr()
+
+    allow = "uncovered_lines,stations_without_timetable,lines_without_wait,disconnected_platforms"
+    assert build.main([*dirs, "--out", str(out), *SMALL, "--allow-gaps", allow]) == 0
     assert out.exists()
     err = capsys.readouterr().err
     assert "--allow-gaps" in err
-    assert "- 간선이 없는 노선: 1개 ['2']" in err
+    assert "- uncovered_lines: 간선이 없는 노선: 1개 ['2']" in err
+
+
+@pytest.mark.parametrize("names", ["interval_suspect", "timetable_suspect", "all", "nope", ""])
+def test_cli_never_allows_suspect_intervals_or_a_blanket_override(tmp_path, names, capsys):
+    dirs = [*map(str, _write_sources(tmp_path, M))]
+    with pytest.raises(SystemExit) as exc:
+        build.main([*dirs, "--out", str(tmp_path / "g.json"), *SMALL, "--allow-gaps", names])
+    assert exc.value.code == 2  # argparse 사용법 오류
+    assert "--allow-gaps" in capsys.readouterr().err
+
+
+def test_cli_prints_filled_timetable_pairs_without_failing(tmp_path, capsys):
+    # 종각→서울역 2분은 측정 경로(3.5분)의 두 끝 사이를 채운다. 실패는 아니지만 stderr에 보인다.
+    extra = _trip("01호선", "F1", [("0152", _hm(8, 0)), ("0150", _hm(8, 2))], inout="2")
+    dirs = [*map(str, _write_sources(tmp_path, M, [*_stops(), *extra]))]
+    assert build.main([*dirs, "--out", str(tmp_path / "g.json"), *SMALL]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["timetable_filled"] == [["1", "0150", "0152"]]
+    assert "timetable_filled" in printed.err
 
 
 def test_cli_rejects_missing_source(tmp_path):

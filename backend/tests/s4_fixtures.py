@@ -247,10 +247,12 @@ def seed(conn: psycopg.Connection) -> None:
             " VALUES (DATE '2026-07-01', %s, %s, 'test')",
             list(CONVERSION.items()),
         )
-    # S1b: 통계 기간 12개월이 모두 적재(load_unit)돼 있어야 rent_stats를 만든다.
+    # S1b: 통계 기간 12개월이 모두 적재(load_unit, 행 수 > 0)돼 있어야 rent_stats를 만든다.
     conn.execute(
         "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-        " SELECT %s, to_char(m, 'YYYY-MM'), 0, '', 'test'"
+        " SELECT %s, to_char(m, 'YYYY-MM'),"
+        " (SELECT count(*) FROM rent_contract WHERE contract_month = to_char(m, 'YYYY-MM')),"
+        " '', 'test'"
         " FROM generate_series(DATE '2025-09-01', DATE '2026-08-01', interval '1 month') m",
         (SOURCE,),
     )

@@ -8,6 +8,7 @@ import pytest
 from sari.commute.calc import CommuteResult
 from sari.recommend import (
     FACTORS,
+    UNKNOWN_PERCENTILE,
     AreaFacts,
     RentFacts,
     SourceMeta,
@@ -144,8 +145,9 @@ def test_conversion_rate_is_stale_after_three_months(rate_month, period_end, sta
     assert meta.rate_stale is stale
 
 
-def test_unknown_scores_are_left_out_of_percentiles_and_weights():
-    # a는 dong_score가 없다(모름). 모름은 백분위에서 빠지고 가중합은 아는 항목만으로 다시 나눈다.
+def test_unknown_scores_are_left_out_of_percentiles_and_count_as_neutral_50():
+    # a는 dong_score가 없다(모름). 모름은 아는 동의 백분위에서 빠지고, 총점에는 고정 중간값 50으로
+    # 들어간다. 분모는 언제나 중요도 전체 합이다(동마다 다시 나누지 않는다).
     facts = {
         "a": _facts("a", amenity=None, transit=None),
         "b": _facts("b", amenity=1, transit=1),
@@ -158,12 +160,30 @@ def test_unknown_scores_are_left_out_of_percentiles_and_weights():
 
     assert ranked["a"].breakdown == {"cost": 100.0, "commute": 100.0, "station": None,
                                      "amenity": None}  # fmt: skip
-    assert ranked["a"].score == pytest.approx(100.0)  # cost·commute만: (10×100 + 10×100) / 20
+    # (10×100 + 10×100 + 40×50 + 40×50) / 100
+    assert ranked["a"].score == pytest.approx(60.0)
     assert ranked["b"].breakdown["station"] == 50.0  # 아는 2개 중 백분위(모름을 0으로 넣지 않는다)
     assert ranked["b"].score == pytest.approx(60.0)
-    # 아는 항목의 중요도가 모두 0이면 판단할 근거가 없다 → 0점
     only_station = rank(candidates, {"cost": 0, "commute": 0, "station": 100, "amenity": 0})
-    assert {r.candidate.facts.adm_cd10: r.score for r in only_station}["a"] == 0.0
+    assert {r.candidate.facts.adm_cd10: r.score for r in only_station} == {
+        "a": 50.0, "b": 50.0, "c": 100.0
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("station_weight", [99, 100])
+def test_unknown_station_does_not_jump_to_the_top_when_station_matters_most(station_weight):
+    # 다시 나누던 때: 중요도 99에서는 모르는 a가 1위(cost만 남음), 100에서는 0점 꼴찌였다.
+    facts = {
+        "a": _facts("a", share=0.9, transit=None),
+        "b": _facts("b", share=0.3, transit=10),
+        "c": _facts("c", share=0.5, transit=90),
+    }
+    candidates, _ = hard_filter(facts, {k: _commute(10) for k in facts}, 120, 0.0)
+    weights = {"cost": 100 - station_weight, "commute": 0, "station": station_weight, "amenity": 0}
+
+    order = [r.candidate.facts.adm_cd10 for r in rank(candidates, weights)]
+
+    assert order == ["c", "a", "b"]  # a는 교통 50으로 아는 동 사이(90 > 50 > 10)
 
 
 def test_factor_unknown_for_every_candidate_is_null_not_100():
@@ -174,23 +194,21 @@ def test_factor_unknown_for_every_candidate_is_null_not_100():
     ranked = rank(candidates, dict.fromkeys(FACTORS, 25))
 
     assert all(r.breakdown["station"] is None and r.breakdown["amenity"] is None for r in ranked)
-    assert [(r.candidate.facts.adm_cd10, r.score) for r in ranked] == [("b", 100.0), ("a", 87.5)]
+    # 모두 모르면 모두 50이라 순위에 영향이 없다: (100+100+50+50)/4, (75+100+50+50)/4
+    assert [(r.candidate.facts.adm_cd10, r.score) for r in ranked] == [("b", 75.0), ("a", 68.75)]
 
 
 def _random_case(rng):
-    # 모름(None)은 경우마다 그 항목 전체에만 넣는다. 동마다 아는 항목이 다르면 중요도를 동마다
-    # 다르게 다시 나누므로 이 속성은 아는 항목이 같은 후보끼리만 성립한다.
     n = rng.randint(1, 30)
     facts, commutes = {}, {}
-    no_amenity, no_transit = rng.random() < 0.2, rng.random() < 0.2
     for i in range(n):
         code = f"{i:02d}"
         facts[code] = _facts(
             code,
             share=rng.choice([0.2, 0.4, 0.6, rng.random()]),
             conv=rng.choice([50.0, 60.0, rng.uniform(30, 90)]),
-            amenity=None if no_amenity else rng.choice([50.0, rng.uniform(0, 100)]),
-            transit=None if no_transit else rng.choice([50.0, rng.uniform(0, 100)]),
+            amenity=rng.choice([None, 50.0, rng.uniform(0, 100)]),
+            transit=rng.choice([None, 50.0, rng.uniform(0, 100)]),
         )
         commutes[code] = _commute(rng.choice([20.0, rng.uniform(5, 60)]))
     weights = {f: rng.randint(0, 100) for f in FACTORS}
@@ -202,14 +220,15 @@ def _random_case(rng):
 def _top5_mean(facts, commutes, weights, factor):
     candidates, _ = hard_filter(facts, commutes, 120, 0.0)
     top = rank(candidates, weights)[:5]
-    known = [r.breakdown[factor] for r in top if r.breakdown[factor] is not None]
-    return sum(known) / len(known) if known else 0.0
+    # 모름은 총점에 들어간 값(UNKNOWN_PERCENTILE)으로 센다. 순위가 실제로 쓰는 값이다.
+    used = [UNKNOWN_PERCENTILE if (v := r.breakdown[factor]) is None else v for r in top]
+    return sum(used) / len(used)
 
 
 @pytest.mark.parametrize("factor", ["cost", "commute", "station", "amenity"])
 def test_property_raising_one_weight_never_lowers_its_top5_mean(factor):
     rng = random.Random(f"s4-{factor}")  # noqa: S311 - 재현 가능한 속성 테스트 입력
-    for _ in range(300):
+    for _ in range(3000):
         facts, commutes, weights = _random_case(rng)
         before = _top5_mean(facts, commutes, weights, factor)
         raised = {**weights, factor: min(100, weights[factor] + rng.randint(1, 60))}
@@ -257,6 +276,28 @@ def test_reason_text_marks_fallback_and_far_station():
     assert "구 전체 월세 중앙값은 55만원" in text
     assert "구 전체 월세 계약 중 50%가 예산 안" in text
     assert "버스 이용 시 달라질 수 있습니다" in text
+
+
+@pytest.mark.parametrize(
+    ("amenity", "transit", "expected"),
+    [
+        (50.0, None, "교통 점수 자료가 없어 총점에서 중간값(50)으로 계산했습니다."),
+        (None, 50.0, "생활편의 점수 자료가 없어 총점에서 중간값(50)으로 계산했습니다."),
+        (None, None, "교통·생활편의 점수 자료가 없어 총점에서 중간값(50)으로 계산했습니다."),
+        (50.0, 50.0, None),
+    ],
+)
+def test_reason_text_says_when_a_score_was_imputed(amenity, transit, expected):
+    facts = {"a": _facts("a", amenity=amenity, transit=transit)}
+    candidates, _ = hard_filter(facts, {"a": _commute(20)}, 120, 0.0)
+    ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
+
+    text = reason_text(ranked, "신림", PERIOD)
+
+    if expected is None:
+        assert "중간값(50)" not in text
+    else:
+        assert text.count("중간값(50)") == 1 and expected in text
 
 
 def test_reason_text_names_seoul_scope_for_seoul_fallback():
