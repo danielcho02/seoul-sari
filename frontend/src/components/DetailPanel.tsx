@@ -15,6 +15,7 @@ import Silhouette from './Silhouette'
 interface Props {
   area: Area
   meta: AreaMeta
+  isSample: boolean
   level: FocusLevel
   onPreview: (level: FocusLevel | null) => void
   onLock: (level: FocusLevel) => void
@@ -26,7 +27,7 @@ const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: 
 
 // 선택한 동의 상세. 데스크톱은 지도 오른쪽에 뜨는 패널, 모바일은 아래 시트(CSS).
 // 위치 줄(서울·구·동·역)에 올리거나 초점을 주면 지도가 그 범위로 움직이고, 누르면 그 범위에 고정한다.
-export default function DetailPanel({ area: a, meta, level, onPreview, onLock, onClose }: Props) {
+export default function DetailPanel({ area: a, meta, isSample, level, onPreview, onLock, onClose }: Props) {
   const root = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   // 위치 줄에서 Esc는 서울 전체로(이미 서울이면 닫기), 그 밖에서는 패널을 닫는다.
@@ -151,7 +152,8 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
 
       {/* 데이터 품질은 접지 않고 늘 보인다. */}
       <p className="quality">
-        표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
+        {/* 예시 데이터면 표본 수도 지어낸 값이다. 지도 보기에서 헤더 꼬리표가 가려져도 여기서 보인다. */}
+        {isSample && <span className="tag tag-warn">예시 데이터</span>} 표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
       </p>
 
       <details className="basis">

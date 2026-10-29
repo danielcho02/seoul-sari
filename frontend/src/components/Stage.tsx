@@ -41,6 +41,7 @@ interface Props {
   summary: string
   destination: MapDestination | null
   suggestions: Suggestion[]
+  isSample: boolean
   view: ResultView
   headingRef: Ref<HTMLHeadingElement>
   onBack: () => void
@@ -62,7 +63,9 @@ interface Props {
 function statusText(state: RecommendationState, shown: number): string {
   if (state.status === 'loading' || state.status === 'idle') return '계산 중…'
   if (state.status === 'error') return ''
-  const far = state.meta.commute.dest_far_from_station ? ' · 목적지 1km 안에 역이 없어 걸어서 계산' : ''
+  const { dest_far_from_station: destFar, unreachable } = state.meta.commute
+  const far =
+    (destFar ? ' · 목적지 1km 안에 역이 없어 걸어서 계산' : '') + (unreachable > 0 ? ` · 통근을 잴 수 없는 동 ${unreachable}곳 제외` : '')
   if (!state.areas.length) return (state.meta.empty_reason ? EMPTY_TEXT[state.meta.empty_reason] : '맞는 동네가 없어요') + far
   return `후보 ${state.meta.candidates}곳 중 ${shown}곳${far}`
 }
@@ -147,6 +150,7 @@ export default function Stage({ headingRef, ...p }: Props) {
           key={selected.adm_cd10}
           area={selected}
           meta={state.meta}
+          isSample={p.isSample}
           level={p.level}
           onPreview={p.onPreviewLevel}
           onLock={p.onLockLevel}
