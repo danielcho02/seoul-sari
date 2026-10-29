@@ -7,6 +7,7 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 import sari.data.rent as rent
+import sari.data.rent_bench as rent_bench
 from sari.data.adm_dong import LoadHeldError
 from sari.data.rent import SOURCE, load_rent, refresh_rent_stats
 from sari.data.rent import main as rent_main
@@ -640,3 +641,9 @@ def test_stats_window_with_unloaded_months_rolls_back(conn, tmp_path):
     for table in ("rent_contract", "rent_stats", "load_unit"):
         assert _count(conn, table) == 0
 
+
+def test_rent_bench_runs_on_small_synthetic_data(empty_db, capsys):
+    rent_bench.run(empty_db, rows=3000, repeats=1)
+
+    out = capsys.readouterr().out
+    assert "refresh_rent_stats s:" in out and "budget query ms" in out
