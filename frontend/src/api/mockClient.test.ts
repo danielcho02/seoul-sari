@@ -159,3 +159,28 @@ describe('mock recommendAreas', () => {
     await expect(recommend(P1, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
   })
 })
+
+describe('mock scoring with unknown factors (S4)', () => {
+  const LABELS = { station: '교통', amenity: '생활편의' } as const
+  const wide = { budget: { max_deposit: 50_000, max_rent: 500 }, max_commute_min: 90, limit: 20 }
+
+  it('counts an unknown station or amenity score as 50 over the full weight sum and says so in the reason', () => {
+    const weights = { cost: 10, commute: 20, station: 30, amenity: 40 }
+    const areas = [P1, P2, P3].flatMap((req) => {
+      const res = recommendNow({ ...req, ...wide, weights })
+      if (!res.success) throw new Error('expected success')
+      return res.data.areas
+    })
+    const unknown = areas.filter((a) => a.breakdown.station === null || a.breakdown.amenity === null)
+    expect(unknown.length).toBeGreaterThan(0)
+    for (const a of areas) {
+      const b = a.breakdown
+      const sum = b.cost * 10 + b.commute * 20 + (b.station ?? 50) * 30 + (b.amenity ?? 50) * 40
+      expect(a.score).toBeCloseTo(sum / 100, 1)
+      const missing = (['station', 'amenity'] as const).filter((k) => b[k] === null).map((k) => LABELS[k])
+      if (missing.length)
+        expect(a.reason.text).toContain(`${missing.join('·')} 점수 자료가 없어 총점에서 중간값(50)으로 계산했습니다.`)
+      else expect(a.reason.text).not.toContain('중간값')
+    }
+  })
+})

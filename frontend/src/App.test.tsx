@@ -333,6 +333,47 @@ describe('results interaction', () => {
     await waitFor(async () => expect((await railItems())[0]).toHaveAccessibleName(/^1위 관악구 대학동/))
   })
 
+  it('keeps keyboard focus on the importance slider inside the sheet when the refetch lands', async () => {
+    const recommend = vi.fn(createMockRecommend(0))
+    const { user } = setup(recommend)
+    await search(user, P1)
+    await railItems()
+
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기/ }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    await user.click(within(sheet).getByRole('button', { name: '직접 조절' }))
+    const slider = within(sheet).getByRole('slider', { name: '통근' })
+    slider.focus()
+    fireEvent.change(slider, { target: { value: '60' } })
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(status()).toHaveTextContent(/후보 \d+곳/))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(slider).toHaveFocus()
+    expect(screen.getByRole('dialog', { name: '조건' })).toBeInTheDocument()
+  })
+
+  it('says how many dongs were left out because their commute cannot be measured', async () => {
+    const { user } = setup()
+    await search(user, P1)
+    // 목업 P1은 통근을 못 재는 동 1곳(강일동)을 뺀다.
+    await waitFor(() => expect(status()).toHaveTextContent('통근을 잴 수 없는 동 1곳 제외'))
+  })
+
+  it('marks the detail panel as sample data too, next to the invented sample count', async () => {
+    const { user } = setup()
+    await search(user, P1)
+    await user.click((await railItems())[0])
+    const detail = screen.getByRole('region', { name: /상세$/ })
+    expect(within(detail).getByText('예시 데이터')).toBeInTheDocument()
+  })
+
+  it('does not mark the detail panel when the data is real', async () => {
+    const { user } = setup(undefined, { isSample: false })
+    await search(user, P1)
+    await user.click((await railItems())[0])
+    expect(within(screen.getByRole('region', { name: /상세$/ })).queryByText('예시 데이터')).not.toBeInTheDocument()
+  })
+
   it('says when the destination has no station nearby and every route is on foot', async () => {
     const far: RecommendAreas = async (req) => {
       const res = recommendNow(req)
@@ -460,7 +501,9 @@ describe('request states', () => {
 
     await waitFor(() => expect(status()).toHaveTextContent('통근시간 안 동네가 없어요'))
     const relax = screen.getByRole('group', { name: '조건 넓히기' })
-    expect(within(relax).getAllByRole('button').map((b) => b.textContent)).toEqual(['월세 +10만 · 통근 +10분 → 6곳', '통근 +10분 → 5곳'])
+    await waitFor(() =>
+      expect(within(relax).getAllByRole('button').map((b) => b.textContent)).toEqual(['월세 +10만 · 통근 +10분 → 6곳', '통근 +10분 → 5곳']),
+    )
     await user.click(within(relax).getByRole('button', { name: '통근 +10분 → 5곳' }))
     expect(await railItems()).toHaveLength(5)
     expect(recommend.mock.calls.at(-1)![0].max_commute_min).toBe(20)
@@ -476,19 +519,33 @@ describe('request states', () => {
   })
 
   it('counts relaxations through the same client that returned the results', async () => {
-    const countCandidates = vi.fn(() => 42)
+    const countCandidates = vi.fn(async () => 42)
     const { user } = setup(undefined, { countCandidates })
     await search(user, { ...P1, commute: '10' })
     const relax = await screen.findByRole('group', { name: '조건 넓히기' })
     expect(countCandidates).toHaveBeenCalled()
-    expect(within(relax).getAllByRole('button')[0]).toHaveTextContent('→ 42곳')
+    await waitFor(() => expect(within(relax).getAllByRole('button')[0]).toHaveTextContent('→ 42곳'))
+  })
+
+  it('hides the relaxation chips whose count failed, and never shows a made-up count', async () => {
+    const countCandidates = vi.fn(async () => {
+      throw new Error('503')
+    })
+    const { user } = setup(undefined, { countCandidates })
+    await search(user, { ...P1, commute: '10' })
+    await waitFor(() => expect(countCandidates).toHaveBeenCalled())
+    const relax = await screen.findByRole('group', { name: '조건 넓히기' })
+    await waitFor(() => expect(within(relax).getByRole('button', { name: '조건 바꾸기' })).toBeInTheDocument())
+    expect(relax).not.toHaveTextContent('→')
   })
 
   it('shows the same suggestions under a short list (1–2 areas)', async () => {
     const { user } = setup()
     await search(user, { ...P1, rent: '42' })
     expect(await railItems()).toHaveLength(2)
-    expect(within(screen.getByRole('group', { name: '조건 넓히기' })).getAllByRole('button')[0]).toHaveTextContent('월세 +10만 → 7곳')
+    await waitFor(() =>
+      expect(within(screen.getByRole('group', { name: '조건 넓히기' })).getAllByRole('button')[0]).toHaveTextContent('월세 +10만 → 7곳'),
+    )
   })
 })
 
