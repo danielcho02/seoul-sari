@@ -26,6 +26,7 @@ import psycopg
 from sari.commute.build import SOURCES as _GRAPH_SOURCES
 from sari.data import adm_dong, amenity, kikmix, rent
 from sari.data.snapshot import FILE_RE, MANIFEST, SOURCE_RE
+from sari.db.env import database_url
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def parse_key(key: str) -> tuple[str, str]:
 
 def _connect() -> psycopg.Connection:
     # Lambda에서는 PG* 환경변수(sari_loader, statement_timeout)를 쓴다. 로컬은 DATABASE_URL.
-    return psycopg.connect(os.environ.get("DATABASE_URL", ""))
+    return psycopg.connect(database_url())
 
 
 def _fetch(s3: S3Client, bucket: str, key: str, path: Path) -> None:
