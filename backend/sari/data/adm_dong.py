@@ -8,7 +8,6 @@ uv run python -m sari.data.adm_dong export-map           # 프런트용 단순�
 import argparse
 import json
 import logging
-import os
 import re
 import urllib.request
 from dataclasses import dataclass
@@ -19,6 +18,7 @@ from typing import Any
 import psycopg
 
 from sari.data.snapshot import read_snapshot, write_snapshot
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "fetch":
         logger.info("snapshot written: %s", fetch(args.root, date.today()))
         return
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    with psycopg.connect(database_url()) as conn:
         if args.cmd == "load":
             load_adm_dong(conn, args.snapshot)
         else:
