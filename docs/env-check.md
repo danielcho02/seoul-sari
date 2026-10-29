@@ -89,4 +89,4 @@ sam deploy --parameter-overrides EnableEnvCheck=false
 - ⑥이 실패하면 S3 웹사이트도 막힌 것이다. 강사에게 계정 퍼블릭 액세스 차단 해제를 요청한다(D7-A).
 - ②가 실패하면 D7-A: 설명 기능 플래그 꺼짐(템플릿 문장).
 - ③-a가 실패하면 data.go.kr 자료는 국내 PC에서 수집한다(CLAUDE.md 확정 스택의 예외를 확정으로 바꾼다).
-- ⑤가 실패하면 EventBridge 규칙(`Schedule`)으로 바꾼다.
+- 수집 스케줄은 ⑤ 결과와 상관없이 처음부터 EventBridge 규칙(`Schedule`, IAM 역할 불필요)이다(D7). ⑤는 나중에 Scheduler(`ScheduleV2`)로 바꿀 수 있는지만 가리고, 바꾸려면 D7을 다시 연다.
