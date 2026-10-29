@@ -16,8 +16,8 @@ API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대�
   100m 안. 묶은 쌍과 규칙은 보고에 남긴다. 환승 도보는 graph.py 기본값(params)을 쓴다.
 - 간선: 1~8호선 서울교통공사 구간은 역간 소요시간(15057802)의 분·km를 쓴다. 나머지(코레일 1호선
   구간, 9호선, 신분당선 등)는 평일 07~09시 일반열차의 연속 정차 시각 차이의 중앙값이고, km는
-  두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다. 시간표 구간의 두 역이 같은 노선 역간
-  소요시간 구간으로 이미 이어져 있으면(사이에 측정된 역이 있으면) 건너뛴 쌍으로 보고 버린다.
+  두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다. 시간표 구간의 시간이 같은 노선 측정
+  경로의 SKIP_PAIR_PATH_RATIO배 이상이면 건너뛴 쌍으로 버리고, 더 짧으면 빠진 구간으로 채운다.
 - 대기: 노선별 평일 07~09시 역·방향별 배차간격 중앙값의 중앙값을 headway_min으로 넣는다
   (graph.py가 그 절반을 대기로 쓴다).
 - 서울교통공사 역 좌표(15099316)는 역사마스터 좌표와 대조만 하고 보고한다.
@@ -25,6 +25,7 @@ API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대�
 
 import argparse
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -41,7 +42,7 @@ import psycopg
 
 from sari.commute.calc import DongWalk, dong_station_walk, haversine_km
 from sari.commute.graph import GRAPH_VERSION, Graph, isolated_stations, parse_graph
-from sari.commute.params import NEAREST_K
+from sari.commute.params import NEAREST_K, SKIP_PAIR_PATH_RATIO
 from sari.commute.sources import (
     FRONTEND_LINE_IDS,
     CoordRow,
@@ -128,8 +129,10 @@ class BuildReport:
     # 속도가 INTERVAL_SPEED_KMH 밖인 것(단위를 잘못 읽었을 수 있다).
     # (노선, 역, 역, km, 직선 km, km/h)
     interval_suspect: list[tuple[str, str, str, float, float, float]]
-    # 버린 시간표 구간 (노선, 역, 역): 같은 노선 역간 소요시간 구간으로 이미 이어진 두 역(건너뛴 쌍)
+    # 버린 시간표 구간 (노선, 역, 역): 같은 노선 측정 경로를 다시 덮는 건너뛴 쌍
     timetable_skipped: list[tuple[str, str, str]]
+    # 측정 경로보다 훨씬 짧아 간선으로 채운 시간표 구간(측정 자료에 빠진 구간, 순환선 닫는 구간 등)
+    timetable_filled: list[tuple[str, str, str]]
     # 같은 환승역으로 묶여 버린 같은 노선 구간 (노선, 역, 역)
     self_edges: list[tuple[str, str, str]]
     # 열차 간선이 하나도 없거나 가장 큰 연결 성분 밖인 승강장 "환승역 id:노선"
@@ -378,20 +381,28 @@ def _gaps(fields: Mapping[str, Any]) -> list[str]:
     return [f"{what}: {len(items)}개 {items[:10]}" for what, items in checks.items() if items]
 
 
-def _measured_runs(measured: Iterable[Segment]) -> dict[tuple[str, str], tuple[str, str]]:
-    """(노선, 역) → 그 노선 역간 소요시간 구간으로 이어진 덩어리의 대표 (노선, 역)."""
-    parent: dict[tuple[str, str], tuple[str, str]] = {}
-
-    def find(x: tuple[str, str]) -> tuple[str, str]:
-        parent.setdefault(x, x)
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for line, a, b in measured:
-        parent[find((line, a))] = find((line, b))
-    return {x: find(x) for x in list(parent)}
+def _measured_path_minutes(
+    measured: Mapping[Segment, tuple[float, float]], line: str, a: str, b: str
+) -> float:
+    """같은 노선 역간 소요시간 구간만 따라 a → b 최단 분(다익스트라). 이어지지 않으면 inf."""
+    adj: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for (seg_line, x, y), (minutes, _) in measured.items():
+        if seg_line == line:
+            adj[x].append((y, minutes))
+            adj[y].append((x, minutes))
+    best = {a: 0.0}
+    heap = [(0.0, a)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if u == b:
+            return d
+        if d > best[u]:
+            continue
+        for v, w in adj[u]:
+            if d + w < best.get(v, math.inf):
+                best[v] = d + w
+                heapq.heappush(heap, (d + w, v))
+    return math.inf
 
 
 def disconnected_platforms(graph: Graph) -> list[str]:
@@ -444,18 +455,19 @@ def build_graph(
 
     measured, interval_unmatched = interval_edges(intervals, code_of)
     covered = {code for _, a, b in measured for code in (a, b)}
-    runs = _measured_runs(measured)
     timetable = timetable_minutes(stops, line_of)
-    # 같은 노선 역간 소요시간 구간으로 이미 이어진 두 역(사이에 측정된 역이 있다)의 시간표 쌍은
-    # 중간 역 시간표가 빠져 건너뛴 것이라 버린다. 두 역이 각각 측정 자료에 나오기만 하는 것으로는
-    # 버리지 않는다(따로 시작하는 구간·분기 사이는 시간표 값을 쓴다). 측정 구간은 아래에서 덮는다.
-    skipped = sorted(
-        (line, a, b)
-        for line, a, b in timetable
-        if (line, a, b) not in measured
-        and (line, a) in runs
-        and runs[(line, a)] == runs.get((line, b))
-    )
+    # 측정 자료에 없는 시간표 쌍을 같은 노선 측정 구간의 최단 경로와 비교한다. 시간이 그 경로의
+    # SKIP_PAIR_PATH_RATIO 이상이면 같은 길을 다시 덮는 건너뛴 쌍(중간 역 시간표 누락·급행)이라
+    # 버리고, 더 짧으면 측정 자료에 빠진 구간(순환선의 닫는 구간 등)이라 간선으로 남긴다.
+    # 측정 경로가 없으면 그냥 시간표 간선이다. 측정 구간 자체는 아래에서 덮는다.
+    skipped, filled = [], []
+    for seg, minutes in sorted(timetable.items()):
+        if seg in measured:
+            continue
+        path = _measured_path_minutes(measured, *seg)
+        if path == math.inf:
+            continue
+        (skipped if minutes >= SKIP_PAIR_PATH_RATIO * path else filled).append(seg)
     segments: dict[Segment, tuple[float, float | None]] = {
         seg: (minutes, None) for seg, minutes in timetable.items() if seg not in skipped
     }
@@ -487,6 +499,7 @@ def build_graph(
         stations_without_timetable=sorted(by_code.keys() - covered - {s.station for s in stops}),
         interval_suspect=suspect,
         timetable_skipped=skipped,
+        timetable_filled=filled,
         self_edges=self_edges,
         disconnected_platforms=disconnected_platforms(graph),
         merges=merges,
