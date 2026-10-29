@@ -603,11 +603,13 @@ describe('request states', () => {
     await search(user, { ...P1, commute: '10' })
     await waitFor(() => expect(calls.length).toBeGreaterThan(0))
     const relax = screen.getByRole('group', { name: '조건 넓히기' })
-    // 세는 동안 잡을 수 있는 버튼이 있으면 거기에 초점을 둔다(사용자가 Tab으로 간 상황).
-    within(relax).queryByRole('button', { name: '조건 바꾸기' })?.focus()
+    // 세는 동안에는 사라질 버튼이 없어야 한다. 초점은 결과 제목에 두고, 칩이 와도 그대로인지 본다.
+    expect(within(relax).queryByRole('button')).not.toBeInTheDocument()
+    const heading = screen.getByRole('heading', { level: 2 })
+    heading.focus()
     await act(async () => calls.forEach((c) => c.resolve(7)))
     await waitFor(() => expect(within(relax).getAllByRole('button')[0]).toHaveTextContent('→ 7곳'))
-    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(heading)
   })
 
   it('shows 조건 바꾸기 only after the counts settle with no chip', async () => {
