@@ -24,6 +24,7 @@ from sari.api.schemas import AreaEnvelope, ErrorEnvelope, LineId
 from sari.commute.build import file_sha256, write_dong_walk
 from sari.commute.calc import commute_minutes
 from sari.commute.sources import FRONTEND_LINE_IDS
+from sari.data.amenity import CATEGORIES
 from sari.db.migrate import ensure_login_role
 from sari.recommend import FACTORS, connect_read_only, fetch_area_facts
 
@@ -277,11 +278,13 @@ def test_destination_without_nearby_station_is_visible(api):
 
     assert areas
     assert {a["commute"]["mode"] for a in areas} == {"walk_only"}
-    unreachable = commute_minutes(GRAPH, DAEHAK["lat"], DAEHAK["lng"], COMMUTE.dongs).unreachable
+    # 픽스처 12개 동 중 8개는 도보 상한을 넘어 빠진다(S2b 배치 값과도 맞춰 본다).
     assert body["meta"]["commute"] == {
         "mode": "subway", "dest_far_from_station": True, "walk_only": len(areas),
-        "unreachable": unreachable,  # 도보 상한을 넘는 먼 동은 뺀다. S2b 배치 값 그대로다
+        "unreachable": 8,
     }  # fmt: skip
+    assert commute_minutes(GRAPH, DAEHAK["lat"], DAEHAK["lng"], COMMUTE.dongs).unreachable == 8
+    assert 8 + len(areas) <= len(fx.DONGS) == 12
     assert all("목적지까지 걸어서" in a["reason"]["text"] for a in areas)
     for a in areas:  # 도보만이면 walk leg 하나
         _check_legs(a)
@@ -330,8 +333,9 @@ def test_housing_type_subset_counts_only_those_contracts(api):
 def test_raising_a_weight_never_lowers_top5_mean_of_that_factor(api, name, factor):
     def top5_mean(weights):
         areas = _post(api, {**fx.PERSONAS[name], "weights": weights}).json()["data"]["areas"][:5]
-        known = [a["breakdown"][factor] for a in areas if a["breakdown"][factor] is not None]
-        return sum(known) / len(known) if known else 0.0
+        # 모름(null)은 총점에 들어간 값 50으로 센다.
+        used = [50.0 if (v := a["breakdown"][factor]) is None else v for a in areas]
+        return sum(used) / len(used)
 
     base = fx.PERSONAS[name]["weights"]
     raised = {**base, factor: min(100, base[factor] + 40)}
@@ -415,8 +419,23 @@ def test_unknown_scores_and_counts_are_null_not_500_or_100(client, migrated_db, 
     assert areas
     # 모든 후보의 생활편의 점수를 모르면 백분위는 100이 아니라 null이다.
     assert {a["breakdown"]["amenity"] for a in areas} == {None}
-    assert all(a["amenity"] in ({"convenience_store": None, "cafe": 20}, {}) for a in areas)
+    no_row = {d.adm_cd10 for d in fx.DONGS if d.amenity is None}  # dong_score 행이 없다
+    for a in areas:
+        expected = (
+            dict.fromkeys(CATEGORIES) if a["adm_cd10"] in no_row
+            else {"convenience_store": None, "cafe": 20}
+        )  # fmt: skip
+        assert a["amenity"] == expected
     assert body["meta"]["scores_missing"] == len(areas)
+
+
+def test_dong_without_score_row_gets_all_six_categories_as_null(seeded_dsn):
+    # 소공동은 dong_score 행이 없다. 빈 {}가 아니라 6개 카테고리 모두 null(모름)이다.
+    with psycopg.connect(seeded_dsn) as conn:
+        facts, _ = fetch_area_facts(conn, "le33", list(HOUSING.values()), 100_000, 1_000)
+
+    assert facts["1114052000"].amenity_counts == dict.fromkeys(CATEGORIES)
+    assert facts["1162059500"].amenity_counts == {"convenience_store": 12, "cafe": 20}
 
 
 def test_scores_missing_counts_returned_areas_with_any_unknown_score(api):
