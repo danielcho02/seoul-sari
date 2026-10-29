@@ -5,8 +5,8 @@ import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
 import guRaw from '../public/data/gu_20260701.geojson?raw'
 import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
-import { createMockRecommend, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
-import type { RecommendAreas } from './api/types'
+import { createMockRecommend, mockClient, recommendNow, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
+import type { AreaClient, RecommendAreas } from './api/types'
 import { projectDongs, type DongCollection } from './lib/geo'
 import { focusBox, routeFocusBox } from './lib/mapFocus'
 
@@ -61,9 +61,9 @@ async function fill(user: UserEvent, p: Persona) {
   }
 }
 
-function setup(recommend: RecommendAreas = createMockRecommend(0)) {
+function setup(recommend: RecommendAreas = createMockRecommend(0), client: Partial<AreaClient> = {}) {
   const user = userEvent.setup()
-  const { container } = render(<App recommend={recommend} />)
+  const { container } = render(<App client={{ ...mockClient, recommend, ...client }} />)
   return { user, container }
 }
 
@@ -97,7 +97,8 @@ describe('shell and input screen', () => {
   })
 
   it('keeps legal copy in one footer line, photo credits in a disclosure and opens the data guide', async () => {
-    const { user } = setup()
+    const { user } = setup(undefined, { isSample: false })
+    expect(screen.queryByRole('note', { name: '예시 데이터' })).not.toBeInTheDocument()
     const footer = screen.getByRole('contentinfo')
     expect(within(footer).getByText('과거 실거래 기반 추정 시세(관리비 별도)')).toBeInTheDocument()
     expect(within(footer).getByText('통근시간은 지하철 기준')).toBeInTheDocument()
@@ -113,6 +114,7 @@ describe('shell and input screen', () => {
     expect(guide).toHaveTextContent((JSON.parse(subwayRaw) as { attribution: string }).attribution)
     expect(within(guide).getByRole('link', { name: 'OSM 저작권' })).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright')
     expect(guide).toHaveTextContent('공공누리 제1유형')
+    expect(guide).toHaveTextContent('서울 열린데이터광장 전월세가 정보')
     expect(guide).toHaveTextContent('치안')
     expect(guide).toHaveTextContent('16:10으로 자르고 WebP로 바꿨습니다')
     // 번들에 넣어 배포하는 글꼴(OFL-1.1)의 저작권·라이선스 고지.
@@ -121,6 +123,29 @@ describe('shell and input screen', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(opener).toHaveFocus()
+  })
+
+  it('labels sample data everywhere and drops the real-transaction copy and rent sources', async () => {
+    const { user } = setup()
+    const note = screen.getByRole('note', { name: '예시 데이터' })
+    expect(note).toHaveTextContent('예시 데이터 — 실제 시세 아님')
+    const footer = screen.getByRole('contentinfo')
+    expect(footer).not.toHaveTextContent('과거 실거래')
+    expect(within(footer).getByText('통근시간은 지하철 기준')).toBeInTheDocument()
+
+    await search(user, P1)
+    await railItems()
+    // 결과 화면에서도 같은 배너가 남는다.
+    expect(screen.getByRole('note', { name: '예시 데이터' })).toBeInTheDocument()
+    await user.click(within(stage()).getByRole('button', { name: '데이터 안내' }))
+    const guide = screen.getByRole('dialog', { name: '데이터 안내' })
+    expect(guide).not.toHaveTextContent('실거래')
+    expect(guide).not.toHaveTextContent('열린데이터광장')
+    expect(guide).not.toHaveTextContent('국토교통부')
+    expect(guide).toHaveTextContent('예시 데이터')
+    // 지도·글꼴·사진 저작권 고지는 그대로 둔다.
+    expect(guide).toHaveTextContent(GEO.attribution)
+    expect(within(guide).getByRole('link', { name: 'SIL Open Font License 1.1' })).toBeInTheDocument()
   })
 
   it('lets the skip link land on the focusable main area', () => {
@@ -287,7 +312,7 @@ describe('results interaction', () => {
     expect(screen.getByRole('button', { name: /^조건 바꾸기: 서울대입구역 · 1000\/45/ })).toBeInTheDocument()
   })
 
-  it('re-ranks instantly when the importance changes, without calling the API again', async () => {
+  it('asks the API again when the importance changes, so the cut to the top N follows the new weights', async () => {
     const recommend = vi.fn(createMockRecommend(0))
     const { user } = setup(recommend)
     await search(user, P1)
@@ -303,9 +328,35 @@ describe('results interaction', () => {
       ['생활편의', 0],
     ] as const)
       fireEvent.change(within(sheet).getByRole('slider', { name }), { target: { value: String(value) } })
-    expect((await railItems())[0]).toHaveAccessibleName(/^1위 관악구 대학동/)
-    await new Promise((r) => setTimeout(r, 400))
-    expect(recommend).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(2))
+    expect(recommend.mock.calls[1][0].weights).toEqual({ cost: 100, commute: 0, station: 0, amenity: 0 })
+    await waitFor(async () => expect((await railItems())[0]).toHaveAccessibleName(/^1위 관악구 대학동/))
+  })
+
+  it('says when the destination has no station nearby and every route is on foot', async () => {
+    const far: RecommendAreas = async (req) => {
+      const res = recommendNow(req)
+      return res.success ? { ...res, meta: { ...res.meta, commute: { ...res.meta.commute, dest_far_from_station: true } } } : res
+    }
+    const { user } = setup(far)
+    await search(user, P1)
+    await waitFor(() => expect(status()).toHaveTextContent('목적지 1km 안에 역이 없어 걸어서 계산'))
+  })
+
+  it('shows unknown scores and amenity counts as a dash', async () => {
+    const unknown: RecommendAreas = async (req) => {
+      const res = recommendNow(req)
+      if (!res.success) return res
+      const [first, ...rest] = res.data.areas
+      const area = { ...first, breakdown: { ...first.breakdown, station: null }, amenity: { ...first.amenity, cafe: null } }
+      return { ...res, data: { areas: [area, ...rest] } }
+    }
+    const { user } = setup(unknown)
+    await search(user, P1)
+    await user.click((await railItems())[0])
+    const detail = screen.getByRole('region', { name: /상세$/ })
+    expect(within(within(detail).getByRole('list', { name: '항목별 점수' })).getAllByRole('listitem')[2]).toHaveTextContent('역 접근성—')
+    expect(detail).toHaveTextContent('카페 —')
   })
 
   it('zooms level by level from the location line; Escape returns to the whole city', async () => {
@@ -422,6 +473,15 @@ describe('request states', () => {
     await waitFor(() => expect(status()).toHaveTextContent('예산과 통근을 함께 맞는 동네가 없어요'))
     await user.click(within(screen.getByRole('group', { name: '조건 넓히기' })).getByRole('button', { name: '조건 바꾸기' }))
     expect(screen.getByRole('dialog', { name: '조건' })).toBeInTheDocument()
+  })
+
+  it('counts relaxations through the same client that returned the results', async () => {
+    const countCandidates = vi.fn(() => 42)
+    const { user } = setup(undefined, { countCandidates })
+    await search(user, { ...P1, commute: '10' })
+    const relax = await screen.findByRole('group', { name: '조건 넓히기' })
+    expect(countCandidates).toHaveBeenCalled()
+    expect(within(relax).getAllByRole('button')[0]).toHaveTextContent('→ 42곳')
   })
 
   it('shows the same suggestions under a short list (1–2 areas)', async () => {

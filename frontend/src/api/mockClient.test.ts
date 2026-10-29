@@ -139,9 +139,12 @@ describe('mock recommendAreas', () => {
     expect(res).toMatchObject({ success: false, data: null, meta: null, error: { code: 'VALIDATION_ERROR', fields: ['destination'] } })
   })
 
-  it('rejects weights that do not sum to 100 like the API would', async () => {
-    const res = await recommend({ ...P1, weights: { cost: 10, commute: 10, station: 10, amenity: 10 } })
-    expect(res).toMatchObject({ success: false, error: { code: 'VALIDATION_ERROR', fields: ['weights'] } })
+  it('normalizes weights that do not sum to 100 and rejects all zero, like the API', async () => {
+    const quarter = await recommend({ ...P1, weights: { cost: 10, commute: 10, station: 10, amenity: 10 } })
+    const even = await recommend({ ...P1, weights: { cost: 25, commute: 25, station: 25, amenity: 25 } })
+    expect(quarter).toEqual(even)
+    const zero = await recommend({ ...P1, weights: { cost: 0, commute: 0, station: 0, amenity: 0 } })
+    expect(zero).toMatchObject({ success: false, error: { code: 'VALIDATION_ERROR', fields: ['weights'] } })
   })
 
   it('waits for the delay and can be aborted', async () => {
