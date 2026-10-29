@@ -7,6 +7,7 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 import sari.data.rent as rent
+import sari.data.rent_bench as rent_bench
 from sari.data.adm_dong import LoadHeldError
 from sari.data.rent import SOURCE, load_rent, refresh_rent_stats
 from sari.data.rent import main as rent_main
@@ -109,10 +110,22 @@ def _count(conn, table: str) -> int:
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
 
 
+# 통계 기간의 다른 계약월은 앞선 스냅샷에서 적재했다고 둔다(2025-09 ~ 2026-09).
+# COLLECTED와 2026-11-19 수집의 통계 기간을 모두 덮는다.
+PRIOR_MONTHS = [f"2025-{m:02d}" for m in range(9, 13)] + [f"2026-{m:02d}" for m in range(1, 10)]
+LOADED_UNITS = "load_unit WHERE snapshot <> 'prior'"  # 이번 테스트가 적재한 단위
+
+
 @pytest.fixture
 def conn(migrated_db):
     with psycopg.connect(migrated_db) as c:
         _seed_dongs(c)
+        with c.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+                " VALUES (%s, %s, 0, '', 'prior')",
+                [(SOURCE, m) for m in PRIOR_MONTHS],
+            )
         c.commit()
         yield c
 
@@ -200,12 +213,12 @@ def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
 
     first = _load(conn, folder)
     units1 = conn.execute(
-        "SELECT unit, row_count, checksum FROM load_unit ORDER BY unit"
+        f"SELECT unit, row_count, checksum FROM {LOADED_UNITS} ORDER BY unit"  # noqa: S608
     ).fetchall()
     stats1 = conn.execute("SELECT * FROM rent_stats ORDER BY 1, 2, 3").fetchall()
     second = _load(conn, folder)
     units2 = conn.execute(
-        "SELECT unit, row_count, checksum FROM load_unit ORDER BY unit"
+        f"SELECT unit, row_count, checksum FROM {LOADED_UNITS} ORDER BY unit"  # noqa: S608
     ).fetchall()
     stats2 = conn.execute("SELECT * FROM rent_stats ORDER BY 1, 2, 3").fetchall()
 
@@ -281,7 +294,7 @@ def test_rows_must_match_api_total_per_month(conn, tmp_path, sizes, totals):
         _load(conn, folder)
 
     assert exc.value.code == "total_mismatch"
-    assert _count(conn, "load_unit") == 0
+    assert _count(conn, LOADED_UNITS) == 0
 
 
 def test_month_that_cleans_to_zero_rows_is_rejected(conn, tmp_path):
@@ -294,7 +307,7 @@ def test_month_that_cleans_to_zero_rows_is_rejected(conn, tmp_path):
 
     assert exc.value.code == "empty_month"
     assert "2026-06" in str(exc.value) and "2026-07" in str(exc.value)
-    assert _count(conn, "load_unit") == 0
+    assert _count(conn, LOADED_UNITS) == 0
 
 
 def test_rows_outside_file_month_are_dropped(conn, tmp_path):
@@ -413,7 +426,7 @@ def test_unmapped_share_over_threshold_rolls_back(conn, tmp_path):
         _load(conn, _snapshot(tmp_path, rows))
 
     assert exc.value.code == "unmapped_share"
-    for table in ("rent_contract", "rent_stats", "load_unit"):
+    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
 
@@ -423,7 +436,7 @@ def test_missing_dong_band_stats_roll_back_the_load(conn, tmp_path):
     with pytest.raises(ValueError, match="rent_stats") as exc:
         _load(conn, _snapshot(tmp_path / "a", only_le33))
     assert exc.value.code == "stats_coverage"
-    for table in ("rent_contract", "rent_stats", "load_unit"):
+    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
     # 기본값은 실데이터 427개 행정동을 기대한다. 픽스처의 3개로는 통과하지 않는다.
@@ -465,7 +478,7 @@ def test_snapshot_over_invalid_share_is_rejected_without_partial_load(conn, tmp_
 
     assert exc.value.code == "invalid_share"
     assert (exc.value.report.invalid, exc.value.report.total) == (2, 20)
-    for table in ("rent_contract", "rent_stats", "load_unit"):
+    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
 
@@ -611,3 +624,26 @@ def test_loader_streams_one_contract_month_at_a_time(conn, tmp_path, monkeypatch
     _load(conn, folder)
 
     assert seen == [("2026-05", 0), ("2026-06", 4), ("2026-07", 5)]
+
+
+def test_stats_window_with_unloaded_months_rolls_back(conn, tmp_path):
+    # 12개월 중 6~8월 3개월만 적재했다. 서울 대체값으로 커버리지는 채워지지만 12개월 통계가 아니다.
+    conn.execute("DELETE FROM load_unit")
+    conn.commit()
+    rows = [contract("1114010300", f"2026{m:02d}10", 50) for m in (6, 7, 8)]
+
+    with pytest.raises(ValueError, match="적재하지 않은 계약월") as exc:
+        _load(conn, _snapshot(tmp_path, rows + _other_bands("20260610")))
+
+    assert exc.value.code == "missing_months"
+    assert "2025-09" in str(exc.value) and "2026-05" in str(exc.value)
+    assert "2026-06" not in str(exc.value)
+    for table in ("rent_contract", "rent_stats", "load_unit"):
+        assert _count(conn, table) == 0
+
+
+def test_rent_bench_runs_on_small_synthetic_data(empty_db, capsys):
+    rent_bench.run(empty_db, rows=3000, repeats=1)
+
+    out = capsys.readouterr().out
+    assert "refresh_rent_stats s:" in out and "budget query ms" in out
