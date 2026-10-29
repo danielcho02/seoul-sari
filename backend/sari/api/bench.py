@@ -30,7 +30,13 @@ from sari.commute.bench import synthetic_graph
 from sari.commute.calc import dong_station_walk
 from sari.commute.graph import GRAPH_VERSION, Graph, parse_graph
 from sari.commute.sources import FRONTEND_LINE_IDS
-from sari.data.rent import refresh_rent_stats
+from sari.data.rent import (
+    EXCLUDE_RECENT_MONTHS,
+    SOURCE,
+    WINDOW_MONTHS,
+    refresh_rent_stats,
+    stats_period,
+)
 from sari.db.migrate import apply_migrations
 from sari.recommend import HOUSING_TYPES, connect_read_only, fetch_area_facts
 
@@ -137,6 +143,14 @@ def seed(conn: psycopg.Connection, rows: int, rng: random.Random) -> list[tuple[
         )
     conn.execute(
         _CONTRACTS, {"rows": rows, "first": FIRST_CONTRACT, "beops": beops, "nb": len(beops)}
+    )
+    # S1b: 통계 기간의 모든 계약월이 적재(load_unit)돼 있어야 rent_stats를 만든다.
+    start, end = stats_period(AS_OF, EXCLUDE_RECENT_MONTHS, WINDOW_MONTHS)
+    conn.execute(
+        "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+        " SELECT %s, to_char(m, 'YYYY-MM'), 0, '', 'bench'"
+        " FROM generate_series(%s::date, %s::date, interval '1 month') m",
+        (SOURCE, start, end),
     )
     conn.execute("ANALYZE")
     refresh_rent_stats(conn, AS_OF, expected_dongs=DONGS)
