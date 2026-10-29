@@ -270,6 +270,37 @@ def test_baseline_falls_back_to_gu_then_seoul_then_overall():
     assert fit_baseline(train, min_n=3).predict(test) == pytest.approx([60.0, 65.0, 70.0])
 
 
+def test_baseline_uses_only_the_last_12_months_of_training():
+    # 규칙 4: 12개월 롤링 중앙값. 2025-05 계약은 학습 끝(2026-05)에서 12개월 밖이라 뺀다
+    old = {"rent_man": 500, "deposit_man": 0, "contract_date": date(2025, 5, 31)}
+    train = build_frame(
+        contracts(
+            old,
+            old,
+            {"rent_man": 50, "deposit_man": 1000},
+            {"rent_man": 60, "deposit_man": 500},
+            {"rent_man": 40, "deposit_man": 2000, "contract_date": date(2025, 6, 1)},
+        ),
+        RATES,
+    )
+    test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), RATES)
+
+    # 12개월 안의 환산월세 55·62.5·50 → 중앙값 55 − 3000 × 6% ÷ 12 = 40
+    assert fit_baseline(train, min_n=3).predict(test) == pytest.approx([40.0])
+
+
+def test_decision_fails_closed_when_model_mae_is_not_finite():
+    with pytest.raises(ValueError, match="모델"):
+        decide(float("nan"), 10.0)
+
+
+def test_cli_requires_database_url(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        main(["evaluate", "--as-of", "2026-10-19"])
+
+
 def test_decision_fails_closed_without_a_positive_baseline_mae():
     with pytest.raises(ValueError, match="기준선"):
         decide(0.0, 0.0)
