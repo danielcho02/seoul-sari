@@ -9,8 +9,8 @@ uv run python -m sari.data.amenity load-bus <스냅샷 폴더>       # bus_stop 
 실패는 조용히 넘기지 않는다(종료 코드 1).
 - 버린 행 비율이 한도(--max-drop-share, 기본 5%)를 넘으면 아무것도 쓰지 않고 ValueError.
 - 행 수 급감으로 보류된 단위가 있으면 나머지 단위를 커밋한 뒤 LoadHeldError.
-- amenity 첫 적재에서 들어온 행이 없거나 invalid_code(개편 형식이 아닌 업종코드)가 50%를 넘으면
-  아무것도 쓰지 않고
+- amenity 첫 적재에서 들어온 행이 없거나, invalid_code(개편 형식이 아닌 업종코드)가 50%를 넘거나,
+  0행 카테고리가 있으면(--allow-empty-category로만 허용) 아무것도 쓰지 않고
   ValueError. 들어온 행이 0인 카테고리는 경고한다.
 """
 
@@ -246,10 +246,15 @@ MAX_INVALID_SHARE_FIRST_LOAD = 0.5
 
 
 def _check_first_amenity_load(
-    previous: Mapping[str, int], incoming: Mapping[str, int], dropped: Counter, parsed: int
+    previous: Mapping[str, int],
+    incoming: Mapping[str, int],
+    dropped: Counter,
+    parsed: int,
+    allow_empty_category: bool,
 ) -> None:
     """첫 적재는 행 수 급감 가드(before=0)가 없다. 코드 체계가 다른 파일을 0행으로 커밋하지 않게
-    여기서 멈춘다. 0행 카테고리는 점수에서 inactive로 빠지므로 매번 경고한다."""
+    여기서 멈춘다. 0행 카테고리는 점수에서 inactive로 빠지므로 매번 경고한다. 첫 적재에서 0행으로
+    기록되면 그 카테고리는 다음 적재부터 가드가 지키지 못하므로 명시적으로 허용할 때만 쓴다."""
     if empty := [u for u, n in incoming.items() if n == 0]:
         logger.warning("%s: 들어온 행이 0인 카테고리 — %s", SBIZ_SOURCE, ", ".join(empty))
     if previous:
@@ -263,6 +268,11 @@ def _check_first_amenity_load(
             f"({invalid / parsed:.0%})가 {MAX_INVALID_SHARE_FIRST_LOAD:.0%}를 넘는다."
             " 업종코드 체계를 확인한다"
         )
+    if empty and not allow_empty_category:
+        raise ValueError(
+            f"{SBIZ_SOURCE}: 첫 적재인데 들어온 행이 0인 카테고리가 있다 — {', '.join(empty)}."
+            " 원본을 확인하고, 정말 없으면 --allow-empty-category로 다시 적재한다"
+        )
 
 
 def _load(
@@ -272,6 +282,7 @@ def _load(
     table: str,
     parse: Callable[[bytes], tuple[list[PointRow], dict[str, int]]],
     max_drop_share: float,
+    allow_empty_category: bool = False,
 ) -> PointLoadResult:
     """한 트랜잭션으로 교체 단위를 쓴다. 열린 트랜잭션 없이 부르면(CLI·Lambda) 보류가 있어도
     교체 단위는 커밋된 뒤 LoadHeldError가 난다. 호출자 트랜잭션 안이면 커밋은 호출자 몫이다."""
@@ -344,7 +355,7 @@ def _load(
             ).fetchall()
         )
         if table == "amenity":
-            _check_first_amenity_load(previous, incoming, dropped, parsed)
+            _check_first_amenity_load(previous, incoming, dropped, parsed, allow_empty_category)
         plan = plan_unit_replacements(previous, incoming)
         params = {"source": source, "units": plan.replace, "base_date": manifest["base_date"]}
         # 보류 단위의 행은 쓰지 않는다. 지우기·넣기 모두 남은 s3_stage만 본다.
@@ -379,9 +390,21 @@ def _load(
 
 
 def load_amenity(
-    conn: psycopg.Connection, snapshot_dir: Path, *, max_drop_share: float = MAX_DROP_SHARE
+    conn: psycopg.Connection,
+    snapshot_dir: Path,
+    *,
+    max_drop_share: float = MAX_DROP_SHARE,
+    allow_empty_category: bool = False,
 ) -> PointLoadResult:
-    return _load(conn, snapshot_dir, SBIZ_SOURCE, "amenity", parse_sbiz, max_drop_share)
+    return _load(
+        conn,
+        snapshot_dir,
+        SBIZ_SOURCE,
+        "amenity",
+        parse_sbiz,
+        max_drop_share,
+        allow_empty_category,
+    )
 
 
 def load_bus_stops(
@@ -395,11 +418,20 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("cmd", choices=["load-amenity", "load-bus"])
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--max-drop-share", type=float, default=MAX_DROP_SHARE)
+    # 첫 amenity 적재에서 0행 카테고리를 허용한다(원본을 확인한 뒤에만).
+    parser.add_argument("--allow-empty-category", action="store_true")
     args = parser.parse_args(argv)
-    load = load_amenity if args.cmd == "load-amenity" else load_bus_stops
     try:
         with psycopg.connect(database_url()) as conn:
-            load(conn, args.snapshot, max_drop_share=args.max_drop_share)
+            if args.cmd == "load-amenity":
+                load_amenity(
+                    conn,
+                    args.snapshot,
+                    max_drop_share=args.max_drop_share,
+                    allow_empty_category=args.allow_empty_category,
+                )
+            else:
+                load_bus_stops(conn, args.snapshot, max_drop_share=args.max_drop_share)
     except LoadHeldError as err:
         # 나머지 단위는 커밋됐다. 스케줄 잡이 성공처럼 보이지 않게 실패로 끝낸다(rent.py와 같다).
         logger.error("%s", err)
