@@ -60,7 +60,7 @@ describe('mock recommendAreas', () => {
     if (!costHeavy.success || !commuteHeavy.success) throw new Error('expected success')
     expect(costHeavy.data.areas[0].score).toBe(costHeavy.data.areas[0].breakdown.cost)
     expect(commuteHeavy.data.areas[0].breakdown.commute).toBe(
-      Math.max(...commuteHeavy.data.areas.map((a) => a.breakdown.commute)),
+      Math.max(...commuteHeavy.data.areas.map((a) => a.breakdown.commute ?? 0)),
     )
   })
 

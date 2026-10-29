@@ -32,7 +32,7 @@ export function useRecommendation(recommend: RecommendAreas) {
           if (current.signal.aborted) return
           setState({
             status: 'error',
-            error: { code: 'NETWORK_ERROR', message: error instanceof Error ? error.message : '알 수 없는 오류' },
+            error: { code: 'NETWORK_ERROR', message: error instanceof Error ? error.message : '알 수 없는 오류', fields: [] },
           })
         })
     },

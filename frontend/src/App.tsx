@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { countCandidates, recommendAreas } from './api/mockClient'
-import type { AreaRequest, RecommendAreas } from './api/types'
+import { mockClient } from './api/mockClient'
+import type { AreaClient, AreaRequest } from './api/types'
 import ConditionForm from './components/ConditionForm'
 import DataGuide from './components/DataGuide'
 import HealthStatus from './components/HealthStatus'
@@ -13,9 +13,8 @@ import { useRecommendation } from './hooks/useRecommendation'
 import { INITIAL_FORM, toRequest, validateForm, type FormValues } from './lib/form'
 import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
-import { rerank, sortAreas, type SortKey } from './lib/rank'
+import { sortAreas, type SortKey } from './lib/rank'
 import { suggestRelaxations, type Suggestion } from './lib/relax'
-import { normalizeWeights } from './lib/weights'
 
 // 화면 전환은 URL이 아니라 메모리 상태다. 브라우저 뒤로 가기만 history 상태로 받는데,
 // 상태에는 단계 이름 하나만 넣는다. 목적지(좌표·역 이름)는 URL·history·저장소 어디에도 두지 않는다.
@@ -31,10 +30,8 @@ const RERUN_MS = 300
 const PARTIAL_MAX = 2
 
 interface Props {
-  // S5b에서 실제 API 클라이언트를 넘긴다. 기본값은 목업이다.
-  recommend?: RecommendAreas
-  // 조건 넓히기 제안의 후보 수. 기본값은 목업 즉시 계산.
-  count?: (request: AreaRequest) => number
+  // S5b에서 실제 API 클라이언트를 넘긴다(추천과 후보 수를 함께). 기본값은 목업이다.
+  client?: AreaClient
 }
 
 // "서울대입구역 (2호선)" → "서울대입구역"
@@ -46,11 +43,12 @@ function summary(v: FormValues): string {
   return `${place} · ${v.maxDeposit}/${v.maxRent} · ${v.maxCommute}분 · ${priorityLabel(v.weights)}`
 }
 
-// 다시 찾을지 비교하는 열쇠. 중요도는 받은 결과를 화면에서 다시 매기므로 뺀다.
-const filterKey = (r: AreaRequest) => JSON.stringify({ ...r, weights: null })
+// 다시 찾을지 비교하는 열쇠. 중요도도 넣는다: 서버가 가중합 순으로 자른 상위 N이 중요도에 따라 달라진다.
+const filterKey = (r: AreaRequest) => JSON.stringify(r)
 
-export default function App({ recommend = recommendAreas, count = countCandidates }: Props) {
-  const { state, submit, retry } = useRecommendation(recommend)
+export default function App({ client = mockClient }: Props) {
+  const { state, submit, retry } = useRecommendation(client.recommend)
+  const count = client.countCandidates
   const [values, setValues] = useState<FormValues>(INITIAL_FORM)
   const [screen, setScreen] = useState<'input' | 'results'>('input')
   // 결과·상세에서 새로고침했으면 입력부터 다시 한다는 것을 한 번 알려 준다.
@@ -73,11 +71,7 @@ export default function App({ recommend = recommendAreas, count = countCandidate
   const [sentDest, setSentDest] = useState<MapDestination | null>(null)
 
   // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
-  const areas = useMemo(() => {
-    const base = state.status === 'success' ? state.areas : []
-    const shares = normalizeWeights(values.weights)
-    return shares ? rerank(base, shares) : base
-  }, [state, values.weights])
+  const areas = useMemo(() => (state.status === 'success' ? state.areas : []), [state])
   const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
   const suggestions = useMemo(
@@ -187,6 +181,11 @@ export default function App({ recommend = recommendAreas, count = countCandidate
           </svg>
           <span className="sr-only">서울살이 seoul-sari</span>
         </h1>
+        {client.isSample && (
+          <p className="sample-flag" role="note" aria-label="예시 데이터">
+            예시 데이터 <span aria-hidden="true">—</span> 실제 시세 아님
+          </p>
+        )}
         <div className="segmented" role="group" aria-label="추천 대상">
           <span className="seg is-on" aria-current="page">
             동네 추천
@@ -236,7 +235,9 @@ export default function App({ recommend = recommendAreas, count = countCandidate
 
       <footer className="foot">
         <p className="legal">
-          <span>과거 실거래 기반 추정 시세(관리비 별도)</span> · <span>통근시간은 지하철 기준</span>
+          {/* 예시 데이터일 때는 실거래 기반이라고 쓰지 않는다. */}
+          {!client.isSample && <><span>과거 실거래 기반 추정 시세(관리비 별도)</span> · </>}
+          <span>통근시간은 지하철 기준</span>
         </p>
         <details className="photo-credits">
           <summary>사진 출처</summary>
@@ -262,7 +263,7 @@ export default function App({ recommend = recommendAreas, count = countCandidate
       )}
       {sheet === 'guide' && (
         <Sheet title="데이터 안내" onClose={() => setSheet(null)} className="sheet-wide">
-          <DataGuide meta={state.status === 'success' ? state.meta : null} />
+          <DataGuide meta={state.status === 'success' ? state.meta : null} isSample={client.isSample} />
         </Sheet>
       )}
     </div>
