@@ -38,6 +38,7 @@
 - 보류 단위의 이번 파일 행은 스테이징에서 빼고 쓰지 않는다. 지울 때는 교체 단위의 기존 행과 함께 **이번에 쓸 ID 전부**를 지운다. 그래서 시설이 보류 카테고리에서 교체 카테고리로 업종을 바꿔도 기본키 `(source, source_id)`가 충돌하지 않고, 그 시설은 새 카테고리로 옮겨진다. 보류 카테고리의 `load_unit` 체크섬은 갱신하지 않는다.
 - 멱등: 같은 스냅샷을 두 번 적재하면 `load_unit`의 행 수·체크섬이 같다(테스트).
 - **버린 행 비율 관문**: 품질 때문에 버린 행(`bad_row`·`bad_coord`·`duplicate_id`·`outside_seoul`)이 대상 행(남은 행 + 버린 행)의 `max_drop_share`(기본 5%, CLI `--max-drop-share`)를 넘으면 아무것도 쓰지 않고 ValueError로 멈춘다(롤백). 한도와 같으면 통과한다. `unknown_category`(6개 카테고리 밖 업종)는 일부러 거르는 행이라 넣지 않는다. 실제 상가 파일에서는 이 행이 대부분이다.
+- **첫 적재 관문(amenity)**: `load_unit`에 이 출처 행이 없는 첫 적재는 급감 가드(before=0)가 없다. 그래서 업종코드 체계가 다른 파일(개편 전 `Q01A01` 등)이면 모든 행이 `unknown_category`가 되어 6개 단위가 0행으로 커밋된다. 들어온 행이 없거나 `unknown_category`가 파싱한 전체 행(남은 행 + 버린 행)의 50%(`MAX_UNKNOWN_SHARE_FIRST_LOAD`)를 넘으면 아무것도 쓰지 않고 ValueError로 멈춘다(롤백). 들어온 행이 0인 카테고리는 적재마다 경고 로그를 남긴다(점수에서 inactive로 빠진다).
 - **보류는 실패로 올린다**: 보류 단위가 있으면 나머지 단위를 커밋한 **뒤** `LoadHeldError`(`sari.data.adm_dong`)를 던진다. 메시지에 단위별 `이전→이번` 행 수가 있다. CLI는 이를 로그로 남기고 종료 코드 1로 끝난다(`rent.py`와 같다). 그래서 스케줄 잡이 카테고리가 낡은 채로 성공처럼 보이지 않는다. 열린 트랜잭션 없이 불러야(CLI·Lambda) 커밋이 보장된다. 호출자 트랜잭션 안에서 부르면 커밋은 호출자 몫이다.
 
 ## 점수 식
@@ -75,11 +76,13 @@
 - `adm_dong` 행 수 = `expected_dongs`(기본 427, 합성 픽스처는 3). 빈 `adm_dong`도 여기서 걸린다.
 - 역 목록(`stations`), `amenity`, `bus_stop`이 비어 있지 않다.
 
+**커밋**: 입력 SELECT보다 먼저 `conn.transaction()`을 연다(적재기와 같은 규칙). 열린 트랜잭션 없이 부르면 확인·측정·교체가 한 트랜잭션으로 커밋된다. 예전에는 SELECT가 암묵적 트랜잭션을 먼저 열어 교체가 SAVEPOINT로만 끝났고, 호출자가 commit하지 않으면 사라졌다. 호출자 트랜잭션 안에서 부르면 커밋은 호출자 몫이다.
+
 `dong_score`에는 점수 외에 카테고리별 개수(`amenity_counts`), 교통 입력값(`transit_inputs`), `inputs_version`을 함께 둔다. 자료가 없는 카테고리의 개수는 0이 아니라 null이다. `inputs_version`은 `stations=<S2 버전>;sbiz_store=<스냅샷>;seoul_bus_stop=<스냅샷>;inactive=<자료 없는 카테고리>` 꼴이라, 평균에서 빠진 카테고리가 점수 옆에 남는다. 보고서의 0개 동 목록(`zero_by_category`)은 자료가 있는 카테고리만 낸다. 다시 계산하면 통째로 바꾼다.
 
 ## 임의 좌표 점수는 배치 작업이다
 
-`score_points`는 S6a가 건물 점수를 **미리 계산해 저장할 때** 부르는 배치 함수다. S6b API는 요청마다 부르지 않고 저장된 점수를 읽는다. 한 번에 `MAX_POINTS_PER_CALL`(5,000)개까지만 받고, 넘으면 ValueError로 멈춘다. 호출자가 5천 개씩 나눠 부른다. 5천 점 한 묶음은 아래 측정에서 약 5.4초다(문장 하나가 Lambda·`statement_timeout` 안에 끝나는 크기). 측정 SQL은 임시 테이블 없이 읽기 전용이라 `sari_api`로도 돌지만, 대량 계산은 배치에서 한다.
+`score_points`는 S6a가 건물 점수를 **미리 계산해 저장할 때** 부르는 배치 함수다. S6b API는 요청마다 부르지 않고 저장된 점수를 읽는다. `dong_score` 행 수가 `adm_dong` 행 수와 다르면(대표점을 옮겨 행이 지워진 뒤 재계산 전) 백분위 기준이 빠진 동만큼 치우치므로 ValueError로 멈춘다. 한 번에 `MAX_POINTS_PER_CALL`(5,000)개까지만 받고, 넘으면 ValueError로 멈춘다. 호출자가 5천 개씩 나눠 부른다. 5천 점 한 묶음은 아래 측정에서 약 5.4초다(문장 하나가 Lambda·`statement_timeout` 안에 끝나는 크기). 측정 SQL은 임시 테이블 없이 읽기 전용이라 `sari_api`로도 돌지만, 대량 계산은 배치에서 한다.
 
 ### 성능 측정 (2026-10-19, 로컬)
 
@@ -110,8 +113,10 @@
 | 모든 동이 두 점수를 가진다(합성 3개 동) | `test_every_dong_gets_both_scores`, `test_inactive_categories_are_reported_stored_as_null_and_versioned` |
 | 자료 없음은 0이 아니라 NULL | `test_amenity_score_is_none_when_no_category_has_data`, `test_transit_score_bounds_and_midpoint`, `test_amenity_score_is_null_when_no_dong_has_any_facility_nearby`, `test_point_without_station_input_has_unknown_transit` |
 | 계산 전 확인(동 수·빈 입력) | `test_compute_refuses_wrong_dong_count_without_touching_scores`, `test_compute_refuses_empty_adm_dong`, `test_compute_refuses_missing_inputs_without_touching_scores`(역·amenity·bus_stop), `test_rep_point_check_needs_station_input` |
+| 커밋 보장·부분 기준 거부 | `test_compute_commits_when_called_without_open_transaction`, `test_point_scoring_refuses_partial_dong_reference` |
 | 서울 밖 좌표 제거·건수 보고 | `test_load_drops_points_outside_seoul_and_reports_counts`, `test_load_bus_stops` |
 | 버린 행 비율 관문 | `test_too_many_dropped_rows_fail_the_whole_load`, `test_drop_share_gate_ignores_out_of_scope_rows_and_allows_the_limit` |
+| 첫 적재 코드 불일치·0행 카테고리 경고 | `test_first_load_fails_when_codes_do_not_match`(전부 옛 코드, 67% 옛 코드), `test_load_warns_for_categories_without_incoming_rows` |
 | 보류는 커밋 뒤 실패(CLI 종료 코드 1) | `test_held_category_raises_after_committing_the_other_units`, `test_cli_exits_non_zero_when_a_category_is_held` |
 | 행이 없는 조회 결과는 분명한 오류(pyright) | `test_load_raises_clear_error_when_boundary_check_returns_no_row` |
 | 업종 매핑 | `test_category_mapping`(개편 전 코드 포함), `test_parse_fails_when_mapped_code_names_differ_from_expected`, `test_parse_name_check_ignores_spacing` |
@@ -122,7 +127,7 @@
 | 대표점 제안·적용 | `test_rep_point_issues_flag_no_store_and_far_station`, `test_proposal_moves_to_store_median_and_apply_marks_source`, `test_proposal_in_empty_gap_falls_back_to_densest_store`(두 군집, 적용 뒤 0건 대표점 없음·`dong_score` 무효화), `test_proposal_falls_back_to_densest_store_when_median_is_outside` |
 | 권한 | `test_loader_role_loads_and_api_role_only_reads` |
 
-커버리지(`pytest --cov=sari --cov-fail-under=80`): 전체 91.2%, `sari/scores.py` 99%, `sari/data/amenity.py` 98%. 빠진 줄은 `__main__` 블록과 "조회가 행을 돌려주지 않음" 분기다. `EXPLAIN`으로 반경 검색이 `amenity_geog_idx`(Bitmap Index Scan)를 타는 것을 확인했다(합성 5만 행). `uv run --with pyright pyright sari`: 오류 0개(S1a 수정 병합 `b3ce760` 이후).
+커버리지(`pytest --cov=sari --cov-fail-under=80`, 2026-10-29 다시 잼, 126개 통과): 전체 91.33%, `sari/scores.py` 99%, `sari/data/amenity.py` 98%. 빠진 줄은 `__main__` 블록과 "조회가 행을 돌려주지 않음" 분기다. `EXPLAIN`으로 반경 검색이 `amenity_geog_idx`(Bitmap Index Scan)를 타는 것을 확인했다(합성 5만 행). `uv run --with pyright pyright sari`: 오류 0개(S1a 수정 병합 `b3ce760` 이후).
 
 ## TDD 진행 기록 (사실)
 
@@ -132,6 +137,7 @@
 | `9121bdb`, `b137ed5` (DB 리뷰 반영) | 실패 테스트를 먼저 쓰고 돌린 뒤 고쳤다. 테스트와 수정은 같은 커밋이다 | 구현 전 실행: 7개 실패, 47개 통과(`test_amenity.py`·`test_scores.py`). 새 테스트 둘(분류명 공백 무시, 미터 거리 최근접 역)은 그때도 통과했다(기존 코드가 이미 만족해 회귀 방지용). 중복 키 검사 단언은 GREEN 뒤에 더했다 |
 | `1f34bde` → `da74d1a` RED → `2415846`, `ed903ef` GREEN (성능) | 바꾸기 전 동작을 고정하는 테스트를 먼저 커밋했다. 이어 RED 체크포인트를 따로 커밋했다 | `1f34bde`: 역 측정을 무식한 SQL 정의와 비교하는 테스트. 바꾸기 전 구현에서 통과(정확히 같음). RED: `sort_reference`·`MAX_POINTS_PER_CALL`이 없어 `test_scores.py` 수집 단계 ImportError. GREEN: `test_scores.py` 32개 통과(이분 탐색) → 같은 32개 통과(격자 조인). 이어 전체 121개 통과, 커버리지 91.2% |
 | `7d6f9c3` RED → `28d9cdc`, `70a3eff` GREEN (silent-failure 리뷰 반영) | RED 체크포인트를 따로 커밋했다 | RED: 26개 실패, 40개 통과. 원인은 모두 아직 없는 동작이었다(LoadHeldError 없음, 비율 관문 없음, `max_drop_share`·`expected_dongs` 인자 없음, None 대신 0.0, 사전 확인 없음, `amenity.py:242`의 TypeError). GREEN: 적재기 37개 통과 → 전체 102개 통과. pyright 오류 6개 → 5개(S3 파일 0개) |
+| `fc0a7b1` RED → `19c01b0` GREEN (santa 리뷰 반영, 2026-10-29) | RED 체크포인트를 따로 커밋했다 | RED: 새 테스트 5개 실패(부분 기준 거부 없음, 첫 적재 관문 2건 없음, 경고 없음, 다른 연결에서 dong_score 0행 = 커밋 안 됨), 69개 통과(`test_amenity.py`·`test_scores.py`). GREEN: 같은 두 파일 74개 통과 |
 
 ## 남은 일 (실데이터)
 
