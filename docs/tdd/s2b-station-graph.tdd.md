@@ -71,13 +71,17 @@
 | GREEN | `fix: keep timetable pairs much shorter than the measured path as filled edges (GREEN)` | 전체 171 통과(DB 포함, 0 건너뜀), `pytest --cov=sari` 94%(build 98%), `pyright sari` 0 errors |
 | 2차 RED | `test: one-way loop, teleport fills, missing timetables and per-category gap overrides (RED)` | 8개 실패: 응암순환을 양방향으로 만들어 역촌→응암이 짧게 나옴, 측정 경로 중간 역 사이 1분(나→라)이 채워짐·240km/h 시간표 간선 통과, 측정 노선 시간표가 통째로 빠져도 공백 아님, `--allow-gaps`가 범주 없이 모두 넘김 |
 | 2차 GREEN | `fix: one-way loop edges, fill only between run ends, gate missing timetables, per-category --allow-gaps (GREEN)` | 전체 188 통과(DB 포함, 0 건너뜀), `pytest --cov=sari` 95%(build 99%), `pyright sari` 0 errors |
+| 3차 RED | `test: allowlist-only one-way edges, mid-run loop closure fill, per-line speed cap (RED)` | 6개 실패: 방향 페이지 하나가 빠지면 시간표 추정 단방향이 측정 간선을 덮어 반대 방향이 끊김, 구간 중간 역(응암)에서 닫는 구간이 버려짐, 신분당 94km/h가 80km/h 상한에 걸림 등 |
+| 3차 GREEN | `fix: one-way only from ONEWAY_SEGMENTS, plain ratio fill, per-line timetable speed cap (GREEN)` | 전체 193 통과(DB 포함, 0 건너뜀), `pytest --cov=sari` 95%(build 99%), `pyright sari` 0 errors. 2차의 run 끝 규칙과 시간표 방향 추정을 없앴다 |
 
 | 보장 | 테스트 | 결과 |
 |---|---|---|
 | 시간표 쌍은 시간이 같은 노선 측정 최단 경로의 0.8배(`SKIP_PAIR_PATH_RATIO`) 이상일 때만(그 길을 다시 덮는 건너뛴 쌍) 버리고 `timetable_skipped`에 모두 남긴다. 서울역→종각 4분 ≥ 0.8 × 3.5분 | `test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported` | 통과 |
-| 측정 경로보다 훨씬 짧은 시간표 쌍은 두 역이 모두 측정 구간(run)의 끝일 때만(순환선 닫는 구간: 2분 vs 반대쪽 6분) 간선으로 남기고 `timetable_filled`에 남긴다 | `test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported` | 통과 |
-| 측정 경로 중간 역 사이의 짧은 시간표 쌍(나→라 1분)은 버리고, 시간표 간선의 직선거리 속도가 80km/h를 넘으면(가→마 1분 = 240km/h) `timetable_suspect` 공백(넘길 수 없음) | `test_fill_only_between_measured_run_ends_and_teleports_are_suspect` | 통과 |
-| 시간표에 한 방향만 나오는 구간은 그 노선이 다른 곳에서 양방향이면 단방향 간선(`oneway_segments`). 응암순환 역촌→응암은 순환을 돌아간다 | `test_one_way_loop_is_not_ridden_backwards` | 통과 |
+| (3차) 측정 경로의 0.8배보다 짧은 시간표 쌍은 간선으로 채우고 `timetable_filled`에 남긴다(순환선 닫는 구간: 2분 vs 반대쪽 6분) | `test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported` | 통과 |
+| (3차) 한 구간(run) 새절→응암→…→구산의 중간 역 응암에서 닫는 구산→응암도 채운다. 단방향은 `params.ONEWAY_SEGMENTS`(응암순환)에 있는 구간만, 역촌→응암은 순환을 돌아간다 | `test_one_way_loop_from_the_allowlist_and_closure_at_a_mid_run_junction` | 통과 |
+| (3차) 허용 목록에 없는데 시간표에 한 방향만 나오는 구간(방향 페이지 누락)은 양방향으로 두고 `oneway_inferred` 공백(범주별 허용 가능) | `test_missing_direction_page_keeps_edges_two_way_and_is_a_gap` | 통과 |
+| (3차) 1분 순간이동(나→라 120km/h, 가→마 240km/h)은 채워지지만 7호선 상한 80km/h에 걸려 `timetable_suspect`(넘길 수 없음) | `test_one_minute_teleports_are_filled_but_caught_by_the_speed_cap` | 통과 |
+| (3차) 시간표 속도 상한은 노선별: 도시철도 80km/h, 경의중앙·수인분당·경춘·공항철도·신분당 130km/h. 신분당 청계산입구→판교 7.8km 5분(약 92km/h) 통과, 2분(약 234km/h) 실패 | `test_speed_cap_is_per_line_so_shinbundang_passes_but_240_kmh_fails` | 통과 |
 | 측정 노선(1~8호선)의 시간표가 통째로 빠지면 `lines_without_wait`·`stations_without_timetable`(측정 구간 역 포함) 공백 | `test_measured_line_with_no_timetable_is_a_gap` | 통과 |
 | 두 역이 각각 측정 자료에 나오기만 하면(따로 시작하는 구간) 시간표 간선을 남긴다 | `test_timetable_pair_between_separate_interval_runs_is_kept` | 통과 |
 | 한 환승역으로 묶여 버린 같은 노선 구간은 `self_edges`로 보고 | `test_same_line_edge_inside_one_complex_is_reported` | 통과 |
@@ -89,7 +93,7 @@
 | 지하철로 닿지 않고 도보가 60분을 넘으면 `mode="unreachable"`, `minutes=inf`, legs `[]`, `CommuteBatch.unreachable`에 센다 | `test_unreachable_destination_beyond_walk_cap_is_unreachable`, `test_route_legs_match_commute_minutes_for_every_dong_on_seoul_sized_graph` | 통과 |
 | 상한 안 도보는 walk_only, 상한을 넘는 도보는 더 느린 지하철에 진다 | `test_unreachable_destination_within_walk_cap_walks`, `test_long_walk_over_cap_loses_to_slower_subway`, `test_walk_only_result_is_a_single_walk_leg[...]` | 통과 |
 
-성능(2026-10-29, 2차 GREEN 뒤 재측정): `uv run python -m sari.commute.bench --repeats 50` 중앙값 3.2ms, 최댓값 5.0ms. 합성 그래프는 연결이 끊긴 부분이 있어 목적지에 따라 427동 중 89~317동이 `unreachable`이다(이전에는 긴 도보로 계산됐다).
+성능(2026-10-29, 3차 GREEN 뒤 재측정): `uv run python -m sari.commute.bench --repeats 50` 중앙값 2.6ms, 최댓값 5.2ms. 합성 그래프는 연결이 끊긴 부분이 있어 목적지에 따라 427동 중 89~317동이 `unreachable`이다(이전에는 긴 도보로 계산됐다).
 
 ## 열 이름 확인 상태
 
@@ -141,9 +145,9 @@
 - 시간표 간선 km는 좌표 직선거리라 실제 선로 거리보다 짧다(S8a 운임에 영향).
 - 역사마스터가 코레일 1호선 구간 역을 `1호선`이 아닌 다른 이름으로 담으면, 노선이 바뀌는 쌍으로 보고 간선을 만들지 않는다. 그러면 고립 역 검사에서 드러난다.
 - 같은 환승역 안에 같은 노선 승강장이 둘이면 그 사이 간선은 버리고 `self_edges`로 보고한다.
-- 채우기는 측정 경로의 80%보다 빠르고 두 역이 측정 구간(run)의 끝일 때뿐이다. 실데이터 보고와 CLI stderr의 `timetable_filled`를 확인한다.
-- 시간표 간선 속도 검사는 상한(80km/h)만 본다. km가 좌표 직선거리라 선로보다 짧아서, 15km/h 하한은 짧은 역간에서 정상 값도 걸린다(합성 데이터 9호선 시청→광화문 0.67km/3분 = 13km/h).
-- 단방향 판정은 출근 시간대(07~09시) 시간표에 한 방향만 나오는지로 한다. 그 시간대에 한 방향 운행이 없는 양방향 구간도 단방향이 되니 `oneway_segments`를 실데이터 보고에서 확인한다.
+- 채우기는 측정 경로의 80%보다 빠르면 한다. 틀린 짧은 값은 노선별 속도 상한만 잡는다. 실데이터 보고와 CLI stderr의 `timetable_filled`를 확인한다.
+- 시간표 간선 속도 검사는 노선별 상한(`params.TIMETABLE_MAX_KMH`)만 본다. km가 좌표 직선거리라 선로보다 짧아서, 15km/h 하한은 짧은 역간에서 정상 값도 걸린다(합성 데이터 9호선 시청→광화문 0.67km/3분 = 13km/h).
+- 단방향 간선은 `params.ONEWAY_SEGMENTS`(지금은 6호선 응암순환)뿐이다. 시간표에 한 방향만 나오는 다른 구간은 `oneway_inferred`로 막히니, 실제 단방향이면 근거와 함께 허용 목록에 더하고 방향 페이지 누락이면 다시 수집한다.
 
 ## 키 수집 후 할 일
 
