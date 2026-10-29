@@ -50,9 +50,10 @@ aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
 - 기본값은 S3 정적 웹사이트(HTTP)다(D7). CloudFront(HTTPS)는 `docs/env-check.md` ①이 통과한 뒤 `sam deploy --parameter-overrides EnableCloudFront=true`로 켠다. 한 번 켰으면 이후 배포에도 같은 값을 준다.
 - 적재 Lambda 동시 실행 예약은 기본 꺼짐(`LoaderReservedConcurrency=off`)이다. 계정 한도가 10이면 AWS가 함수별 예약을 하나도 받지 않아(`decreases account's UnreservedConcurrentExecution below its minimum value of [10]`) 예약을 걸면 배포가 롤백되기 때문이다. 그래서 기본 배포에서 적재 직렬은 **사람이 지키는 통제**다. 순서와 방법은 5장. `aws lambda get-account-settings --query "AccountLimit.ConcurrentExecutions"`가 10보다 크면 `LoaderReservedConcurrency=1`을 덧붙여 AWS가 직렬을 보장하게 할 수 있다.
 - 알람을 메일로 받으려면 `AlarmEmail=<주소>`를 덧붙이고, 배포 뒤 온 구독 확인 메일의 링크를 누른다. 비우면 알람은 콘솔 전용이다(5장).
-- 데이터 버킷 이름은 `<스택 이름>-data-<계정 ID>`로 고정이다(적재 Lambda가 이 이름의 이벤트만 받는다). S3 버킷 이름 규칙 때문에 스택 이름은 소문자·숫자·하이픈만 쓴다.
+- 데이터 버킷 이름은 `<스택 이름>-data-<계정 ID>`로 고정이다(적재 Lambda가 이 이름의 이벤트만 받는다). 버킷 이름은 63자까지라 **스택 이름은 `^[a-z0-9-]{1,45}$`**(소문자·숫자·하이픈 45자 이내)여야 한다. CloudFormation `Rules`는 스택 이름을 정규식·길이로 검사할 수 없어 템플릿에서 막지 못한다. 어기면 버킷 생성에서 실패한다.
+- 버킷은 `Retain`이라 스택을 지워도 남고 이름을 계속 쥔다. 그래서 스택을 지운 뒤 다시 만들 때는(아래 `ROLLBACK_COMPLETE`, 4장의 시점 복원·전부 지우기) 반드시 "남은 데이터 버킷으로 다시 배포"(4장)를 따른다. 그냥 배포하면 `already exists`로 실패한다. 원본의 기준이므로 버킷을 지우지 않는다.
 - 로컬 프런트(5173)에서 배포된 API를 부르려면 개발 스택에만 `DevOrigin=http://localhost:5173`을 준다.
-- 실패하면 `aws cloudformation describe-stack-events --stack-name seoul-sari --max-items 10`으로 원인을 본다. `ROLLBACK_COMPLETE` 상태면 스택을 지우고 다시 배포한다.
+- 실패하면 `aws cloudformation describe-stack-events --stack-name seoul-sari --max-items 10`으로 원인을 본다. `ROLLBACK_COMPLETE` 상태면 스택을 지우고 다시 배포한다. 첫 생성이 롤백돼도 데이터 버킷은 남으므로, `aws s3api head-bucket --bucket seoul-sari-data-<계정 ID>`가 성공하면 4장 "남은 데이터 버킷으로 다시 배포"로 배포한다.
 
 출력값 `ApiUrl`, `SiteUrl`, `SiteBucketName`, `DataBucketName`, `LoadFunctionName`, `LoadDlqUrl`, `CollectFunctionName`(CloudFront를 켰으면 `DistributionId`도)을 메모한다. 다시 보려면:
 
@@ -99,9 +100,24 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 - 코드: `git revert` → 이전 커밋에서 2·3단계를 다시 실행한다.
 - DB 스키마: 마이그레이션은 **전진 전용**이다(되돌림 파일이 없고, 적용한 파일은 고치지 않는다 — 고치면 적용기가 sha256 불일치로 멈춘다). 되돌릴 때는 반대 작업을 하는 새 마이그레이션 파일을 추가하고 마이그레이션 Lambda를 다시 부른다.
 - DB 데이터: 적재는 멱등이고 원본은 S3 `raw/`에 남아 있으므로, 잘못 들어간 데이터는 해당 스냅샷을 다시 적재해 덮어쓴다(`docs/plan.md` 1장 규칙 7).
-- 최후 수단(스키마·데이터가 함께 망가진 경우): RDS 자동 백업(보존 1일)으로 시점 복원한다. 새 인스턴스로 복원되므로 `aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <DB 식별자> --target-db-instance-identifier <DB 식별자>-restore --restore-time <UTC 시각>` 뒤 스택을 지우고 새로 배포하는 편이 단순하다. 복원은 수십 분 걸리고 그동안 과금된다.
+- 최후 수단(스키마·데이터가 함께 망가진 경우): RDS 자동 백업(보존 1일)으로 시점 복원한다. 새 인스턴스로 복원되므로 `aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <DB 식별자> --target-db-instance-identifier <DB 식별자>-restore --restore-time <UTC 시각>` 뒤 스택을 지우고 새로 배포하는 편이 단순하다(새 배포는 아래 "남은 데이터 버킷으로 다시 배포"를 따른다). 복원은 수십 분 걸리고 그동안 과금된다.
 - 마이그레이션 순서: 병렬 PR 때문에 "이미 적용한 최신 파일보다 앞 순서" 파일이 생기면 적용기가 거부한다. 공유 DB에서는 병합 순서를 맞춰 다시 적용하고, 로컬 개발 DB에서만 `SARI_ALLOW_UNORDERED_MIGRATIONS=1`로 허용한다.
-- 전부 지우기: `aws s3 rm s3://<SiteBucketName> --recursive` 후 `sam delete --stack-name seoul-sari`. 버킷이 비어 있지 않으면 스택 삭제가 실패한다. 데이터 버킷(`DataBucketName`)은 원본 보관용이라 `Retain`이다. 스택을 지워도 남는다.
+- 전부 지우기: `aws s3 rm s3://<SiteBucketName> --recursive` 후 `sam delete --stack-name seoul-sari`. 버킷이 비어 있지 않으면 스택 삭제가 실패한다. 데이터 버킷(`DataBucketName`)은 원본 보관용이라 `Retain`이다. 스택을 지워도 남는다. 다시 만들 때는 아래 절을 따른다.
+
+### 남은 데이터 버킷으로 다시 배포
+
+스택이 없어진 뒤(삭제·`ROLLBACK_COMPLETE`) 다시 만들 때 쓴다. 남은 버킷을 `ExistingDataBucket`으로 주면 스택은 버킷을 만들지 않고 그 이름을 적재 Lambda·버킷 정책·호출 권한·출력값에 쓴다.
+
+```bash
+sam deploy --parameter-overrides <2장의 비밀번호 세 개> ExistingDataBucket=seoul-sari-data-<계정 ID>
+FN_ARN=$(aws lambda get-function --function-name <LoadFunctionName> --query Configuration.FunctionArn --output text)
+aws s3api put-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID> --notification-configuration "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"raw/\"},{\"Name\":\"suffix\",\"Value\":\"/manifest.json\"}]}}}]}"
+aws s3api get-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID>
+```
+
+- CloudFormation은 자기가 만들지 않은 버킷에 S3 알림을 붙이지 못한다(알림은 `AWS::S3::Bucket`의 속성이다). 커스텀 리소스는 Lambda 코드가 더 들고, 리소스 가져오기(`create-change-set --change-set-type IMPORT`)는 SAM CLI가 지원하지 않아 변환한 템플릿으로 따로 돌려야 하고 알림도 다음 배포에서야 붙는다. 그래서 알림 한 번을 손으로 붙인다.
+- 위 명령은 버킷의 알림 설정 전체를 바꾼다. 남은 버킷의 알림은 지워진 옛 함수를 가리키므로 덮어써야 한다. 호출 권한(`LoadBucketPermission`)은 스택이 이미 만들었으므로 S3가 받아들인다.
+- 이후 배포에도 `ExistingDataBucket`을 **매번 같은 값으로** 준다. 빼면 스택이 같은 이름의 버킷을 새로 만들려다 실패한다. 적재 Lambda를 바꾼 배포(함수가 교체돼 ARN이 바뀌면) 뒤에는 위 알림 명령을 다시 돌린다.
 
 ## 5. 원본 스냅샷 적재 (국내 PC → S3 → 적재 Lambda)
 
@@ -121,7 +137,10 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
 - 순서: `admdongkor` → `kikmix` → 나머지(`seoul-rent`, `sbiz_store`, `seoul_bus_stop`). S3 이벤트는 순서를 보장하지 않으므로 앞 적재의 `적재 끝`을 본 뒤 다음을 올린다. 스냅샷은 하나씩 올린다. 기본 배포(`LoaderReservedConcurrency=off`)에서는 이 순서가 유일한 직렬 통제다. 둘을 한꺼번에 올리면 `kikmix`가 `admdongkor`보다 먼저 돌 수 있다.
 - 지하철 그래프 원천 4개(`seoul-station-master` 등)도 같은 규칙으로 보관한다. 적재 Lambda는 받지 않고 건너뛴다(그래프 파일은 로컬 `python -m sari.commute.build`).
 - 적재는 멱등이다. 같은 스냅샷을 다시 넣으려면 `manifest.json`만 다시 올린다.
-- 크기: 메모리 1536MB(`LoaderMemorySize`), `/tmp` 2048MB, 시간 제한 900초. 근거는 S1b 측정(`docs/tdd/s1b-rent.tdd.md`)이다. 계약월별 스트리밍이 들어간 뒤 합성 96만 행 스냅샷 적재의 최대 메모리가 0.17GiB(약 174MB, 123.5초)였다(전에는 2.84GiB). 1536MB는 그 약 9배로, 측정하지 않은 적재기(상가·행정동 경계)와 Lambda에서 다를 메모리 사용량에 대한 여유이고, Lambda CPU가 메모리에 비례하므로 123.5초를 900초 안에 두려는 여유다. **이 값은 Lambda에서 측정하지 않았다.** 로컬 Windows의 peak working set이다. 첫 적재 뒤 CloudWatch 로그의 `REPORT … Max Memory Used`를 보고 여기 적는다. 스냅샷은 `/tmp`를 444MB 넘게 쓴다. Learner Lab 안내서에는 Lambda 메모리·`/tmp` 한도가 없다(미확인). AWS 기본 한도는 메모리 128~10,240MB·`/tmp` 512~10,240MB·900초이고, 새 계정은 메모리 한도가 낮게 잡혀 있을 수 있다.
+- 크기: 메모리 3008MB(`LoaderMemorySize`), `/tmp` 2048MB, 시간 제한 900초. 적재기마다 근거가 다르다.
+  - 월세: S1b 측정(`docs/tdd/s1b-rent.tdd.md`). 계약월별 스트리밍 뒤 합성 96만 행 스냅샷 적재 최대 메모리 0.17GiB(약 174MB, 123.5초, 전에는 2.84GiB). 로컬 Windows의 peak working set이고 Lambda에서는 측정하지 않았다.
+  - 상가(`sbiz_store`): **측정하지 않은 추정이다.** 파일을 통째로 읽어(`read_snapshot` → 디코드 → `StringIO`) 파일 크기의 약 4.6배를 한꺼번에 쓴다. 서울 상가 CSV가 250~300MB면 약 1.2~1.4GB에 런타임 부담이 더해진다. 3008MB는 이것을 덮으려는 값이다.
+  - 첫 `sbiz_store` 적재 뒤 CloudWatch 로그의 `REPORT … Max Memory Used`를 보고 여기 적는다. 그 값이 확인되기 전에는 낮추지 않는다. 스냅샷은 `/tmp`를 444MB 넘게 쓴다. Learner Lab 안내서에는 Lambda 메모리·`/tmp` 한도가 없다(미확인). AWS 기본 한도는 메모리 128~10,240MB·`/tmp` 512~10,240MB·900초이고, 새 계정은 메모리 한도가 낮게 잡혀 있을 수 있다.
 - 적재 Lambda는 버킷 이름이 스택의 데이터 버킷(`SARI_DATA_BUCKET`)이 아닌 이벤트를 받지 않고 실패한다. 트리거는 `raw/`로 시작하고 `/manifest.json`으로 끝나는 키뿐이다(`old_manifest.json`은 트리거되지 않는다).
 
 ### 실패했을 때: DLQ와 알람
