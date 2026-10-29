@@ -1,0 +1,20 @@
+/// <reference types="vitest/config" />
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [react()],
+  // REST 키(KAKAO_REST_API_KEY 등)가 번들에 들어가지 않도록 노출 접두사를 좁힌다.
+  envPrefix: ['VITE_API_', 'KAKAO_JS_'],
+  server: {
+    // 로컬에서는 uvicorn(8000)으로 프록시해 CORS 없이 개발한다.
+    proxy: { '/health': 'http://localhost:8000' },
+  },
+  test: {
+    environment: 'jsdom',
+    // 개발자의 .env.local 값이 테스트 결과를 바꾸지 않게 고정한다.
+    env: { VITE_API_BASE_URL: '' },
+    setupFiles: ['./src/test-setup.ts'],
+    coverage: { include: ['src/**/*.{ts,tsx}'], exclude: ['src/main.tsx', 'src/**/*.test.*'] },
+  },
+})
