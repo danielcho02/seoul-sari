@@ -28,9 +28,21 @@ def _o(cost, minutes, met=(True, True, True, True)):
 
 def _summary(b3_empty=False):
     rows = [
-        {"engine": _o(50, 30), "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30)},
-        {"engine": _o(60, 20), "B1": _o(55, 35), "B2": _o(70, 40), "B3": _o(49, 25)},
-        {"engine": None, "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30)},
+        {
+            "engine": _o(50, 30),
+            "B1": _o(55, 35),
+            "B2": _o(52, 40),
+            "B3": _o(60, 30),
+            "B4": _o(50, 30),
+        },
+        {
+            "engine": _o(60, 20),
+            "B1": _o(55, 35),
+            "B2": _o(70, 40),
+            "B3": _o(49, 25),
+            "B4": _o(52, 25),
+        },
+        {"engine": None, "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30), "B4": None},
     ]
     if b3_empty:
         rows = [{**r, "B3": None} for r in rows]
@@ -88,7 +100,7 @@ def test_estimates_are_directly_labeled_and_titled():
 def test_dominance_rows_name_baselines_in_words_and_include_all_baselines():
     rows = chart_specs(_summary())["dominance"]["data"]["values"]
 
-    assert [r["row"] for r in rows][-1] == "세 기준선 모두"
+    assert [r["row"] for r in rows][-1] == "네 기준선 모두"
     assert all(0 <= r["lo"] <= r["estimate"] <= r["hi"] <= 1 for r in rows)
 
 
