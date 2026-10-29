@@ -74,10 +74,11 @@ def world(migrated_db, tmp_path):
     raw_root = tmp_path / "data"
     with psycopg.connect(migrated_db) as conn:
         seed_dongs(conn)
-        # S1b: 통계 기간 12개월이 모두 적재돼 있어야 rent_stats를 만든다. 나머지 달은 빈 달로 둔다.
+        # S1b: 통계 기간 12개월이 모두 적재(행 수 > 0)돼 있어야 rent_stats를 만든다.
+        # test_rent_load처럼 앞선 적재(행 1개)로 둔다.
         conn.execute(
             "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-            " SELECT %s, to_char(m, 'YYYY-MM'), 0, '', 'prior'"
+            " SELECT %s, to_char(m, 'YYYY-MM'), 1, '', 'prior'"
             " FROM generate_series(%s::date, %s::date, interval '1 month') m",
             (SOURCE, *PERIOD),
         )
