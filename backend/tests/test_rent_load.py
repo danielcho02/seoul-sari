@@ -11,6 +11,7 @@ import sari.data.rent_bench as rent_bench
 from sari.data.adm_dong import LoadHeldError
 from sari.data.rent import SOURCE, load_rent, refresh_rent_stats
 from sari.data.rent import main as rent_main
+from sari.data.rent_clean import parse_row
 from sari.data.snapshot import write_snapshot
 from sari.db.migrate import ensure_login_role
 from tests.test_rent_clean import raw_row
@@ -110,22 +111,21 @@ def _count(conn, table: str) -> int:
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
 
 
-# 통계 기간의 다른 계약월은 앞선 스냅샷에서 적재했다고 둔다(2025-09 ~ 2026-09).
-# COLLECTED와 2026-11-19 수집의 통계 기간을 모두 덮는다.
+# 통계 기간의 다른 계약월은 앞선 적재가 남긴 것으로 둔다(2025-09 ~ 2026-09).
+# COLLECTED와 2026-11-19 수집의 통계 기간을 모두 덮는다. 달마다 전세 계약 1건이라 월세 통계에는
+# 들어가지 않고, 적재와 같은 경로(_replace_month)로 rent_contract와 load_unit(행 수·체크섬)을 쓴다.
 PRIOR_MONTHS = [f"2025-{m:02d}" for m in range(9, 13)] + [f"2026-{m:02d}" for m in range(1, 10)]
 LOADED_UNITS = "load_unit WHERE snapshot <> 'prior'"  # 이번 테스트가 적재한 단위
+CONTRACTS = "rent_contract WHERE building_name IS DISTINCT FROM 'prior'"  # 이번 테스트의 계약
 
 
 @pytest.fixture
 def conn(migrated_db):
     with psycopg.connect(migrated_db) as c:
         _seed_dongs(c)
-        with c.cursor() as cur:
-            cur.executemany(
-                "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-                " VALUES (%s, %s, 1, '', 'prior')",
-                [(SOURCE, m) for m in PRIOR_MONTHS],
-            )
+        for m in PRIOR_MONTHS:
+            raw = contract("1114010300", f"{m.replace('-', '')}15", 0, 30000, BLDG_NM="prior")
+            rent._replace_month(c, m, [parse_row(raw)], "prior")
         c.commit()
         yield c
 
@@ -205,7 +205,7 @@ def test_stats_window_excludes_recent_two_months_and_old_rows(conn, tmp_path):
     ).fetchone()
 
     assert got == (2, 55, "2025-09-01", "2026-08-31")
-    assert _count(conn, "rent_contract") == 6
+    assert _count(conn, CONTRACTS) == 6
 
 
 def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
@@ -226,7 +226,7 @@ def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
     assert units1 == units2
     assert [u[:2] for u in units1] == [("2026-05", 37), ("2026-06", 1)]
     assert [s[:-1] for s in stats1] == [s[:-1] for s in stats2]  # computed_at 빼고 같다
-    assert _count(conn, "rent_contract") == 38
+    assert _count(conn, CONTRACTS) == 38
 
 
 def test_month_that_drops_by_more_than_half_is_held_and_raises_after_commit(conn, tmp_path):
@@ -239,9 +239,8 @@ def test_month_that_drops_by_more_than_half_is_held_and_raises_after_commit(conn
 
     assert exc.value.result.held == ["2026-05"]
     assert exc.value.result.replaced == ["2026-06"]
-    months = dict(
-        conn.execute("SELECT contract_month, count(*) FROM rent_contract GROUP BY 1").fetchall()
-    )
+    query = f"SELECT contract_month, count(*) FROM {CONTRACTS} GROUP BY 1"  # noqa: S608
+    months = dict(conn.execute(query).fetchall())
     assert months == {"2026-05": 12, "2026-06": 3}  # 6월은 커밋됐고 5월은 직전 그대로다
 
 
@@ -357,7 +356,7 @@ def test_rejects_manifest_row_count_mismatch_and_error_pages(conn, tmp_path):
         )
         with pytest.raises(ValueError, match=msg):
             _load(conn, folder)
-    assert _count(conn, "rent_contract") == 0
+    assert _count(conn, CONTRACTS) == 0
 
 
 def test_rejects_unexpected_file_name(conn, tmp_path):
@@ -426,7 +425,7 @@ def test_unmapped_share_over_threshold_rolls_back(conn, tmp_path):
         _load(conn, _snapshot(tmp_path, rows))
 
     assert exc.value.code == "unmapped_share"
-    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
+    for table in (CONTRACTS, "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
 
@@ -436,7 +435,7 @@ def test_missing_dong_band_stats_roll_back_the_load(conn, tmp_path):
     with pytest.raises(ValueError, match="rent_stats") as exc:
         _load(conn, _snapshot(tmp_path / "a", only_le33))
     assert exc.value.code == "stats_coverage"
-    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
+    for table in (CONTRACTS, "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
     # 기본값은 실데이터 427개 행정동을 기대한다. 픽스처의 3개로는 통과하지 않는다.
@@ -478,7 +477,7 @@ def test_snapshot_over_invalid_share_is_rejected_without_partial_load(conn, tmp_
 
     assert exc.value.code == "invalid_share"
     assert (exc.value.report.invalid, exc.value.report.total) == (2, 20)
-    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
+    for table in (CONTRACTS, "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
 
@@ -503,7 +502,7 @@ def test_renamed_api_field_fails_instead_of_loading_zero_rows(conn, tmp_path):
         _load(conn, _snapshot(tmp_path, rows))
 
     assert exc.value.code == "invalid_share"
-    assert _count(conn, "rent_contract") == 0
+    assert _count(conn, CONTRACTS) == 0
 
 
 def test_jeonse_rows_are_left_out_of_rent_stats(conn, tmp_path):
@@ -512,7 +511,7 @@ def test_jeonse_rows_are_left_out_of_rent_stats(conn, tmp_path):
 
     _load(conn, _snapshot(tmp_path, jeonse + wolse), min_n=1)
 
-    assert _count(conn, "rent_contract") == 6
+    assert _count(conn, CONTRACTS) == 6
     # 연립다세대는 전세뿐이라 통계가 없고, 'all' le33은 아파트 월세 1건만 센다.
     assert _stats(conn, 4) == {}
     assert _stats(conn)[("1114052000", "le33")] == ("dong", 1, False)
@@ -617,7 +616,7 @@ def test_loader_streams_one_contract_month_at_a_time(conn, tmp_path, monkeypatch
     def counting(*args, **kwargs):
         # 다음 달 페이지를 읽기 직전에 이미 적재된 행 수를 센다(같은 트랜잭션이라 보인다).
         for month, raws in real(*args, **kwargs):
-            seen.append((month, _count(conn, "rent_contract")))
+            seen.append((month, _count(conn, CONTRACTS)))
             yield month, raws
 
     monkeypatch.setattr(rent, "iter_month_pages", counting)
@@ -629,6 +628,7 @@ def test_loader_streams_one_contract_month_at_a_time(conn, tmp_path, monkeypatch
 def test_stats_window_with_unloaded_months_rolls_back(conn, tmp_path):
     # 12개월 중 6~8월 3개월만 적재했다. 서울 대체값으로 커버리지는 채워지지만 12개월 통계가 아니다.
     conn.execute("DELETE FROM load_unit")
+    conn.execute("DELETE FROM rent_contract")
     conn.commit()
     rows = [contract("1114010300", f"2026{m:02d}10", 50) for m in (6, 7, 8)]
 
@@ -650,6 +650,7 @@ def test_rent_bench_runs_on_small_synthetic_data(empty_db, capsys):
 
 
 def test_loaded_month_with_zero_rows_counts_as_missing(conn, tmp_path):
+    conn.execute("DELETE FROM rent_contract WHERE contract_month = '2025-09'")
     conn.execute("UPDATE load_unit SET row_count = 0 WHERE unit = '2025-09'")
     conn.commit()
 
