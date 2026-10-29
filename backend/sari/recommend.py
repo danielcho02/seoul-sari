@@ -7,7 +7,7 @@ D5=A: 순위는 가중합이고 이유 문장은 계산된 수치만 넣은 템�
 (통근은 메모리의 그래프로 계산한다).
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ from typing import Literal
 import psycopg
 
 from sari.commute.calc import CommuteResult
+from sari.commute.params import MAX_WALK_KM
 from sari.data.amenity import CATEGORIES
 from sari.data.rent import type_mask
 from sari.db.env import database_url
@@ -104,9 +105,14 @@ class Ranked:
 
 
 def percentile_ranks(values: Sequence[float]) -> list[float]:
-    """후보 안 백분위: 자기 이하인 후보 비율 × 100. 큰 값이 좋고 동률은 같은 값이다(S3와 같다)."""
+    """후보 안 중간 순위 백분위: 100 × (자기보다 작은 수 + 자기 이하인 수) / 2 / 후보 수.
+
+    큰 값이 좋고 동률은 같은 값이다. 평균이 정확히 50이라 모름(UNKNOWN_PERCENTILE)과 같은 눈금이다.
+    S3 `scores.percentile`(자기 이하 비율)과는 다르다. 그쪽은 동 점수를 만들 때만 쓴다.
+    """
     ordered = sorted(values)
-    return [100.0 * bisect_right(ordered, v) / len(ordered) for v in values]
+    k = len(ordered)
+    return [100.0 * (bisect_left(ordered, v) + bisect_right(ordered, v)) / 2 / k for v in values]
 
 
 def empty_reason(budget_ok: int, commute_ok: int) -> EmptyReason:
@@ -214,7 +220,9 @@ def reason_text(r: Ranked, station_name: str, period: str) -> str:
     if rent.fallback in _FALLBACK_NOTE:
         parts.append(_FALLBACK_NOTE[rent.fallback])
     if cm.far_from_station:
-        parts.append("가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.")
+        parts.append(
+            f"가장 가까운 역이 {MAX_WALK_KM:g}km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다."
+        )
     unknown = [name for f, name in _SCORE_NAME.items() if r.breakdown[f] is None]
     if unknown:
         parts.append(

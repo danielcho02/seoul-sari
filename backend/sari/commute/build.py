@@ -8,7 +8,8 @@ uv run python -m sari.commute.build <스냅샷 폴더...> --out data/derived/com
 보고의 failures(최소 개수 미달, 고립 역, 역사마스터와 맞지 않는 역간 소요시간 행)나 gaps가 있으면
 종료 코드 1이고 파일을 쓰지 않는다. gaps 범주: uncovered_lines(간선 없는 노선),
 stations_without_timetable(시간표 행이 없는 역), unknown_timetable_stations(역사마스터에 없는 시간표
-역), lines_without_wait(배차가 없는 노선), disconnected_platforms(열차 간선이 없거나 끊긴 승강장)는
+역), lines_without_wait(배차가 없는 노선), disconnected_platforms(열차 간선이 없거나 끊긴 승강장),
+oneway_inferred(시간표에 한 방향만 나오지만 허용 목록에 없어 양방향으로 둔 구간)는
 --allow-gaps에 범주 이름을 하나씩 적어야 넘긴다. interval_suspect·timetable_suspect(단위·속도
 이상)는 넘길 수 없다. timetable_filled(채운 시간표 구간)는 실패가 아니지만 stderr에 찍는다.
 API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대표점을 넘긴다.
@@ -20,10 +21,10 @@ API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대�
 - 간선: 1~8호선 서울교통공사 구간은 역간 소요시간(15057802)의 분·km를 쓴다. 나머지(코레일 1호선
   구간, 9호선, 신분당선 등)는 평일 07~09시 일반열차의 연속 정차 시각 차이의 중앙값이고, km는
   두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다. 시간표 구간의 시간이 같은 노선 측정
-  경로의 SKIP_PAIR_PATH_RATIO배 이상이면 건너뛴 쌍으로 버린다. 더 짧으면 두 역이 모두 측정
-  구간(run)의 끝일 때만 빠진 구간(순환선 닫는 구간·구간 사이 연결)으로 채우고, 아니면 버린다.
-  시간표에 한 방향만 나오는 구간은, 그 노선이 다른 곳에서 양방향으로 다니면 단방향 간선이다
-  (6호선 응암순환). 시간표 간선은 직선거리 속도가 INTERVAL_SPEED_KMH 상한을 넘으면 의심한다.
+  경로의 SKIP_PAIR_PATH_RATIO배 이상이면 건너뛴 쌍으로 버리고, 더 짧으면 빠진 구간(순환선 닫는
+  구간 등)으로 채운다. 순간이동 같은 틀린 값은 노선별 속도 상한(params.TIMETABLE_MAX_KMH)이 잡는다.
+  단방향 간선은 params.ONEWAY_SEGMENTS(6호선 응암순환)에 있는 구간뿐이다. 시간표에서 방향을
+  추정하지 않는다(방향 페이지 하나가 빠지면 반대 방향이 끊기기 때문).
 - 대기: 노선별 평일 07~09시 역·방향별 배차간격 중앙값의 중앙값을 headway_min으로 넣는다
   (graph.py가 그 절반을 대기로 쓴다).
 - 서울교통공사 역 좌표(15099316)는 역사마스터 좌표와 대조만 하고 보고한다.
@@ -48,13 +49,20 @@ import psycopg
 
 from sari.commute.calc import DongWalk, dong_station_walk, haversine_km
 from sari.commute.graph import GRAPH_VERSION, Graph, isolated_stations, parse_graph
-from sari.commute.params import NEAREST_K, SKIP_PAIR_PATH_RATIO
+from sari.commute.params import (
+    NEAREST_K,
+    ONEWAY_SEGMENTS,
+    SKIP_PAIR_PATH_RATIO,
+    TIMETABLE_DEFAULT_MAX_KMH,
+    TIMETABLE_MAX_KMH,
+)
 from sari.commute.sources import (
     FRONTEND_LINE_IDS,
     CoordRow,
     IntervalRow,
     MasterRow,
     StopTime,
+    normalize_line,
     normalize_name,
     parse_intervals,
     parse_metro_coords,
@@ -103,6 +111,7 @@ ALLOWABLE_GAPS = (
     "unknown_timetable_stations",
     "lines_without_wait",
     "disconnected_platforms",
+    "oneway_inferred",
 )
 
 
@@ -151,10 +160,14 @@ class BuildReport:
     # 측정 경로보다 훨씬 짧고 두 역이 측정 구간의 끝이라 간선으로 채운 시간표 구간
     # (측정 자료에 빠진 구간, 순환선 닫는 구간 등). 실패는 아니지만 CLI가 stderr에 찍는다.
     timetable_filled: list[tuple[str, str, str]]
-    # 시간표 간선 중 직선거리 속도가 INTERVAL_SPEED_KMH 상한을 넘는 것 (노선, 역, 역, 직선 km, km/h)
+    # 시간표 간선 중 직선거리 속도가 노선별 상한(params.TIMETABLE_MAX_KMH)을 넘는 것
+    # (노선, 역, 역, 직선 km, km/h)
     timetable_suspect: list[tuple[str, str, str, float, float]]
-    # 시간표에 한 방향만 나와 단방향으로 만든 구간 (노선, 출발역, 도착역)
+    # params.ONEWAY_SEGMENTS로 단방향으로 만든 구간 (노선, 출발역, 도착역)
     oneway_segments: list[tuple[str, str, str]]
+    # 양방향으로 다니는 노선인데 시간표에 한 방향만 나온 구간 (노선, 역, 역). 허용 목록에 없으니
+    # 양방향으로 두고 공백으로 알린다(방향 페이지 누락일 수 있다).
+    oneway_inferred: list[tuple[str, str, str]]
     # 같은 환승역으로 묶여 버린 같은 노선 구간 (노선, 역, 역)
     self_edges: list[tuple[str, str, str]]
     # 열차 간선이 하나도 없거나 가장 큰 연결 성분 밖인 승강장 "환승역 id:노선"
@@ -260,21 +273,38 @@ def timetable_minutes(stops: list[StopTime], line_of: Mapping[str, str]) -> dict
 def _undirected(
     directed: Mapping[Directed, float],
 ) -> tuple[dict[Segment, float], dict[Segment, tuple[str, str]]]:
-    """방향별 분 → (구간별 분, 단방향 구간 → (출발, 도착)).
+    """방향별 분 → (구간별 분, 한 방향만 나온 구간 → (출발, 도착)).
 
-    양방향이면 두 방향 중앙값의 평균을 쓴다. 한 방향만 나온 구간은 그 노선이 다른 구간에서 양방향
-    으로 다닐 때만 단방향이다(시간표를 한 방향만 받은 노선은 양방향으로 둔다).
+    양방향이면 두 방향 중앙값의 평균을 쓴다. 한 방향만 나온 구간은 그 노선이 다른 구간에서
+    양방향으로 다닐 때만 모은다(시간표를 한 방향만 받은 노선은 모으지 않는다). 간선 방향은 정하지
+    않는다(ONEWAY_SEGMENTS만 단방향).
     """
     two_way_lines = {line for line, a, b in directed if (line, b, a) in directed}
     minutes: dict[Segment, float] = {}
-    oneway: dict[Segment, tuple[str, str]] = {}
+    one_direction: dict[Segment, tuple[str, str]] = {}
     for (line, a, b), value in directed.items():
         lo, hi = sorted((a, b))
         back = directed.get((line, b, a))
         minutes[(line, lo, hi)] = value if back is None else statistics.fmean((value, back))
         if back is None and line in two_way_lines:
-            oneway[(line, lo, hi)] = (a, b)
-    return minutes, oneway
+            one_direction[(line, lo, hi)] = (a, b)
+    return minutes, one_direction
+
+
+def _allowlisted_oneway(
+    segments: Iterable[Segment], by_code: Mapping[str, MasterRow]
+) -> dict[Segment, tuple[str, str]]:
+    """params.ONEWAY_SEGMENTS에 있는 구간 → (출발, 도착). 역은 정규화 역명으로 맞춘다."""
+    allowed = {(line, a, b) for line, order in ONEWAY_SEGMENTS.items() for a, b in pairwise(order)}
+    out = {}
+    for line, a, b in segments:
+        key = normalize_line(line)
+        na, nb = normalize_name(by_code[a].name), normalize_name(by_code[b].name)
+        if (key, na, nb) in allowed:
+            out[(line, a, b)] = (a, b)
+        elif (key, nb, na) in allowed:
+            out[(line, a, b)] = (b, a)
+    return out
 
 
 def line_headways(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[str, float]:
@@ -293,43 +323,25 @@ def line_headways(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[str
 
 def interval_edges(
     rows: list[IntervalRow], code_of: Mapping[tuple[str, str], str]
-) -> tuple[dict[Segment, tuple[float, float]], list[tuple[str, str]], set[tuple[str, str]]]:
-    """역간 소요시간 행(노선 순서) → (구간별 (분, km), 못 찾은 행, 구간(run) 양 끝 (노선, 역)).
-
-    노선이 바뀌거나 0/0·빈 칸 행이거나 못 찾은 행이면 새 구간(run)이 시작된다.
-    """
+) -> tuple[dict[Segment, tuple[float, float]], list[tuple[str, str]]]:
+    """역간 소요시간 행(노선 순서) → 구간별 (분, km). 노선이 바뀌거나 0/0·빈 칸 행이면 새 구간."""
     edges: dict[Segment, tuple[float, float]] = {}
     unmatched: list[tuple[str, str]] = []
-    ends: set[tuple[str, str]] = set()
-    run: list[tuple[str, str]] = []  # 지금 구간의 (노선, 역 코드)
-
-    def close() -> None:
-        if len(run) > 1:
-            ends.update((run[0], run[-1]))
-
+    prev: tuple[str, str] | None = None  # (노선, 역 코드)
     for r in rows:
         code = code_of.get((r.line, normalize_name(r.name)))
         if code is None:
             unmatched.append((r.line, r.name))
-            close()
-            run = []
+            prev = None
             continue
-        minutes, km = r.minutes, r.km
-        if (
-            minutes is None
-            or km is None
-            or (minutes, km) == (0, 0)
-            or not run
-            or run[-1][0] != r.line
-        ):
-            close()  # 노선·지선의 첫 역
-            run = [(r.line, code)]
+        if r.minutes is None or r.km is None or (r.minutes, r.km) == (0, 0):
+            prev = (r.line, code)  # 노선·지선의 첫 역
             continue
-        lo, hi = sorted((run[-1][1], code))
-        edges[(r.line, lo, hi)] = (minutes, km)
-        run.append((r.line, code))
-    close()
-    return edges, unmatched, ends
+        if prev is not None and prev[0] == r.line:
+            lo, hi = sorted((prev[1], code))
+            edges[(r.line, lo, hi)] = (r.minutes, r.km)
+        prev = (r.line, code)
+    return edges, unmatched
 
 
 def cross_check_coords(
@@ -383,7 +395,7 @@ def _edge_list(
             km = straight
             # 직선 km는 선로보다 짧아 느린 쪽으로는 판단할 수 없다. 상한만 본다(순간이동 방지).
             kmh = straight / minutes * 60 if minutes > 0 else math.inf
-            if kmh > hi_kmh:
+            if kmh > TIMETABLE_MAX_KMH.get(normalize_line(line), TIMETABLE_DEFAULT_MAX_KMH):
                 timetable_suspect.append((line, a, b, round(straight, 3), round(kmh, 3)))
         else:
             kmh = km / minutes * 60 if minutes > 0 else math.inf
@@ -450,6 +462,7 @@ GAP_LABELS = {
     "unknown_timetable_stations": "역사마스터에 없는 시간표 역",
     "lines_without_wait": "배차(대기)가 없는 노선",
     "disconnected_platforms": "열차 간선이 없거나 끊긴 승강장",
+    "oneway_inferred": "시간표에 한 방향만 나오는 구간(양방향으로 둠)",
     "interval_suspect": "의심스러운 역간 소요시간 구간",
     "timetable_suspect": "속도가 상한을 넘는 시간표 구간",
 }
@@ -536,13 +549,13 @@ def build_graph(
     merges, near = _scan_pairs(master)
     complex_of = _union(master, merges)
 
-    measured, interval_unmatched, run_ends = interval_edges(intervals, code_of)
-    timetable, oneway = _undirected(timetable_minutes(stops, line_of))
+    measured, interval_unmatched = interval_edges(intervals, code_of)
+    timetable, one_direction = _undirected(timetable_minutes(stops, line_of))
     # 측정 자료에 없는 시간표 쌍을 같은 노선 측정 구간의 최단 경로와 비교한다. 시간이 그 경로의
     # SKIP_PAIR_PATH_RATIO 이상이면 같은 길을 다시 덮는 건너뛴 쌍(중간 역 시간표 누락·급행)이라
     # 버리고, 더 짧으면 측정 자료에 빠진 구간(순환선의 닫는 구간 등)이라 간선으로 남긴다.
-    # 다만 채우는 것은 두 역이 모두 측정 구간(run)의 끝일 때뿐이다(경로 중간 역 사이의 짧은 값은
-    # 버린다). 측정 경로가 없으면 그냥 시간표 간선이다. 측정 구간 자체는 아래에서 덮는다.
+    # 틀린 짧은 값(순간이동)은 _edge_list의 속도 상한이 잡는다. 측정 경로가 없으면 그냥 시간표
+    # 간선이다. 측정 구간 자체는 아래에서 덮는다.
     skipped, filled = [], []
     for seg, minutes in sorted(timetable.items()):
         if seg in measured:
@@ -550,16 +563,12 @@ def build_graph(
         path = _measured_path_minutes(measured, *seg)
         if path == math.inf:
             continue
-        line, a, b = seg
-        at_ends = (line, a) in run_ends and (line, b) in run_ends
-        if minutes < SKIP_PAIR_PATH_RATIO * path and at_ends:
-            filled.append(seg)
-        else:
-            skipped.append(seg)
+        (filled if minutes < SKIP_PAIR_PATH_RATIO * path else skipped).append(seg)
     segments: dict[Segment, tuple[float, float | None]] = {
         seg: (minutes, None) for seg, minutes in timetable.items() if seg not in skipped
     }
     segments.update(measured)
+    oneway = _allowlisted_oneway(segments, by_code)
     edges, edge_report = _edge_list(segments, by_code, complex_of, oneway)
     stations = _station_list(master, by_code, complex_of)
     headways = line_headways(stops, line_of)
@@ -588,7 +597,10 @@ def build_graph(
         **edge_report,
         timetable_skipped=skipped,
         timetable_filled=filled,
-        oneway_segments=sorted((seg[0], *oneway[seg]) for seg in oneway if seg in segments),
+        oneway_segments=sorted((seg[0], *oneway[seg]) for seg in oneway),
+        oneway_inferred=sorted(
+            seg for seg in one_direction if seg in segments and seg not in oneway
+        ),
         disconnected_platforms=disconnected_platforms(graph),
         merges=merges,
         near_unmerged=[(a, b, m) for a, b, m in near if complex_of[a] != complex_of[b]],
