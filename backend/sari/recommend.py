@@ -7,7 +7,6 @@ D5=A: 순위는 가중합이고 이유 문장은 계산된 수치만 넣은 템�
 (통근은 메모리의 그래프로 계산한다).
 """
 
-import os
 from bisect import bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -19,6 +18,7 @@ import psycopg
 
 from sari.commute.calc import CommuteResult
 from sari.data.rent import type_mask
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 Fallback = Literal["dong", "gu", "seoul"]
@@ -221,9 +221,8 @@ def connect_read_only() -> Iterator[psycopg.Connection]:
     shortcut: 요청마다 연결한다(Lambda 동시 1요청). 지연이 문제면 전역 연결 재사용으로 바꾼다.
     DATABASE_URL에 options가 있어도 여기 statement_timeout 옵션이 그것을 대신한다.
     """
-    dsn = os.environ.get("DATABASE_URL", "")
     with psycopg.connect(
-        dsn,
+        database_url(),
         connect_timeout=CONNECT_TIMEOUT_S,
         options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
     ) as conn:
