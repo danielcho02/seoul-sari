@@ -287,10 +287,35 @@ def test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported()
     pairs = {frozenset((e["from"], e["to"])) for e in graph_dict["edges"]}
     assert frozenset(("0150", "0152")) not in pairs
     assert frozenset(("0150", "1002")) in pairs  # 역간 소요시간 밖 역과의 구간은 남긴다
+    # 서울역→종각 4분 ≥ 0.8 × 측정 경로(1.5 + 2.0분): 측정 구간을 다시 덮는 건너뛴 쌍이다.
     assert report.timetable_skipped == [("1호선", "0150", "0152")]
+    assert report.timetable_filled == []
 
 
 YONGSAN = MasterRow("1003", "용산", "1호선", 37.5299, 126.9645)
+
+
+def test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported():
+    # 2호선 순환 A-B-C-D: 15057802에는 A..D만 있고 닫는 D→A 행이 없다. 시간표 D→A 2분은
+    # 측정 경로(반대쪽으로 6분)를 다시 덮는 것이 아니라 빠진 구간이다 → 간선으로 남긴다.
+    ring = [
+        MasterRow("0201", "가", "2호선", 37.500, 127.000),
+        MasterRow("0202", "나", "2호선", 37.509, 127.000),
+        MasterRow("0203", "다", "2호선", 37.509, 127.011),
+        MasterRow("0204", "라", "2호선", 37.500, 127.011),
+    ]
+    rows = [
+        IntervalRow("2호선", "가", 0.0, 0.0),
+        IntervalRow("2호선", "나", 2.0, 1.0),
+        IntervalRow("2호선", "다", 2.0, 1.0),
+        IntervalRow("2호선", "라", 2.0, 1.0),
+    ]
+    close = _trip("02호선", "R1", [("0204", _hm(7, 0)), ("0201", _hm(7, 2))])
+    graph_dict, report = build_graph(ring, [], rows, close)
+    pairs = {frozenset((e["from"], e["to"])) for e in graph_dict["edges"]}
+    assert frozenset(("0201", "0204")) in pairs
+    assert report.timetable_filled == [("2호선", "0201", "0204")]
+    assert report.timetable_skipped == []
 
 
 def test_timetable_pair_between_separate_interval_runs_is_kept():
