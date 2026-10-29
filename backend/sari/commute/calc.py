@@ -7,6 +7,7 @@
 dest_far_from_station을 붙여 도보 대체값이 지하철 값처럼 보이지 않게 한다(API meta).
 다익스트라는 노드마다 목적지 쪽 다음 노드를 남기고, route_legs가 API가 돌려줄 동(상위 N개)만
 그 포인터로 경로(legs)를 복원한다. 427개 동 계산에는 복원 비용이 들지 않는다.
+도보만 경로는 MAX_WALK_ONLY_MIN 이하일 때만 후보다. 지하철로도 닿지 않으면 minutes = math.inf.
 """
 
 import heapq
@@ -16,7 +17,13 @@ from dataclasses import dataclass, field
 from typing import Literal, NotRequired, TypedDict
 
 from sari.commute.graph import Graph, Station, check_point
-from sari.commute.params import DETOUR_FACTOR, MAX_WALK_KM, NEAREST_K, WALK_SPEED_KMH
+from sari.commute.params import (
+    DETOUR_FACTOR,
+    MAX_WALK_KM,
+    MAX_WALK_ONLY_MIN,
+    NEAREST_K,
+    WALK_SPEED_KMH,
+)
 
 EARTH_RADIUS_KM = 6371.0088  # IUGG 평균 반지름
 
@@ -124,6 +131,10 @@ def dong_station_walk(
     return out
 
 
+def _capped_walk(minutes: float) -> float:
+    return minutes if minutes <= MAX_WALK_ONLY_MIN else math.inf
+
+
 def _reverse_dijkstra(graph: Graph, exit_walk: Mapping[str, float]) -> _Search:
     """노드(승강장에서 열차에 탄 상태)마다 목적지까지 최소 (분, 환승 수)와 다음 노드."""
     n = len(graph.reverse_adj)
@@ -166,12 +177,12 @@ def commute_minutes(
     results = {}
     boarding: dict[str, tuple[int, float]] = {}
     for code, dong in dongs.items():
-        best = (walk_minutes(haversine_km(dong.lat, dong.lng, dest_lat, dest_lng)), 0)
+        best = (_capped_walk(walk_minutes(haversine_km(dong.lat, dong.lng, dest_lat, dest_lng))), 0)
         mode: Mode = "walk_only"
         board: tuple[int, float] | None = None
         for sid, walk in dong.stations:
             # 출발역 = 도착역: 타지 않으므로 대기도 없고 도보로 본다
-            if sid in exit_walk and (cand := (walk + exit_walk[sid], 0)) < best:
+            if sid in exit_walk and (cand := (_capped_walk(walk + exit_walk[sid]), 0)) < best:
                 best, mode, board = cand, "walk_only", None
             for line in graph.stations[sid].lines:
                 v = graph.platform[(sid, line)]
