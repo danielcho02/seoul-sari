@@ -11,7 +11,7 @@ uv run python -m sari.data.buildings load --apt <raw/seoul-apt/수집일> --rent
 uv run python -m sari.data.buildings report
 ```
 
-`load`는 먼저 그래프 파일(읽고 sha256)과 `dong_score`(비어 있지 않음)를 확인한다. 건물을 다시 쓰면 CASCADE로 역 도보·점수가 지워지므로, 점수 단계가 못 돌 입력이면 아무것도 쓰지 않고 멈춘다. 그다음 단지 적재 → 건물 적재 → 역 도보·점수를 차례로 하고, 적재 결과와 `report`를 JSON(`{"load": …, "report": …}`)으로 찍는다. 종료 코드는 다음일 때 1이다.
+`load`는 먼저 `--chunk-size`(1~5,000), 그래프 파일(읽고 sha256), `dong_score`(S3 `score_points`의 검사: `adm_dong` 모든 동의 행이 있음)를 확인한다. 건물을 다시 쓰면 CASCADE로 역 도보·점수가 지워지므로, 점수 단계가 못 돌 입력이면 아무것도 쓰지 않고 멈춘다. 그다음 단지 적재 → 건물 적재 → 역 도보·점수를 차례로 하고, 적재 결과와 `report`를 JSON(`{"load": …, "report": …}`)으로 찍는다. 종료 코드는 다음일 때 1이다.
 
 - 보류(행 수 급감)가 있다. 나머지 단계를 마친 뒤 `LoadHeldError`로 끝난다(다시 쓴 아파트의 점수가 비지 않게 하려는 순서).
 - 아파트 좌표 매칭률이 목표 95%(`APT_MATCH_TARGET`) 밑이다. 확인하고 받아들이면 `--allow-low-match`를 붙인다. 이때도 보고는 찍는다.
@@ -58,7 +58,7 @@ uv run python -m sari.data.buildings report
 | 보고: 유형별 후보 수, 아파트 좌표 매칭률, 실패 사유·목록, 행정동 판정 출처, 단지 상태, 점수 빠진 건물 | 수락 기준 1·4 | `test_report_counts_candidates_and_the_apartment_match_rate` |
 | CLI `load`는 모든 단계를 하고, 다른 유형이 보류돼도 다시 쓴 아파트의 점수를 계산한 뒤 실패한다. `report`는 JSON | 운영 | `test_cli_load_runs_every_step_and_report_prints_json`, `test_cli_scores_replaced_apartments_even_when_another_type_is_held` |
 | CLI `load`는 보고를 찍고, 아파트 매칭률이 95% 밑이면(`--allow-low-match`로 허용) 또는 `points_missing > 0`이면(허용 없음) 실패한다 | 리뷰(santa) MEDIUM 2, 수락 기준 1 | `test_cli_load_fails_below_the_apartment_match_target_but_still_prints`, `test_cli_load_fails_when_points_are_missing_even_with_the_override` |
-| CLI `load`는 그래프 파일이 없거나 `dong_score`가 비면 단지·건물·통계·역 도보·점수를 하나도 바꾸지 않고 멈춘다 | 리뷰(santa) MEDIUM 3 | `test_cli_load_checks_graph_and_dong_scores_before_writing` (2가지) |
+| CLI `load`는 그래프 파일이 없거나, `dong_score`가 비었거나 일부 동이 빠졌거나(`adm_dong` 동 수와 다름), `--chunk-size`가 1~5,000 밖이면 단지·건물·통계·역 도보·점수를 하나도 바꾸지 않고 멈춘다 | 리뷰(santa) MEDIUM 3, 2차 MEDIUM | `test_cli_load_checks_graph_and_dong_scores_before_writing` (4가지) |
 | API 사용자는 새 테이블을 읽기만 한다 | 테이블별 GRANT | `test_api_role_reads_building_tables_but_cannot_write` |
 | 건물 적재는 월세 적재(S1b)와 같은 advisory lock을 먼저 잡아, 월세가 바뀌는 중에 rent_contract를 읽지 않는다 | DB 리뷰 HIGH 1 | `test_building_load_waits_for_a_running_rent_load` |
 | 점수 계산은 건물 잠금을 쥐고 돌며(동시 실행 거부), 묶음마다 교체한다. 실패한 묶음 뒤의 건물은 예전 값이 남는다 | DB 리뷰 HIGH 2 | `test_points_run_refuses_while_another_points_run_is_going`, `test_failed_chunk_keeps_the_previous_rows_of_later_buildings` |
@@ -88,8 +88,12 @@ uv run python -m sari.data.buildings report
    - 작은 세계를 바꿨다: A2는 면적 구간 4·1·1건(le33 통계 하나가 남는다), R6(소공동 10, 연립다세대)은 3건이 1·1·1건이다.
    - RED(`ebe5ad7`): `uv run pytest -q tests/test_buildings.py` → 12 failed, 26 passed. 의도한 이유로 실패했다: R6이 후보로 들어감(`연립다세대` 4 ≠ 3, 통계 없는 후보 `[R6]`), `no_band_stats` 없음, CLI `load`가 보고를 찍지 않고 매칭률 0.5에도 `SystemExit`을 내지 않음, 그래프가 없거나 `dong_score`가 비었는데 단지를 다시 쓰고 건물 교체로 점수가 지워짐.
    - GREEN(`67ac8c8`): `uv run pytest -q tests/test_buildings.py tests/test_apartments.py` → 52 passed, 1 failed. 실패는 `test_type_whose_candidates_halve_is_held_and_raises_after_commit`였다. 기준 4건에서 A2(그때 3·1·1건)가 빠져 아파트 후보가 0이 되었다(`empty_type`). 테스트 의도(아파트 6 → 1 보류)를 지키려고 A2를 4·1·1건으로 고친 뒤 통과했다.
-   - 전체(이 PR의 마지막 실행): `uv run pytest --cov=sari` → 506 passed, 1 skipped(`SARI_BENCH=1`일 때만 도는 S4 100만 건 벤치), 전체 커버리지 96.14%(3032문 중 117 미실행. `jibun.py` 100%, `buildings.py` 97%, `apartments.py` 96%). `ruff check .`·`ruff format --check .` 통과, `pyright sari` 0 errors.
-   - 마이그레이션 `202610192300`의 `building_station_walk` 주석은 고치지 않았다. 로컬 DB에 이미 적용됐을 수 있고, 실행기가 적용한 파일의 sha256을 검사한다. "직선거리 × 우회계수 추정"이라는 설명은 `buildings.py` docstring과 이 문서에 적었다. `scores.py`가 도보 상수(`DETOUR`)를 따로 두는 문제는 S4 쪽 일이라 이 PR에서 고치지 않는다.
+   - 마이그레이션 `202610192300`의 `building_station_walk` 주석은 고치지 않았다. 로컬 DB에 이미 적용됐을 수 있고, 실행기가 적용한 파일의 sha256을 검사한다. "직선거리 × 우회계수 추정"이라는 설명은 `buildings.py` docstring과 이 문서에 적었다.
+
+5. 주기 E — santa 2차 리뷰(MEDIUM 1, LOW 1), S4 병합 뒤 head에서
+   - RED(`c3683fb`): `uv run pytest -q tests/test_buildings.py -k before_writing` → `partial_dong_score`·`bad_chunk_size` 2개 실패. 둘 다 `(building_station_walk, building_score)` 행 수가 `(9, 3)`에서 `(0, 0)`이 되었다. `dong_score`가 0행보다 많기만 하면 통과시켜, 대표점을 옮겨 한 동이 빠진 상태나 상한 밖 `--chunk-size`가 건물 교체(CASCADE) 뒤에야 걸렸다.
+   - GREEN(`cfaa22a`): `run_load`가 쓰기 전에 묶음 크기를 확인하고(`_check_chunk_size`, `compute_building_points`와 같은 함수), 빈 점 목록으로 S3 `score_points`를 불러 그 입력 검사(`dong_score` 행 수 = `adm_dong` 동 수)를 그대로 쓴다. 규칙은 `scores.py` 한 곳에 남는다. `tests/test_buildings.py` → 40 passed.
+   - 전체(이 PR의 마지막 실행, `cfaa22a`. 뒤의 `4d32d26`은 docstring 줄바꿈만 바꿨다): `uv run pytest --cov=sari` → 541 passed, 1 skipped(`SARI_BENCH=1`일 때만 도는 S4 100만 건 벤치), 전체 커버리지 96.15%(3251문 중 125 미실행. `jibun.py` 100%, `buildings.py` 97%, `apartments.py` 96%). `ruff check .`·`ruff format --check .` 통과(4d32d26), `pyright sari` 0 errors.
 
 ## 확인한 것과 못 한 것
 
@@ -112,7 +116,6 @@ DB 리뷰에서 미룬 것:
 - LOW 14: `graph_sha256`이 `building_station_walk` 행마다 반복된다(`building_score.inputs_version`에도 있다).
 
 santa 리뷰에서 다른 PR로 넘긴 것:
-- `scores.walk_minutes`가 `commute/params.py`의 우회계수·보행속도를 복제한다(S4). `params.py`에서 import한다.
 - S6b 화면에서 역 도보 분을 "추정"으로 표시한다.
 - `docs/plan.md`(#34) D1 헤드라인 "건물 좌표를 저장하지 않는다"를 본문(OA-15818 아파트 좌표만 저장)과 맞춘다.
 
