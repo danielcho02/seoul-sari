@@ -13,7 +13,7 @@
 | 갱신 계약은 뺀다 | 신규 계약만 | `test_renewal_contracts_are_excluded` |
 | 신규·갱신 빈 값은 기본으로 빼고 비율을 보고한다 | `NEW_UPDT_YN` 빈 값 | `test_blank_new_flag_is_excluded_by_default_and_share_reported` |
 | 설정으로 빈 값을 넣을 수 있다(10% 초과 시 비교용) | 같은 항목 | `test_blank_new_flag_can_be_included`, `test_blank_new_flag_rows_load_only_when_included` |
-| 완전 중복 행은 한 번만 남긴다. 업무 필드만 본다(접수연도가 달라도 같은 계약) | 표본 6.7% 중복, DB 리뷰 7 | `test_exact_duplicates_are_dropped`, `test_dedupe_ignores_non_business_fields_like_receipt_year` |
+| 완전 중복 행은 한 번만 남긴다. 업무 필드(`KEY_FIELDS`, 접수연도 제외)를 파싱·정규화한 값으로 키를 만든다('1,000'과 '1000', '23.1'과 '23.10', '20260512'와 '2026-05-12', 층 '3'과 '3.0'은 같은 계약). 못 읽는 층은 원문으로 구분한다. `natural_key(원본 행)`은 형식 오류 행에서도 예외를 내지 않는다(S6a가 원본에서 키를 다시 만든다) | 표본 6.7% 중복, DB 리뷰 7, santa 리뷰 | `test_exact_duplicates_are_dropped`, `test_dedupe_ignores_non_business_fields_like_receipt_year`, `test_dedupe_key_uses_parsed_values_not_raw_text` |
 | 기간은 접수연도가 아니라 계약일로 거른다 | 연도 불일치 | `test_period_filter_uses_contract_date_not_receipt_year`, `test_rows_outside_file_month_are_dropped` |
 | 금액의 콤마를 없앤다 | 금액 콤마 | `test_commas_in_amounts_are_stripped` |
 | 월세 0은 전세로 나누고 통계에서 뺀다 | 전세·월세 구분 | `test_jeonse_and_wolse_are_split_by_zero_rent`, `test_jeonse_rows_are_left_out_of_rent_stats`, `test_percentiles_match_hand_computation` |
@@ -38,6 +38,7 @@
 | 매핑표에 없는 법정동의 기간 안 월세 계약 수를 로그와 `LoadResult.unmapped`로 보고하고, 1%(설정값)를 넘으면 롤백 | DB 리뷰 4, H2 | `test_unmapped_beop_contracts_are_counted_below_threshold`, `test_unmapped_share_over_threshold_rolls_back` |
 | p25·p50·p75가 손 계산과 같다(`percentile_cont`) | 중앙값·분위수 | `test_percentiles_match_hand_computation` |
 | 통계 기간: 수집월과 전달을 빼고 12개월 | 최근 2개월 제외 | `test_stats_window_excludes_recent_two_months_and_old_rows` |
+| 통계 기간 12개월 중 `load_unit`(seoul-rent)에 없는 계약월이 하나라도 있으면 롤백하고 `RentLoadError(missing_months)`. 서울 대체값이 빈칸을 채워 커버리지 검사만으로는 3개월 적재도 통과했다 | 데이터 규칙 4(12개월 롤링), santa 리뷰 | `test_stats_window_with_unloaded_months_rolls_back`(12개월 중 3개월만 적재). 다른 DB 테스트는 픽스처가 통계 기간의 나머지 달을 앞선 적재로 넣어 둔다(`PRIOR_MONTHS`) |
 | 같은 스냅샷 재적재 시 행 수·체크섬·통계가 같다 | 멱등 | `test_reload_same_snapshot_is_idempotent` |
 | 계약월 행 수가 그 달 최고 기록(`load_unit.max_row_count`)의 절반 밑이면 교체하지 않는다. 조금씩 줄어드는 적재로 기준이 내려가지 않는다 | 급감 가드, H3 | `test_month_that_drops_by_more_than_half_is_held_and_raises_after_commit`, `test_repeated_small_drops_cannot_ratchet_below_high_water_mark` |
 | 막힌 달이 있으면 나머지 달을 커밋한 뒤 `RentHeldError`(`LoadHeldError`)를 낸다. CLI·적재 Lambda 모두 실패로 끝나고(`python -m`은 종료 코드 1), 통계는 그 달의 직전 데이터를 쓴다 | DB 리뷰 5, H1 | 위 테스트, `test_held_month_keeps_previous_stats_and_cli_fails_loudly` |
@@ -69,10 +70,17 @@
    - RED(`ddce882`): `uv run pytest -q tests/test_rent_load.py` → 12개 실패, 19개 통과. `rent_stats`를 읽는 테스트는 `UndefinedColumn: column "type_mask" does not exist`, `type_mask`·`iter_month_pages`가 없어 `AttributeError`, 예산 쿼리 실행 계획에 커버링 인덱스가 없어 단언 실패.
    - GREEN(`805f5dc`): 전체 99개 통과, 커버리지 91.39%, pyright 0개. `test_files_are_read_one_at_a_time_only_by_manifest_name`(`snapshot.read_file` 이름 검사)은 리팩터와 함께 쓴 검사라 처음부터 통과했다(RED 없음).
    - `work_mem`을 4MB·32MB·64MB·128MB로 바꿔 새로 고침을 3번씩 돌렸지만 9.8~13.1초 안에서 차이가 측정 잡음보다 작아 설정을 넣지 않았다.
+5. santa 적대적 리뷰(2026-10-29)
+   - RED(`57205af`): `uv run pytest -q tests/test_rent_clean.py tests/test_rent_load.py` → 2개 실패, 46개 통과. 3개월만 적재한 테스트는 `DID NOT RAISE ValueError`, 키 테스트는 `assert 5 == 4`(표기만 다른 같은 계약이 두 행으로 남음).
+   - GREEN(`fac04ac`): 전체 101개 통과, `rent.py` 99%, `rent_clean.py` 100%.
+   - `natural_key`의 정의가 바뀌어 이미 적재한 `rent_contract` 키와 새 키가 다르다. 적재가 계약월을 통째로 지우고 다시 넣으므로 다음 적재에서 바뀐다. `202610192000_rent.sql` 6행 주석("원본 행 전체의 sha256")은 틀렸지만 고치지 않았다. 적용한 마이그레이션은 sha256으로 검사해서 주석만 바꿔도 이미 적용한 DB에서 적용기가 멈춘다. 정의는 `rent_clean.py`의 `RentRow.natural_key` 주석과 `parse_row`가 기준이다.
 
 ## 성능 측정
 
-로컬 PostgreSQL 16.9(Docker, `work_mem` 4MB), 합성 데이터: 행정동 427개·법정동 467개(40개는 두 동이 공유)·계약 100만 건(24개월, 통계 기간 안 월세 300,125건). 같은 Postgres를 다른 에이전트 테스트가 함께 써서 클라이언트 시간은 흔들린다. 쿼리는 `EXPLAIN ANALYZE`의 서버 실행 시간(7회 중 최솟값)이다. 벤치마크 스크립트는 저장소에 넣지 않았다.
+로컬 PostgreSQL 16.9(Docker, `work_mem` 4MB), 합성 데이터: 행정동 427개·법정동 467개(40개는 두 동이 공유)·계약 100만 건(24개월, 통계 기간 안 월세 300,125건). 같은 Postgres를 다른 에이전트 테스트가 함께 써서 클라이언트 시간은 흔들린다. 쿼리는 `EXPLAIN ANALYZE`의 서버 실행 시간(7회 중 최솟값)이다. 단일 머신에서 잰 값이다.
+
+- "후" 열의 새로 고침·예산 쿼리·`rent_stats` 조회는 `uv run python -m sari.data.rent_bench`(`backend/sari/data/rent_bench.py`)로 다시 잴 수 있다. 처음 잰 스크립트를 커밋하지 않아 나중에 같은 데이터 모양으로 다시 썼다(합성 계약 분포는 처음과 다를 수 있다). 다시 잰 값은 아래 "재측정"에 있다.
+- "전" 열은 이 PR의 이전 코드에서 잰 값이라 지금 저장소로는 재현할 수 없다. 적재 최대 메모리(96만 행)는 스크립트가 재지 않는다(재현 불가).
 
 | 항목 | 전 | 후 |
 |---|---|---|
@@ -80,6 +88,8 @@
 | S4 요청마다 분위수 계산(유형 2종, le33) | 97.1ms(순차 스캔) | `rent_stats` 조회 1.4ms(같은 계산을 요청 때 하면 인덱스로 33.6ms) |
 | `rent_stats` 새로 고침 | 6.3~7.0초(유형 4종 + all, 텍스트 키) | 9.7~13.3초(부분집합 15개, 정수 마스크, `COLLATE "C"`). `COLLATE "C"`를 빼면 13.7~14.9초 |
 | 96만 행 스냅샷 적재 최대 메모리(peak working set) | 2.84GiB(119.7초) | 0.17GiB(123.5초) |
+
+재측정(2026-10-29, `python -m sari.data.rent_bench --rows 1000000 --repeats 3`): 새로 고침 14.8·15.2·16.8초, 예산 쿼리 45.5ms, `rent_stats` 조회 1.5ms. 다시 쓴 생성기는 계약을 730일에 고르게 펴고 10건에 1건만 전세라 통계 기간 안 월세가 약 45만 건(처음 데이터는 300,125건)이고, 같은 Postgres를 다른 에이전트 11개의 테스트가 함께 쓰는 중이었다. 그래서 위 "후" 값과 직접 비교하지 않는다. 요청마다 하던 분위수 계산(97.1ms → 1.4ms의 "전")은 스크립트에 없다.
 
 새로 고침은 부분집합 때문에 정렬할 행이 계약당 2행에서 8행으로 늘어 전보다 길다. 월 1회 배치라 Lambda 15분 제한 안이다. 큰 정렬 3개(260만·240만·240만 행)가 `work_mem` 4MB에서 디스크로 넘친다.
 

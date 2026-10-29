@@ -13,14 +13,17 @@ measure_points를 거치므로 같은 위치면 같은 점수가 나온다.
 import json
 import logging
 import math
+from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import NewType
 
 import psycopg
 
 from sari.commute.params import DETOUR_FACTOR, WALK_SPEED_KMH
 from sari.data.adm_dong import EXPECTED_DONGS
 from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, SBIZ_SOURCE
+from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,13 @@ WEIGHTS = {"walk": 0.40, "stations": 0.15, "lines": 0.20, "bus": 0.25}
 REP_NO_STORE = "no_store_600m"
 REP_FAR_STATION = "station_over_2km"
 REP_FAR_STATION_M = 2000
+
+# 임의 좌표 점수는 배치 작업이다(S6a가 건물 점수를 미리 계산해 저장한다). 한 번에 이만큼씩
+# 나눠 부른다. 문장 하나가 짧게 끝나야 Lambda·statement_timeout 안에 든다.
+MAX_POINTS_PER_CALL = 5000
+
+# 카테고리 → 행정동 개수 분포(오름차순). sort_reference로만 만든다.
+SortedReference = NewType("SortedReference", dict[str, list[int]])
 
 
 @dataclass(frozen=True)
@@ -79,9 +89,8 @@ class PointScore:
 class DongScoreReport:
     dongs: int
     zero_by_category: dict[str, list[str]]  # 자료가 있는 카테고리 → 600m 안 시설이 0인 행정동
-    inactive_categories: list[
-        str
-    ]  # 서울 전체가 0이라 평균에서 뺀 카테고리(inputs_version에도 남김)
+    # 서울 전체가 0이라 평균에서 뺀 카테고리(inputs_version에도 남김)
+    inactive_categories: list[str]
     inputs_version: str
 
 
@@ -105,27 +114,32 @@ class RepPointProposal:
 # ── 순수 함수 ──────────────────────────────────────────────
 
 
-def percentile(value: int, reference: Sequence[int]) -> float:
-    """기준 분포에서 value 이하 비율 × 100. 동률은 모두 같은 (가장 높은) 순위를 받는다.
+def sort_reference(reference: Mapping[str, Iterable[int]]) -> SortedReference:
+    """카테고리별 기준 분포를 한 번만 정렬한다. 점마다 427개를 훑지 않고 이분 탐색한다."""
+    return SortedReference({c: sorted(reference.get(c, ())) for c in CATEGORIES})
 
-    0건은 기준 분포와 상관없이 0점이다(시설이 없으면 편의도 없다).
+
+def percentile(value: int, sorted_reference: Sequence[int]) -> float:
+    """오름차순 기준 분포에서 value 이하 비율 × 100(= 100 × #{r ≤ value} / n).
+
+    동률은 모두 같은 (가장 높은) 순위를 받는다. 0건은 기준 분포와 상관없이 0점이다
+    (시설이 없으면 편의도 없다).
     """
-    if value <= 0 or not reference:
+    if value <= 0 or not sorted_reference:
         return 0.0
-    return 100.0 * sum(r <= value for r in reference) / len(reference)
+    return 100.0 * bisect_right(sorted_reference, value) / len(sorted_reference)
 
 
-def _active(reference: Mapping[str, Sequence[int]]) -> list[str]:
+def _active(reference: SortedReference) -> list[str]:
     """기준 분포에 시설이 하나라도 있는 카테고리. 나머지는 자료가 없어 모르는 카테고리다."""
-    return [c for c in CATEGORIES if any(reference.get(c, ()))]
+    # 개수는 0 이상이고 오름차순이라 마지막 값만 보면 된다.
+    return [c for c in CATEGORIES if (values := reference.get(c)) and values[-1] > 0]
 
 
-def amenity_score(
-    counts: Mapping[str, int], reference: Mapping[str, Sequence[int]]
-) -> float | None:
+def amenity_score(counts: Mapping[str, int], reference: SortedReference) -> float | None:
     """카테고리별 백분위의 평균. 서울 전체가 0인 카테고리는 정보가 없으므로 평균에서 뺀다.
 
-    남는 카테고리가 없으면 0점이 아니라 None(모름)이다.
+    남는 카테고리가 없으면 0점이 아니라 None(모름)이다. reference는 sort_reference로 만든다.
     """
     active = _active(reference)
     if not active:
@@ -158,30 +172,54 @@ def transit_score(t: TransitInputs) -> float | None:
 # ── SQL 측정 ───────────────────────────────────────────────
 
 # 임시 테이블 없이 unnest CTE만 쓴다. 읽기 전용 트랜잭션(sari_api, S6b)에서도 돈다.
-# 역은 인자로 받은 수백 개라 인덱스 없이 EPSG:5186(중부원점, 미터) 평면 거리로 다룬다.
+# 역은 인자로 받은 수백 개라 인덱스가 없다. EPSG:5186(중부원점, 미터) 평면 거리로 다룬다.
 # 서울은 중앙자오선 127° 근처라 측지 거리와의 차이가 0.01% 안이다.
-# 가장 가까운 역은 평면 KNN(<->)으로 하나만 고르고, 그 역만 회전타원체 거리를 잰다.
+# 점마다 역 전체를 훑지 않도록 평면을 한 변 STATION_GRID_M인 칸으로 나눠, 점이 속한 칸과
+# 둘레 8칸의 역만 후보로 해시 조인한다(임시 테이블·인덱스 없이 한 문장, 읽기 전용).
+# - 반경 800m 안의 역은 모두 후보다(칸 한 변 ≥ 반경).
+# - 후보 중 최근접 역이 한 변 안이면 그 역이 전체 최근접이다. 아니면(역이 먼 점, 서울 외곽
+#   약 1%) 그 점만 전체를 평면 KNN(<->)으로 훑는다. 고른 역 하나만 회전타원체 거리를 잰다.
+STATION_GRID_M = 2 * STATION_RADIUS_M
+
 _MEASURE = """
-WITH t AS (
-  SELECT k AS key, ST_SetSRID(ST_MakePoint(x, y), 4326) AS geom
+WITH t AS MATERIALIZED (
+  SELECT k AS key, p AS geom, p::geography AS geog, g,
+         floor(ST_X(g) / %(cell)s)::int AS cx, floor(ST_Y(g) / %(cell)s)::int AS cy
   FROM unnest(%(keys)s::text[], %(xs)s::float8[], %(ys)s::float8[]) AS u(k, x, y)
+  CROSS JOIN LATERAL (SELECT ST_SetSRID(ST_MakePoint(x, y), 4326) AS p) a
+  CROSS JOIN LATERAL (SELECT ST_Transform(p, 5186) AS g) b
 ), s AS MATERIALIZED (
-  SELECT k AS station_key, l AS line, p AS geom, ST_Transform(p, 5186) AS g
+  SELECT k AS station_key, l AS line, p AS geom, g,
+         floor(ST_X(g) / %(cell)s)::int AS cx, floor(ST_Y(g) / %(cell)s)::int AS cy
   FROM unnest(%(st_keys)s::text[], %(st_lines)s::text[], %(st_xs)s::float8[],
               %(st_ys)s::float8[]) AS u(k, l, x, y)
-  CROSS JOIN LATERAL (SELECT ST_SetSRID(ST_MakePoint(x, y), 4326) AS p) pt
+  CROSS JOIN LATERAL (SELECT ST_SetSRID(ST_MakePoint(x, y), 4326) AS p) a
+  CROSS JOIN LATERAL (SELECT ST_Transform(p, 5186) AS g) b
+), near AS (
+  SELECT t.key, s.station_key, s.line, s.geom, ST_Distance(s.g, t.g) AS d
+  FROM t
+  CROSS JOIN (VALUES (-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0),
+                     (1, 1)) AS o(dx, dy)
+  JOIN s ON s.cx = t.cx + o.dx AND s.cy = t.cy + o.dy
+), agg AS (
+  SELECT key, count(DISTINCT station_key) FILTER (WHERE d <= %(station_m)s) AS n_st,
+         count(DISTINCT line) FILTER (WHERE d <= %(station_m)s) AS n_line
+  FROM near GROUP BY key
+), best AS (
+  SELECT DISTINCT ON (key) key, geom, d FROM near ORDER BY key, d
 )
 SELECT t.key,
   coalesce((SELECT jsonb_object_agg(c.category, c.n) FROM (
       SELECT a.category, count(*) AS n FROM amenity a
       WHERE ST_DWithin(a.geom::geography, t.geog, %(amenity_m)s) GROUP BY a.category) c),
     '{}'::jsonb),
-  (SELECT ST_Distance(n.geom::geography, t.geog) FROM (
-      SELECT s.geom FROM s ORDER BY s.g <-> t.g LIMIT 1) n),
-  (SELECT count(DISTINCT s.station_key) FROM s WHERE ST_DWithin(s.g, t.g, %(station_m)s)),
-  (SELECT count(DISTINCT s.line) FROM s WHERE ST_DWithin(s.g, t.g, %(station_m)s)),
+  CASE WHEN best.d <= %(cell)s THEN ST_Distance(best.geom::geography, t.geog)
+       ELSE (SELECT ST_Distance(n.geom::geography, t.geog) FROM (
+               SELECT s.geom FROM s ORDER BY s.g <-> t.g LIMIT 1) n) END,
+  coalesce(agg.n_st, 0),
+  coalesce(agg.n_line, 0),
   (SELECT count(*) FROM bus_stop b WHERE ST_DWithin(b.geom::geography, t.geog, %(bus_m)s))
-FROM (SELECT key, geom::geography AS geog, ST_Transform(geom, 5186) AS g FROM t) t
+FROM t LEFT JOIN agg USING (key) LEFT JOIN best USING (key)
 """
 
 
@@ -214,6 +252,7 @@ def measure_points(
             "amenity_m": AMENITY_RADIUS_M,
             "station_m": STATION_RADIUS_M,
             "bus_m": BUS_RADIUS_M,
+            "cell": STATION_GRID_M,
         },
     ).fetchall()
     return {
@@ -271,25 +310,30 @@ def compute_dong_scores(
 
     서울 전체에 자료가 없는 카테고리(inactive)는 개수를 null로 두고 inputs_version에 남긴다.
     자료가 있는 카테고리가 하나도 없으면 amenity_score는 NULL이다.
-    """
-    _check_inputs(conn, stations, expected_dongs)
-    points = _dong_rep_points(conn)
-    measured = measure_points(conn, points, stations)
-    reference = {c: [m.counts.get(c, 0) for m in measured.values()] for c in CATEGORIES}
-    active = _active(reference)
-    inactive = [c for c in CATEGORIES if c not in active]
-    snapshots = conn.execute(
-        "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
-        " WHERE source = ANY(%s) GROUP BY source ORDER BY source",
-        ([SBIZ_SOURCE, BUS_FILE_SOURCE],),
-    ).fetchall()
-    version = ";".join(
-        [f"stations={station_version}"]
-        + [f"{s}={v}" for s, v in snapshots]
-        + [f"inactive={','.join(inactive)}"]
-    )
 
+    입력 SELECT보다 먼저 트랜잭션을 연다(적재기와 같은 규칙). 열린 트랜잭션 없이 부르면 교체가
+    커밋되고, 호출자 트랜잭션 안이면 SAVEPOINT라 커밋은 호출자 몫이다.
+    """
     with conn.transaction():
+        _check_inputs(conn, stations, expected_dongs)
+        points = _dong_rep_points(conn)
+        measured = measure_points(conn, points, stations)
+        reference = sort_reference(
+            {c: [m.counts.get(c, 0) for m in measured.values()] for c in CATEGORIES}
+        )
+        active = _active(reference)
+        inactive = [c for c in CATEGORIES if c not in active]
+        snapshots = conn.execute(
+            "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
+            " WHERE source = ANY(%s) GROUP BY source ORDER BY source",
+            ([SBIZ_SOURCE, BUS_FILE_SOURCE],),
+        ).fetchall()
+        version = ";".join(
+            [f"stations={station_version}"]
+            + [f"{s}={v}" for s, v in snapshots]
+            + [f"inactive={','.join(inactive)}"]
+        )
+
         conn.execute("DELETE FROM dong_score")
         with conn.cursor() as cur:
             cur.executemany(
@@ -326,12 +370,25 @@ def score_points(
     points: Sequence[tuple[str, float, float]],
     stations: Sequence[StationPoint],
 ) -> dict[str, PointScore]:
-    """임의 좌표(건물 등)의 점수. 생활편의 백분위는 dong_score의 행정동 분포를 기준으로 한다."""
+    """임의 좌표(건물 등)의 점수. 생활편의 백분위는 dong_score의 행정동 분포를 기준으로 한다.
+
+    배치 작업이다. S6a가 건물 점수를 미리 계산해 저장하고, S6b API는 요청마다 부르지 않고
+    저장된 점수를 읽는다. 한 번에 MAX_POINTS_PER_CALL개까지 나눠서 부른다.
+    """
+    if len(points) > MAX_POINTS_PER_CALL:
+        raise ValueError(
+            f"점 {len(points)}개를 한 번에 낼 수 없다. {MAX_POINTS_PER_CALL}개씩 나눠서 부른다"
+        )
     stored = conn.execute("SELECT amenity_counts FROM dong_score").fetchall()
-    if not stored:
-        raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
+    dongs = fetch_one(conn, "SELECT count(*) FROM adm_dong")[0]
+    # 대표점을 옮긴 동은 행이 지워진다. 빠진 동이 있으면 백분위 기준이 치우친다.
+    if not stored or len(stored) != dongs:
+        raise ValueError(
+            f"dong_score {len(stored)}행이 adm_dong {dongs}개 동과 다르다."
+            " compute_dong_scores를 다시 실행한다"
+        )
     # 자료가 없던 카테고리는 null로 저장돼 있다. 0으로 읽으면 기준 분포가 모두 0이라 빠진다.
-    reference = {c: [row[0].get(c) or 0 for row in stored] for c in CATEGORIES}
+    reference = sort_reference({c: [row[0].get(c) or 0 for row in stored] for c in CATEGORIES})
     return {
         key: PointScore(
             amenity_score(m.counts, reference), transit_score(m.transit), m.counts, m.transit
