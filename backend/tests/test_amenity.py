@@ -198,6 +198,45 @@ def test_drop_share_gate_ignores_out_of_scope_rows_and_allows_the_limit(migrated
     assert result.dropped == {"bad_coord": 1, "unknown_category": 5}
 
 
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        # 업종코드 체계가 다른 파일: 모든 행이 unknown_category라 들어올 행이 없다.
+        ([[f"o{i}", "옛코드", "Q01A01", "126.98", "37.58"] for i in range(3)], "들어온 행이 없다"),
+        # 일부만 맞는 파일: 3행 중 2행(67%)이 6개 카테고리 밖이다.
+        (
+            [
+                ["s1", "편의점A", "G20405", "126.98", "37.58"],
+                ["o1", "옛코드", "Q01A01", "126.98", "37.58"],
+                ["o2", "옛코드", "Q01A02", "126.98", "37.58"],
+            ],
+            "unknown_category",
+        ),
+    ],
+)
+def test_first_load_fails_when_codes_do_not_match(migrated_db, tmp_path, rows, message):
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        with pytest.raises(ValueError, match=message):
+            load_amenity(conn, _sbiz_snapshot(tmp_path, rows))
+        written = conn.execute(
+            "SELECT (SELECT count(*) FROM amenity), (SELECT count(*) FROM load_unit)"
+        ).fetchone()
+
+    assert written == (0, 0)
+
+
+def test_load_warns_for_categories_without_incoming_rows(migrated_db, tmp_path, caplog):
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        with caplog.at_level("WARNING", logger="sari.data.amenity"):
+            load_amenity(conn, _sbiz_snapshot(tmp_path))  # 편의점·카페·식당만 있다
+
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warned) == 1
+    assert "supermarket, clinic, pharmacy" in warned[0]
+
+
 def test_reloading_same_snapshot_is_idempotent(migrated_db, tmp_path):
     folder = _sbiz_snapshot(tmp_path)
     with psycopg.connect(migrated_db) as conn:
