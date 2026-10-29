@@ -21,7 +21,10 @@ from sari.recommend import (
 
 def _facts(code, share=0.5, conv=60.0, amenity=50.0, transit=50.0, fallback="dong", n=100):
     rent = None if share is None else RentFacts(n, share, 55.0, 1000.0, conv, fallback)
-    return AreaFacts(code, f"구 {code}", rent, amenity, transit, {"cafe": 3})
+    return AreaFacts(code, f"관악구 {code}", rent, amenity, transit, {"cafe": 3})
+
+
+PERIOD = "2025-09~2026-08"
 
 
 def _commute(minutes, walk=5.0, far=False, transfers=0, mode="subway"):
@@ -141,14 +144,37 @@ def test_conversion_rate_is_stale_after_three_months(rate_month, period_end, sta
     assert meta.rate_stale is stale
 
 
-def test_missing_dong_score_ranks_lowest_on_station_and_amenity():
-    facts = {"a": _facts("a", amenity=None, transit=None), "b": _facts("b", amenity=1, transit=1)}
+def test_unknown_scores_are_left_out_of_percentiles_and_weights():
+    # a는 dong_score가 없다(모름). 모름은 백분위에서 빠지고 가중합은 아는 항목만으로 다시 나눈다.
+    facts = {
+        "a": _facts("a", amenity=None, transit=None),
+        "b": _facts("b", amenity=1, transit=1),
+        "c": _facts("c", amenity=2, transit=2),
+    }
+    candidates, _ = hard_filter(facts, {k: _commute(10) for k in facts}, 120, 0.0)
+    weights = {"cost": 10, "commute": 10, "station": 40, "amenity": 40}
+
+    ranked = {r.candidate.facts.adm_cd10: r for r in rank(candidates, weights)}
+
+    assert ranked["a"].breakdown == {"cost": 100.0, "commute": 100.0, "station": None,
+                                     "amenity": None}  # fmt: skip
+    assert ranked["a"].score == pytest.approx(100.0)  # cost·commute만: (10×100 + 10×100) / 20
+    assert ranked["b"].breakdown["station"] == 50.0  # 아는 2개 중 백분위(모름을 0으로 넣지 않는다)
+    assert ranked["b"].score == pytest.approx(60.0)
+    # 아는 항목의 중요도가 모두 0이면 판단할 근거가 없다 → 0점
+    only_station = rank(candidates, {"cost": 0, "commute": 0, "station": 100, "amenity": 0})
+    assert {r.candidate.facts.adm_cd10: r.score for r in only_station}["a"] == 0.0
+
+
+def test_factor_unknown_for_every_candidate_is_null_not_100():
+    facts = {"a": _facts("a", share=0.4, amenity=None, transit=None),
+             "b": _facts("b", share=0.6, amenity=None, transit=None)}  # fmt: skip
     candidates, _ = hard_filter(facts, {"a": _commute(10), "b": _commute(10)}, 120, 0.0)
 
-    ranked = {r.candidate.facts.adm_cd10: r for r in rank(candidates, dict.fromkeys(FACTORS, 1))}
+    ranked = rank(candidates, dict.fromkeys(FACTORS, 25))
 
-    assert ranked["a"].breakdown["station"] < ranked["b"].breakdown["station"]
-    assert ranked["a"].breakdown["amenity"] < ranked["b"].breakdown["amenity"]
+    assert all(r.breakdown["station"] is None and r.breakdown["amenity"] is None for r in ranked)
+    assert [(r.candidate.facts.adm_cd10, r.score) for r in ranked] == [("b", 100.0), ("a", 87.5)]
 
 
 def _random_case(rng):
@@ -173,7 +199,8 @@ def _random_case(rng):
 def _top5_mean(facts, commutes, weights, factor):
     candidates, _ = hard_filter(facts, commutes, 120, 0.0)
     top = rank(candidates, weights)[:5]
-    return sum(r.breakdown[factor] for r in top) / len(top)
+    known = [r.breakdown[factor] for r in top if r.breakdown[factor] is not None]
+    return sum(known) / len(known) if known else 0.0
 
 
 @pytest.mark.parametrize("factor", ["cost", "commute", "station", "amenity"])
@@ -191,12 +218,13 @@ def test_reason_text_uses_only_computed_numbers():
     candidates, _ = hard_filter(facts, {"a": _commute(33.6, walk=6.2, transfers=1)}, 120, 0.0)
     ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
 
-    text = reason_text(ranked, "서울대입구")
+    text = reason_text(ranked, "서울대입구", PERIOD)
 
     assert "서울대입구역까지 걸어서 6분" in text
     assert "목적지까지 지하철로 34분(환승 1회)" in text
-    assert "42%" in text
-    assert "월세 중앙값은 55만원" in text
+    assert "2025-09~2026-08 월세 계약 중 42%가 예산 안" in text
+    assert "관악구 a의 월세 중앙값은 55만원" in text
+    assert "최근 12개월" not in text
     assert "구 값" not in text and "버스" not in text
 
 
@@ -206,7 +234,7 @@ def test_reason_text_says_walking_when_walking_is_fastest():
     candidates, _ = hard_filter(facts, {"a": commute}, 120, 0.0)
     ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
 
-    text = reason_text(ranked, "서울대입구")
+    text = reason_text(ranked, "서울대입구", PERIOD)
 
     assert "목적지까지 걸어서 12분" in text
     assert "지하철로" not in text and "환승" not in text
@@ -217,8 +245,24 @@ def test_reason_text_marks_fallback_and_far_station():
     candidates, _ = hard_filter(facts, {"a": _commute(20, walk=19, far=True)}, 120, 0.0)
     ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
 
-    text = reason_text(ranked, "신림역")
+    text = reason_text(ranked, "신림역", PERIOD)
 
     assert "신림역까지" in text and "신림역역" not in text
     assert "구 전체 값" in text
+    # 시세와 예산 안 비율 모두 구 값이라, 이 동의 값처럼 쓰지 않는다.
+    assert "관악구 a의" not in text
+    assert "구 전체 월세 중앙값은 55만원" in text
+    assert "구 전체 월세 계약 중 50%가 예산 안" in text
+
+
+def test_reason_text_names_seoul_scope_for_seoul_fallback():
+    facts = {"a": _facts("a", share=0.3, fallback="seoul")}
+    candidates, _ = hard_filter(facts, {"a": _commute(20)}, 120, 0.0)
+    ranked = rank(candidates, dict.fromkeys(FACTORS, 25))[0]
+
+    text = reason_text(ranked, "신림", PERIOD)
+
+    assert "서울 전체 월세 중앙값은 55만원" in text
+    assert "서울 전체 월세 계약 중 30%가 예산 안" in text
+    assert "관악구 a의" not in text
     assert "버스 이용 시 달라질 수 있습니다" in text
