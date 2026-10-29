@@ -13,8 +13,15 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     // 개발자의 .env.local 값이 테스트 결과를 바꾸지 않게 고정한다.
-    env: { VITE_API_BASE_URL: '' },
+    // 카카오 키가 없을 때의 대체 화면이 기본이다. 키가 있는 경로는 테스트에서 vi.stubEnv로 켠다.
+    env: { VITE_API_BASE_URL: '', KAKAO_JS_KEY: '' },
     setupFiles: ['./src/test-setup.ts'],
-    coverage: { include: ['src/**/*.{ts,tsx}'], exclude: ['src/main.tsx', 'src/**/*.test.*'] },
+    // 화면 전체를 도는 jsdom 테스트는 바쁜 PC·CI에서 5초 기본값을 넘기곤 한다(실패가 아니라 시간 초과).
+    testTimeout: 15_000,
+    coverage: {
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/main.tsx', 'src/**/*.test.*', 'src/test-setup.ts', 'src/vite-env.d.ts'],
+      thresholds: { statements: 80, branches: 80, functions: 80, lines: 80 },
+    },
   },
 })
