@@ -1,0 +1,216 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: seoul-sari — API(HTTP API + Lambda)와 정적 사이트(S3, 선택적으로 CloudFront)
+
+Parameters:
+  LabRoleName:
+    Type: String
+    Default: LabRole
+    Description: Learner Lab은 IAM 역할을 만들 수 없으므로 모든 함수에 이 역할을 지정한다.
+  EnableCloudFront:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: 기본은 S3 정적 웹사이트(HTTP)다(D7). env-check ①이 통과하면 true로 CloudFront(HTTPS)를 켠다.
+  DevOrigin:
+    Type: String
+    Default: ""
+    Description: 개발 스택에서만 http://localhost:5173 을 넣는다. 시연 스택은 비워 둔다.
+  EnableEnvCheck:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: docs/env-check.md ②③⑤용 점검 Lambda. 점검할 때만 true로 배포하고, 기록 후 false로 다시 배포한다.
+
+Conditions:
+  UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
+  UseWebsite: !Not [!Condition UseCloudFront]
+  HasDevOrigin: !Not [!Equals [!Ref DevOrigin, ""]]
+  UseEnvCheck: !Equals [!Ref EnableEnvCheck, "true"]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [x86_64]
+    MemorySize: 512
+    Timeout: 15
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      CorsConfiguration:
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type]
+        MaxAge: 600
+        AllowOrigins: !If
+          - HasDevOrigin
+          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
+            - !Ref DevOrigin
+          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend
+      Handler: sari.api.main.handler
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+
+  # API 경로 없이 aws lambda invoke와 Scheduler로만 부른다. 키는 invoke 페이로드로 받아 템플릿·환경변수에 남기지 않는다.
+  EnvCheckFunction:
+    Type: AWS::Serverless::Function
+    Condition: UseEnvCheck
+    Properties:
+      Handler: index.handler
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      InlineCode: |
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        import boto3
+
+        MODEL = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+        HOSTS = {"apis.data.go.kr", "openapi.seoul.go.kr", "www.reb.or.kr"}
+
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            # 리다이렉트를 따라가면 허용 목록 밖 호스트의 응답을 성공으로 적게 된다.
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+
+        OPENER = urllib.request.build_opener(NoRedirect)
+
+
+        def run(event):
+            check = event.get("check")
+            if check == "hello":
+                print("env-check hello 호출됨")  # ⑤ Scheduler 호출 확인용(CloudWatch Logs)
+                return {"ok": True}
+            if check == "bedrock":
+                res = boto3.client("bedrock-runtime").converse(
+                    modelId=event.get("model", MODEL),
+                    messages=[{"role": "user", "content": [{"text": "ping"}]}],
+                    inferenceConfig={"maxTokens": 8},
+                )
+                return {"ok": True, "stopReason": res["stopReason"]}
+            if check == "http":
+                host = urllib.parse.urlsplit(event["url"]).hostname
+                if host not in HOSTS:
+                    return {"ok": False, "error": f"허용하지 않는 호스트: {host}"}
+                try:
+                    res = OPENER.open(event["url"], timeout=10)
+                except urllib.error.HTTPError as e:
+                    if not 300 <= e.code < 400:
+                        raise
+                    loc = urllib.parse.urljoin(event["url"], e.headers.get("Location", ""))
+                    return {"ok": False, "status": e.code, "location_host": urllib.parse.urlsplit(loc).hostname}
+                with res:
+                    # data.go.kr은 키 오류도 200으로 주므로 본문 앞부분을 돌려준다.
+                    return {"ok": True, "status": res.status, "head": res.read(300).decode("utf-8", "replace")}
+            return {"ok": False, "error": "check는 hello, bedrock, http 중 하나"}
+
+
+        def handler(event, context):
+            try:
+                return run(event)
+            except Exception as e:  # 점검 결과로 오류 종류를 그대로 돌려준다(URL·키는 넣지 않는다).
+                return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: !If
+        - UseCloudFront
+        - BlockPublicAcls: true
+          BlockPublicPolicy: true
+          IgnorePublicAcls: true
+          RestrictPublicBuckets: true
+        - BlockPublicAcls: true
+          BlockPublicPolicy: false
+          IgnorePublicAcls: true
+          RestrictPublicBuckets: false
+      WebsiteConfiguration: !If
+        - UseWebsite
+        - IndexDocument: index.html
+        - !Ref AWS::NoValue
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - !If
+            - UseCloudFront
+            - Sid: AllowCloudFrontRead
+              Effect: Allow
+              Principal: { Service: cloudfront.amazonaws.com }
+              Action: s3:GetObject
+              Resource: !Sub "${SiteBucket.Arn}/*"
+              Condition:
+                StringEquals:
+                  AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+            - Sid: AllowPublicWebsiteRead
+              Effect: Allow
+              Principal: "*"
+              Action: s3:GetObject
+              Resource: !Sub "${SiteBucket.Arn}/*"
+
+  SiteOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Condition: UseCloudFront
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-site"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: UseCloudFront
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt SiteOac.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+
+Outputs:
+  ApiUrl:
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  SiteUrl:
+    Value: !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
+  SiteBucketName:
+    Value: !Ref SiteBucket
+  DistributionId:
+    Condition: UseCloudFront
+    Value: !Ref Distribution
+  EnvCheckFunctionName:
+    Condition: UseEnvCheck
+    Value: !Ref EnvCheckFunction
+  EnvCheckFunctionArn:
+    Condition: UseEnvCheck
+    Value: !GetAtt EnvCheckFunction.Arn

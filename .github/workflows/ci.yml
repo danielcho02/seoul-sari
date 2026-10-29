@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+      - name: requirements.txt가 uv.lock과 같은지 확인 (SAM 빌드용)
+        run: |
+          uv export --no-dev --no-hashes --no-emit-project -o /tmp/req.txt -q
+          diff <(grep -v '^#' requirements.txt) <(grep -v '^#' /tmp/req.txt)
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  infra:
+    runs-on: ubuntu-latest
+    env:
+      AWS_DEFAULT_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - run: sam validate --lint --template infra/template.yaml
+      # 배포 때만 드러나는 패키징 오류(requirements.txt, 크기)를 PR에서 잡는다.
+      - run: sam build --template infra/template.yaml
+      - name: API 패키지 크기 (압축 해제 한도 250MB, 여유를 두고 240MB 미만)
+        run: |
+          size=$(du -sm .aws-sam/build/ApiFunction | cut -f1)
+          echo "ApiFunction: ${size}MB"
+          test "$size" -lt 240
