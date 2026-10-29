@@ -40,6 +40,7 @@
 | 기준선 MAE 0 이하, 결정 시험 행 100건 미만, 마지막 계약일이 as-of보다 31일 넘게 이르면 결정하지 않고 실패한다 | 리뷰 M2 | `test_decision_fails_closed_without_a_positive_baseline_mae`, `test_evaluation_fails_closed_with_too_few_test_rows`, `test_evaluation_fails_closed_when_data_stops_long_before_as_of` |
 | 기준선은 학습 마지막 달까지 12개월만 쓴다 | santa 리뷰 MEDIUM, 데이터 규칙 4 | `test_baseline_uses_only_the_last_12_months_of_training` |
 | 모델 MAE가 NaN이면 결정하지 않고 실패한다. `DATABASE_URL` 없이 DB를 읽으려 하면 실패한다 | santa 리뷰 LOW | `test_decision_fails_closed_when_model_mae_is_not_finite`, `test_cli_requires_database_url` |
+| 첫 계약월~시험 끝 사이에 계약이 0건인 달이 있으면 평가·내보내기가 실패한다. 기준선 창은 데이터의 마지막 달이 아니라 `train_end`에 맞춘다 | santa 2차 MEDIUM | `test_evaluation_fails_when_a_contract_month_has_no_rows`(학습·학습 끝·시험 달 3가지), `test_baseline_window_ends_at_train_end_even_if_the_last_month_is_empty` |
 | DB에서 갱신·신규갱신 빈 값 계약은 읽지 않는다 | 리뷰 M5, 데이터 규칙 4 | `test_db_reader_returns_wolse_contracts_and_rates` |
 | 거래 건수를 인기 지표·특징으로 쓰지 않는다 | 데이터 규칙 4 | 리뷰 항목. 특징 목록(`FEATURES`)에 건수가 없다 |
 
@@ -66,6 +67,9 @@
    - RED(`ea6dd53`): 기준선 `assert array([47.5]) == approx([40.0])`(24개월 중앙값), `decide(nan, 10)` `DID NOT RAISE`, CLI `psycopg.OperationalError: ... no password supplied`(빈 URL로 libpq 기본값에 접속).
    - GREEN(`83c0ab3`): 12개월 창을 넣자 달 400건 기준선 가정 세계에서 seed 7이 모델로 바뀌었다(9.17 vs 10.20). 기준선이 서울 값으로 내려가는 칸이 늘어서다. 이 세계 테스트 2개는 달 800건으로 바꿨다(seed 7: 9.24 vs 9.05 → 기준선). `tests/test_rent_model.py` 44개 통과.
    - 합성 seed 7 결정 지표: 모델 MAE 8.44, 기준선 16.24 → 모델. seed 1·11·23은 모델 카드 표.
+8. santa 2차 리뷰: MEDIUM 달 완결성 검사 없음·기준선 창이 데이터 마지막 달 기준, LOW 기준선 가정 세계 설명(구 × 유형 × 구간).
+   - RED(`8416e85`): 빈 달 3가지 `DID NOT RAISE`, `fit_baseline()`에 `end` 인자가 없어 `TypeError`.
+   - GREEN(`e89ddec`): 전체 162개 통과(건너뜀 0), 커버리지 94%. 합성 seed 7 수치는 그대로다(모든 달에 계약이 있다).
 
 ## 가정
 
