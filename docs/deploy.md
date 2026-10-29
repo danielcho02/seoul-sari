@@ -48,10 +48,14 @@ aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
 
 - 설정은 `infra/samconfig.toml`에 있다(스택 이름 `seoul-sari`, 리전 `us-east-1`). 값을 바꾸려면 `--parameter-overrides`를 쓴다.
 - 기본값은 S3 정적 웹사이트(HTTP)다(D7). CloudFront(HTTPS)는 `docs/env-check.md` ①이 통과한 뒤 `sam deploy --parameter-overrides EnableCloudFront=true`로 켠다. 한 번 켰으면 이후 배포에도 같은 값을 준다.
+- 적재 Lambda 동시 실행 예약은 기본 꺼짐(`LoaderReservedConcurrency=off`)이다. 계정 한도가 10이면 AWS가 함수별 예약을 하나도 받지 않아(`decreases account's UnreservedConcurrentExecution below its minimum value of [10]`) 예약을 걸면 배포가 롤백되기 때문이다. 그래서 기본 배포에서 적재 직렬은 **사람이 지키는 통제**다. 순서와 방법은 5장. `aws lambda get-account-settings --query "AccountLimit.ConcurrentExecutions"`가 10보다 크면 `LoaderReservedConcurrency=1`을 덧붙여 AWS가 직렬을 보장하게 할 수 있다.
+- 알람을 메일로 받으려면 `AlarmEmail=<주소>`를 덧붙이고, 배포 뒤 온 구독 확인 메일의 링크를 누른다. 비우면 알람은 콘솔 전용이다(5장).
+- 데이터 버킷 이름은 `<스택 이름>-data-<계정 ID>`로 고정이다(적재 Lambda가 이 이름의 이벤트만 받는다). 버킷 이름은 63자까지라 **스택 이름은 `^[a-z0-9-]{1,45}$`**(소문자·숫자·하이픈 45자 이내)여야 한다. CloudFormation `Rules`는 스택 이름을 정규식·길이로 검사할 수 없어 템플릿에서 막지 못한다. 어기면 버킷 생성에서 실패한다.
+- 버킷은 `Retain`이라 스택을 지워도 남고 이름을 계속 쥔다. 그래서 스택을 지운 뒤 다시 만들 때는(아래 `ROLLBACK_COMPLETE`, 4장의 시점 복원·전부 지우기) 반드시 "남은 데이터 버킷으로 다시 배포"(4장)를 따른다. 그냥 배포하면 `already exists`로 실패한다. 원본의 기준이므로 버킷을 지우지 않는다.
 - 로컬 프런트(5173)에서 배포된 API를 부르려면 개발 스택에만 `DevOrigin=http://localhost:5173`을 준다.
-- 실패하면 `aws cloudformation describe-stack-events --stack-name seoul-sari --max-items 10`으로 원인을 본다. `ROLLBACK_COMPLETE` 상태면 스택을 지우고 다시 배포한다.
+- 실패하면 `aws cloudformation describe-stack-events --stack-name seoul-sari --max-items 10`으로 원인을 본다. `ROLLBACK_COMPLETE` 상태면 스택을 지우고 다시 배포한다. 첫 생성이 롤백돼도 데이터 버킷은 남으므로, `aws s3api head-bucket --bucket seoul-sari-data-<계정 ID>`가 성공하면 4장 "남은 데이터 버킷으로 다시 배포"로 배포한다.
 
-출력값 `ApiUrl`, `SiteUrl`, `SiteBucketName`(CloudFront를 켰으면 `DistributionId`도)을 메모한다. 다시 보려면:
+출력값 `ApiUrl`, `SiteUrl`, `SiteBucketName`, `DataBucketName`, `LoadFunctionName`, `LoadDlqUrl`, `CollectFunctionName`(CloudFront를 켰으면 `DistributionId`도)을 메모한다. 다시 보려면:
 
 ```bash
 aws cloudformation describe-stacks --stack-name seoul-sari --query "Stacks[0].Outputs" --output table
@@ -96,10 +100,80 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 - 코드: `git revert` → 이전 커밋에서 2·3단계를 다시 실행한다.
 - DB 스키마: 마이그레이션은 **전진 전용**이다(되돌림 파일이 없고, 적용한 파일은 고치지 않는다 — 고치면 적용기가 sha256 불일치로 멈춘다). 되돌릴 때는 반대 작업을 하는 새 마이그레이션 파일을 추가하고 마이그레이션 Lambda를 다시 부른다.
 - DB 데이터: 적재는 멱등이고 원본은 S3 `raw/`에 남아 있으므로, 잘못 들어간 데이터는 해당 스냅샷을 다시 적재해 덮어쓴다(`docs/plan.md` 1장 규칙 7).
-- 최후 수단(스키마·데이터가 함께 망가진 경우): RDS 자동 백업(보존 1일)으로 시점 복원한다. 새 인스턴스로 복원되므로 `aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <DB 식별자> --target-db-instance-identifier <DB 식별자>-restore --restore-time <UTC 시각>` 뒤 스택을 지우고 새로 배포하는 편이 단순하다. 복원은 수십 분 걸리고 그동안 과금된다.
+- 최후 수단(스키마·데이터가 함께 망가진 경우): RDS 자동 백업(보존 1일)으로 시점 복원한다. 새 인스턴스로 복원되므로 `aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <DB 식별자> --target-db-instance-identifier <DB 식별자>-restore --restore-time <UTC 시각>` 뒤 스택을 지우고 새로 배포하는 편이 단순하다(새 배포는 아래 "남은 데이터 버킷으로 다시 배포"를 따른다). 복원은 수십 분 걸리고 그동안 과금된다.
 - 마이그레이션 순서: 병렬 PR 때문에 "이미 적용한 최신 파일보다 앞 순서" 파일이 생기면 적용기가 거부한다. 공유 DB에서는 병합 순서를 맞춰 다시 적용하고, 로컬 개발 DB에서만 `SARI_ALLOW_UNORDERED_MIGRATIONS=1`로 허용한다.
-- 전부 지우기: `aws s3 rm s3://<SiteBucketName> --recursive` 후 `sam delete --stack-name seoul-sari`. 버킷이 비어 있지 않으면 스택 삭제가 실패한다.
+- 전부 지우기: `aws s3 rm s3://<SiteBucketName> --recursive` 후 `sam delete --stack-name seoul-sari`. 버킷이 비어 있지 않으면 스택 삭제가 실패한다. 데이터 버킷(`DataBucketName`)은 원본 보관용이라 `Retain`이다. 스택을 지워도 남는다. 다시 만들 때는 아래 절을 따른다.
+
+### 남은 데이터 버킷으로 다시 배포
+
+스택이 없어진 뒤(삭제·`ROLLBACK_COMPLETE`) 다시 만들 때 쓴다. 남은 버킷을 `ExistingDataBucket`으로 주면 스택은 버킷을 만들지 않고 그 이름을 적재 Lambda·버킷 정책·호출 권한·출력값에 쓴다.
+
+```bash
+sam deploy --parameter-overrides <2장의 비밀번호 세 개> ExistingDataBucket=seoul-sari-data-<계정 ID>
+FN_ARN=$(aws lambda get-function --function-name <LoadFunctionName> --query Configuration.FunctionArn --output text)
+aws s3api put-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID> --notification-configuration "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"raw/\"},{\"Name\":\"suffix\",\"Value\":\"/manifest.json\"}]}}}]}"
+aws s3api get-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID>
+```
+
+- CloudFormation은 자기가 만들지 않은 버킷에 S3 알림을 붙이지 못한다(알림은 `AWS::S3::Bucket`의 속성이다). 커스텀 리소스는 Lambda 코드가 더 들고, 리소스 가져오기(`create-change-set --change-set-type IMPORT`)는 SAM CLI가 지원하지 않아 변환한 템플릿으로 따로 돌려야 하고 알림도 다음 배포에서야 붙는다. 그래서 알림 한 번을 손으로 붙인다.
+- 위 명령은 버킷의 알림 설정 전체를 바꾼다. 남은 버킷의 알림은 지워진 옛 함수를 가리키므로 덮어써야 한다. 호출 권한(`LoadBucketPermission`)은 스택이 이미 만들었으므로 S3가 받아들인다.
+- 이후 배포에도 `ExistingDataBucket`을 **매번 같은 값으로** 준다. 빼면 스택이 같은 이름의 버킷을 새로 만들려다 실패한다. 적재 Lambda를 바꾼 배포(함수가 교체돼 ARN이 바뀌면) 뒤에는 위 알림 명령을 다시 돌린다.
+
+## 5. 원본 스냅샷 적재 (국내 PC → S3 → 적재 Lambda)
+
+data.go.kr 자료와 손으로 받은 파일은 국내 PC에서 스냅샷(`data/raw/<출처>/<수집일>/`, 원본 + `manifest.json`)으로 만든 뒤 데이터 버킷의 같은 경로로 올린다. `raw/…/manifest.json`이 올라오는 순간 적재 Lambda(VPC 안, DB 사용자 `sari_loader`)가 그 폴더를 RDS에 넣는다. 로컬 배치 결과는 `derived/`에 두는데, 아직 적재기가 없어 이벤트도 걸지 않았다.
+
+**`manifest.json`은 마지막에 올린다.** 먼저 올라가면 아직 없는 파일을 받으려다 실패한다.
+
+```bash
+SNAP=raw/seoul-rent/2026-10-19      # data/ 아래 스냅샷 폴더
+BUCKET=<DataBucketName>
+aws s3 cp --recursive "data/$SNAP" "s3://$BUCKET/$SNAP" --exclude manifest.json
+aws s3 cp "data/$SNAP/manifest.json" "s3://$BUCKET/$SNAP/manifest.json"
+aws logs tail /aws/lambda/<LoadFunctionName> --follow
+```
+
+- 로그에 `받음: 파일 N개, …바이트, manifest 행 N` → 적재기 결과(행 수·교체·보류 단위) → `적재 끝`이 차례로 남는다.
+- `ExistingDataBucket`으로 배포했다면 트리거(버킷 알림)가 CloudFormation 밖에 있다. 알림이 옛 함수를 가리키면 **조용히 실패한다**(Lambda 호출·알람·DLQ 모두 없음). 그래서 manifest를 올릴 때마다 몇 분 안에 `aws logs tail`에 `적재 끝`이 남는지 본다. 안 남으면 `aws s3api get-bucket-notification-configuration --bucket <DataBucketName>`의 `LambdaFunctionArn`과 `aws lambda get-function --function-name <LoadFunctionName> --query Configuration.FunctionArn`을 비교하고, 다르면 4장의 알림 명령을 다시 돌린다.
+- 순서: `admdongkor` → `kikmix` → 나머지(`seoul-rent`, `sbiz_store`, `seoul_bus_stop`). S3 이벤트는 순서를 보장하지 않으므로 앞 적재의 `적재 끝`을 본 뒤 다음을 올린다. 스냅샷은 하나씩 올린다. 기본 배포(`LoaderReservedConcurrency=off`)에서는 이 순서가 유일한 직렬 통제다. 둘을 한꺼번에 올리면 `kikmix`가 `admdongkor`보다 먼저 돌 수 있다.
+- 지하철 그래프 원천 4개(`seoul-station-master` 등)도 같은 규칙으로 보관한다. 적재 Lambda는 받지 않고 건너뛴다(그래프 파일은 로컬 `python -m sari.commute.build`).
+- 적재는 멱등이다. 같은 스냅샷을 다시 넣으려면 `manifest.json`만 다시 올린다.
+- 크기: 메모리 3008MB(`LoaderMemorySize`), `/tmp` 2048MB, 시간 제한 900초. 적재기마다 근거가 다르다.
+  - 월세: S1b 측정(`docs/tdd/s1b-rent.tdd.md`). 계약월별 스트리밍 뒤 합성 96만 행 스냅샷 적재 최대 메모리 0.17GiB(약 174MB, 123.5초, 전에는 2.84GiB). 로컬 Windows의 peak working set이고 Lambda에서는 측정하지 않았다.
+  - 상가(`sbiz_store`): **측정하지 않은 추정이다.** 파일을 통째로 읽어(`read_snapshot` → 디코드 → `StringIO`) 파일 크기의 약 4.6배를 한꺼번에 쓴다. 서울 상가 CSV가 250~300MB면 약 1.2~1.4GB에 런타임 부담이 더해진다. 3008MB는 이것을 덮으려는 값이다.
+  - 첫 `sbiz_store` 적재 뒤 CloudWatch 로그의 `REPORT … Max Memory Used`를 보고 여기 적는다. 그 값이 확인되기 전에는 낮추지 않는다. 스냅샷은 `/tmp`를 444MB 넘게 쓴다. Learner Lab 안내서에는 Lambda 메모리·`/tmp` 한도가 없다(미확인). AWS 기본 한도는 메모리 128~10,240MB·`/tmp` 512~10,240MB·900초이고, 새 계정은 메모리 한도가 낮게 잡혀 있을 수 있다.
+- 적재 Lambda는 버킷 이름이 스택의 데이터 버킷(`SARI_DATA_BUCKET`)이 아닌 이벤트를 받지 않고 실패한다. 트리거는 `raw/`로 시작하고 `/manifest.json`으로 끝나는 키뿐이다(`old_manifest.json`은 트리거되지 않는다).
+
+### 실패했을 때: DLQ와 알람
+
+- 실패한 적재는 **재시도 없이** `LoadDlq`로 간다. 메시지에 원래 S3 이벤트(키)와 오류(`errorType`, `errorMessage`)가 들어 있다.
+
+```bash
+aws sqs receive-message --queue-url <LoadDlqUrl> --max-number-of-messages 10
+```
+
+- `LoadHeldError`·`RentHeldError`는 행 수가 직전보다 절반 넘게 줄어 **그 단위만** 교체하지 않은 것이다. 나머지 단위는 들어갔다. 원천을 확인하고 다시 수집한다.
+- 원인을 고친 뒤 `manifest.json`을 다시 올려 재적재한다. 남은 실패를 모두 확인했으면 `aws sqs purge-queue --queue-url <LoadDlqUrl>`로 큐를 비운다(메시지가 영구히 지워진다).
+- 알람은 셋이다. `LoadErrorsAlarm`·`CollectErrorsAlarm`은 Lambda 오류가 1건이라도 나면 울리고, `LoadDlqAlarm`은 큐에 메시지가 남아 있는 동안 계속 울린다. 수집이 실패하면 manifest가 없어 적재 알람은 울리지 않는다.
+- **`AlarmEmail`을 비우고 배포하면(기본값) 알람은 콘솔 전용이다.** 상태만 `ALARM`으로 바뀌고 아무에게도 알리지 않는다. 그때는 적재·수집을 돌린 뒤 사람이 아래 명령이나 CloudWatch 콘솔로 직접 확인해야 한다.
+
+```bash
+aws cloudwatch describe-alarms --alarm-name-prefix seoul-sari --query "MetricAlarms[].[AlarmName,StateValue]" --output table
+```
+
+## 6. 수집 스케줄 (D7)
+
+- D7(A)에 따라 EventBridge Scheduler(`ScheduleV2`) 대신 **EventBridge 규칙**(SAM `Type: Schedule`)을 쓴다. 규칙은 Lambda 리소스 정책으로 함수를 부르므로 역할이 필요 없다. Scheduler는 `scheduler.amazonaws.com`이 맡을 역할이 필요한데, Learner Lab은 역할을 만들 수 없고 LabRole의 신뢰 정책은 확인되지 않았다.
+- 기본값은 꺼짐(`EnableSchedules=false`)이다. 일정은 UTC `cron(0 21 L * ? *)`, 곧 KST 매월 1일 06:00이다.
+- 지금 수집 Lambda(VPC 밖)는 뼈대다. 키가 없으면 아무것도 부르지 않고 `{"status": "skipped"}`로 끝난다. 키만 넣으면 수집 코드가 없다는 오류로 끝난다(알람).
+- 켜는 조건: S1b 수집 코드 병합, `.env`의 `SEOUL_OPEN_API_KEY`, 수동 호출 1회 성공. 키와 스케줄 값은 배포할 때마다 함께 준다. 키 없이 `EnableSchedules=true`를 주면 템플릿 규칙(`SchedulesNeedApiKey`)이 배포를 막는다.
+- 수집이 실패해도 Lambda가 다시 부르지 않는다(재시도 0, 외부 API 호출 한도 보호). `CollectErrorsAlarm`을 보고 위 `invoke`로 다시 돌린다.
+
+```bash
+sam deploy --parameter-overrides <2장의 비밀번호 세 개> "SeoulOpenApiKey=$(env_get SEOUL_OPEN_API_KEY)" EnableSchedules=true
+aws lambda invoke --function-name <CollectFunctionName> --cli-binary-format raw-in-base64-out --payload '{"source":"seoul-rent"}' out.json && cat out.json
+```
 
 ## 비용 메모
 
-S0 스택은 요청이 없으면 거의 0원이다(Lambda·HTTP API·S3·CloudFront 모두 사용량 과금). RDS가 들어오는 S1a부터 상시 과금이 생긴다(`docs/plan.md` 8장).
+S0 스택은 요청이 없으면 거의 0원이다(Lambda·HTTP API·S3·CloudFront 모두 사용량 과금). RDS가 들어오는 S1a부터 상시 과금이 생긴다(`docs/plan.md` 8장). 수집·적재 부분은 CloudWatch 알람 3개(개당 월 약 $0.10)와 S3 보관 용량 정도다.

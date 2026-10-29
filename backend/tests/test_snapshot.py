@@ -4,7 +4,14 @@ from datetime import date
 
 import pytest
 
-from sari.data.snapshot import read_file, read_manifest, read_snapshot, write_snapshot
+from sari.data.snapshot import (
+    FILE_RE,
+    SOURCE_RE,
+    read_file,
+    read_manifest,
+    read_snapshot,
+    write_snapshot,
+)
 
 
 def _write(tmp_path, **overrides):
@@ -84,8 +91,16 @@ def test_read_snapshot_rejects_tampered_file(tmp_path):
         {"files": {"../x.json": b"{}"}},
         {"files": {"manifest.json": b"{}"}},
         {"area": "../raw"},
+        {"source": "admdongkor\n"},  # `$`는 끝 줄바꿈 앞에서도 맞는다. 전체 일치로 막는다.
+        {"files": {"boundary.geojson\n": b"{}"}},
     ],
 )
 def test_write_snapshot_rejects_unsafe_names(tmp_path, overrides):
     with pytest.raises(ValueError):
         _write(tmp_path, **overrides)
+
+
+def test_name_rules_are_public_for_the_load_handler():
+    # 적재 Lambda가 S3 키·manifest 파일 이름을 같은 규칙으로 검사한다(sari.jobs.load_handler).
+    assert SOURCE_RE.fullmatch("seoul-rent") and not SOURCE_RE.fullmatch("../x")
+    assert FILE_RE.fullmatch("2026-08_1.json") and not FILE_RE.fullmatch("sub/x.json")

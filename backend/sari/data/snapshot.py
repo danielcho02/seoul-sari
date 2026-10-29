@@ -14,8 +14,9 @@ from typing import Any
 
 MANIFEST = "manifest.json"
 AREAS = ("raw", "derived")
-_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# fullmatch로 쓴다(`$`는 끝 줄바꿈 앞에서도 맞는다). 적재 Lambda도 같은 규칙으로 S3 키를 검사한다.
+SOURCE_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _sha256(data: bytes) -> str:
@@ -35,10 +36,10 @@ def write_snapshot(
 ) -> Path:
     if area not in AREAS:
         raise ValueError(f"스냅샷 영역은 {AREAS} 중 하나다: {area!r}")
-    if not _SOURCE_RE.match(source):
+    if not SOURCE_RE.fullmatch(source):
         raise ValueError(f"출처 이름이 규칙에 맞지 않는다: {source!r}")
     for name in files:
-        if not _FILE_RE.match(name) or name == MANIFEST:
+        if not FILE_RE.fullmatch(name) or name == MANIFEST:
             raise ValueError(f"파일 이름이 규칙에 맞지 않는다: {name!r}")
 
     folder = root / area / source / collected.isoformat()
@@ -63,14 +64,14 @@ def read_manifest(folder: Path) -> dict[str, Any]:
     """manifest를 읽고 파일 이름을 모두 검사한다. 원본은 read_file로 하나씩 읽는다."""
     manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     for name in manifest["files"]:
-        if not _FILE_RE.match(name):
+        if not FILE_RE.fullmatch(name):
             raise ValueError(f"manifest의 파일 이름이 규칙에 맞지 않는다: {name!r}")
     return manifest
 
 
 def read_file(folder: Path, manifest: Mapping[str, Any], name: str) -> bytes:
     """manifest에 있는 원본 한 파일을 읽고 sha256을 확인한다. 다르면 ValueError."""
-    if not _FILE_RE.match(name) or name not in manifest["files"]:
+    if not FILE_RE.fullmatch(name) or name not in manifest["files"]:
         raise ValueError(f"manifest에 없는 파일이다: {name!r}")
     data = (folder / name).read_bytes()
     if _sha256(data) != manifest["files"][name]:
