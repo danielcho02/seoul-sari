@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sari.commute.build import SEOUL_BBOX
+from sari.commute.params import MAX_WALK_KM
 from sari.recommend import EmptyReason, Fallback
 
 AreaBand = Literal["le33", "33to60", "gt60"]  # rent_contract.area_band와 같은 값
@@ -156,7 +157,7 @@ class NearestStation(BaseModel):
     lines: list[str]
     walk_min: int
     far_from_station: bool = Field(
-        description="D4: 1km 안에 역이 없다. 버스 이용 시 달라질 수 있음"
+        description=f"D4: {MAX_WALK_KM:g}km 안에 역이 없다. 버스 이용 시 달라질 수 있음"
     )
 
 
@@ -197,7 +198,7 @@ class Sources(BaseModel):
 class CommuteMeta(BaseModel):
     mode: Literal["subway"] = Field(description="요청 수단. D4: 지하철+도보만")
     dest_far_from_station: bool = Field(
-        description="목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다"
+        description=f"목적지 {MAX_WALK_KM:g}km 안에 역이 없어 모든 동을 도보만으로 계산했다"
     )
     walk_only: int = Field(description="돌려준 동 중 걷는 편이 가장 빠른 동의 수")
     unreachable: int = Field(
