@@ -67,10 +67,13 @@
 | GREEN | `fix: keep timetable edges between separate interval runs and gate coverage gaps (GREEN)` | 전체 170 통과(DB 포함) |
 | RED | `test: mark unreachable dongs and count them in the batch (RED)` | 2개 실패(`mode`가 walk_only, `CommuteBatch.unreachable` 없음) |
 | GREEN | `fix: mark unreachable dongs and expose CommuteBatch.unreachable (GREEN)` | 전체 170 통과(DB 포함, 0 건너뜀), `pytest --cov=sari` 94%(build 99%·calc 99%·graph 99%·sources 96%), `pyright sari` 0 errors |
+| RED | `test: loop closure timetable pair is dropped as a skip (RED)` | 2개 실패. 2호선 순환 A..D(닫는 D→A 행 없음)의 시간표 D→A 2분 간선이 "측정 구간으로 이어진 두 역" 규칙에 버려짐(원래 HIGH가 순환선에서 남아 있었다), `timetable_filled` 없음 |
+| GREEN | `fix: keep timetable pairs much shorter than the measured path as filled edges (GREEN)` | 전체 171 통과(DB 포함, 0 건너뜀), `pytest --cov=sari` 94%(build 98%), `pyright sari` 0 errors |
 
 | 보장 | 테스트 | 결과 |
 |---|---|---|
-| 시간표 쌍은 두 역이 같은 노선 측정 구간으로 이미 이어져 있을 때만 버리고, 버린 쌍을 `timetable_skipped`에 모두 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported` | 통과 |
+| 시간표 쌍은 시간이 같은 노선 측정 최단 경로의 0.8배(`SKIP_PAIR_PATH_RATIO`) 이상일 때만(그 길을 다시 덮는 건너뛴 쌍) 버리고 `timetable_skipped`에 모두 남긴다. 서울역→종각 4분 ≥ 0.8 × 3.5분 | `test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported` | 통과 |
+| 측정 경로보다 훨씬 짧은 시간표 쌍(순환선 닫는 구간: 2분 vs 반대쪽 6분)은 간선으로 남기고 `timetable_filled`에 남긴다 | `test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported` | 통과 |
 | 두 역이 각각 측정 자료에 나오기만 하면(따로 시작하는 구간) 시간표 간선을 남긴다 | `test_timetable_pair_between_separate_interval_runs_is_kept` | 통과 |
 | 한 환승역으로 묶여 버린 같은 노선 구간은 `self_edges`로 보고 | `test_same_line_edge_inside_one_complex_is_reported` | 통과 |
 | 역간 소요시간 속도(km ÷ 분 × 60)가 15~80km/h 밖이면 `interval_suspect`(초를 분으로 읽은 값 0.7km/h, 90km/h) | `test_interval_speed_outside_15_to_80_kmh_is_suspect` | 통과 |
@@ -117,7 +120,7 @@
 | CLI: 빠진 출처 거부 | `test_cli_rejects_missing_source` | 통과 |
 | `dong_station_walk` JSON 쓰기·읽기, 그래프 sha256·대표점 확인 | 아래 후속 2 표 | 통과 |
 | adm_dong 대표점 읽기(DB) | `test_rep_points_are_read_from_adm_dong` | 통과 |
-| (리뷰, 후속 4에서 규칙 변경) 같은 노선 역간 소요시간 구간으로 이미 이어진 두 역의 시간표 쌍(건너뛴 쌍)만 버린다. 역간 소요시간 밖 역과의 구간은 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported` | 통과 |
+| (리뷰, 후속 4에서 규칙 변경) 같은 노선 측정 경로를 다시 덮는 시간표 쌍(건너뛴 쌍)만 버린다. 역간 소요시간 밖 역과의 구간은 남긴다 | `test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported` | 통과 |
 | (리뷰) 시간표·역간 소요시간이 모두 없는 역 보고 | `test_report_lists_isolated_stations_lines_without_wait_and_outside_seoul` | 통과 |
 | (리뷰) 역간 소요시간 구간의 직선거리가 km × 2 + 0.3보다 길면 보고(행 순서 가정 점검) | `test_interval_edge_far_longer_than_stated_km_is_reported` | 통과 |
 | (리뷰) 역간 소요시간 빈 칸 = 0(노선 첫 역), 오류에 역명 포함 | `test_intervals_csv_parses_minutes_seconds_and_km` | 통과 |
@@ -131,7 +134,7 @@
 - 시간표 간선 km는 좌표 직선거리라 실제 선로 거리보다 짧다(S8a 운임에 영향).
 - 역사마스터가 코레일 1호선 구간 역을 `1호선`이 아닌 다른 이름으로 담으면, 노선이 바뀌는 쌍으로 보고 간선을 만들지 않는다. 그러면 고립 역 검사에서 드러난다.
 - 같은 환승역 안에 같은 노선 승강장이 둘이면 그 사이 간선은 버리고 `self_edges`로 보고한다.
-- 2호선처럼 순환하는 노선에서 15057802에 닫는 구간(마지막 역 → 첫 역) 행이 없으면, 시간표의 닫는 구간은 "사이에 측정된 역이 있는 쌍"으로 보여 버려지고 `timetable_skipped`에 남는다. 실데이터 보고에서 확인한다.
+- 건너뛴 쌍 판정은 시간 비율(0.8) 하나다. 정차를 여러 개 건너뛰는 급행이 측정 경로의 80%보다 빠르면 빠진 구간으로 채워지고 `timetable_filled`에 남는다(급행은 `EXPRESS_YN`으로 이미 뺀다). 실데이터 보고에서 `timetable_filled`를 확인한다.
 
 ## 키 수집 후 할 일
 
