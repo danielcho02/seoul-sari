@@ -1,0 +1,49 @@
+import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useDialog } from '../hooks/useDialog'
+import { useExit } from '../hooks/useMotion'
+import { Icon } from './Icon'
+
+interface Props {
+  title: string
+  onClose: () => void
+  children: ReactNode
+  className?: string
+}
+
+// 결과 화면의 조건 시트와 데이터 안내가 같이 쓰는 모달(motion-patterns 모달 규칙):
+// 초점 가두기, Esc로 닫기, 뒤 페이지 스크롤 잠금, role="dialog" + aria-modal, 짧은 퇴장.
+// 모바일은 아래에서 올라오는 시트, 데스크톱은 가운데 패널(CSS).
+export default function Sheet({ title, onClose, children, className = '' }: Props) {
+  const id = useId()
+  const root = useRef<HTMLDivElement>(null)
+  const [closing, close] = useExit(onClose)
+  useDialog(true, close, root, { trap: true })
+
+  useEffect(() => {
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previous
+    }
+  }, [])
+
+  return (
+    <div className={closing ? 'sheet-backdrop is-closing' : 'sheet-backdrop'}>
+      <div
+        ref={root}
+        className={`sheet ${className}${closing ? ' is-closing' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={id}
+      >
+        <div className="sheet-head">
+          <h2 id={id}>{title}</h2>
+          <button type="button" className="icon-button" aria-label="닫기" onClick={close}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="sheet-body">{children}</div>
+      </div>
+    </div>
+  )
+}
