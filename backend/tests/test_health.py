@@ -42,6 +42,17 @@ def test_health_db_returns_503_without_leaking_details(monkeypatch):
     assert res.json() == {"status": "error"}
 
 
+def test_health_db_returns_503_when_database_url_is_unset(monkeypatch):
+    # 변수가 없을 때 libpq 기본값(로컬 소켓 등)으로 조용히 붙지 않고 오류 응답을 낸다.
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("PGHOST", raising=False)
+
+    res = client.get("/health/db")
+
+    assert res.status_code == 503
+    assert res.json() == {"status": "error"}
+
+
 def test_api_docs_are_not_public_by_default():
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(path).status_code == 404
