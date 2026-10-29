@@ -1,6 +1,6 @@
 """적재 Lambda(VPC 안): S3 manifest 생성 이벤트 → /tmp에 스냅샷 → 출처별 적재기 (docs/plan.md 3장).
 
-- 키는 `raw/<출처>/<YYYY-MM-DD>/manifest.json`만 받는다. 나머지는 ValueError다.
+- 키는 `raw/<출처>/<YYYY-MM-DD>/manifest.json`만, 버킷은 `SARI_DATA_BUCKET`만 받는다. 나머지는 ValueError다.
 - manifest를 먼저 받고, 거기 적힌 파일만 같은 폴더에서 받는다. 그래서 데이터 파일을 먼저,
   manifest를 마지막에 올린다(docs/deploy.md). 순서를 어기면 빠진 파일 때문에 실패한다.
 - 적재기 오류(LoadHeldError·RentLoadError 등)는 잡지 않는다. 호출이 실패해야 DLQ·알람이 동작한다.
@@ -144,6 +144,13 @@ def handler(event: dict[str, Any], context: object) -> list[dict[str, Any]]:
     records = event.get("Records") or []
     if not records:
         raise ValueError("S3 이벤트에 Records가 없다")
+    # 권한은 계정 범위라 같은 계정의 다른 버킷도 부를 수 있다. 스택의 데이터 버킷만 받는다.
+    expected = os.environ.get("SARI_DATA_BUCKET", "")
+    if not expected:
+        raise ValueError("SARI_DATA_BUCKET이 비어 있어 이벤트 버킷을 확인할 수 없다")
+    buckets = {r["s3"]["bucket"]["name"] for r in records}
+    if buckets != {expected}:
+        raise ValueError(f"데이터 버킷이 아닌 버킷의 이벤트: {sorted(buckets - {expected})}")
     s3 = cast(S3Client, boto3.client("s3"))  # boto3는 타입 정보가 없다
     # S3 알림의 키는 URL 인코딩돼 온다(AWS 문서). 풀지 않으면 인코딩된 정상 키를 거부하므로
     # 먼저 풀고, 푼 키를 parse_key로 검사한다.
