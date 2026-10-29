@@ -3,6 +3,7 @@
 통근 = min(도보만, 대표점→역 도보 + 대기 + 지하철(환승 포함) + 역→목적지 도보).
 목적지 반경 안 역 승강장을 씨앗으로 역방향 다익스트라를 한 번 돌리고, 동마다 미리 계산한
 가까운 역 k개(dong_station_walk)만 본다. 출발역 = 도착역이면 타지 않으므로 대기도 없다.
+도보만 경로는 MAX_WALK_ONLY_MIN 이하일 때만 후보다. 지하철로도 닿지 않으면 minutes = math.inf.
 """
 
 import heapq
@@ -11,7 +12,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from sari.commute.graph import Graph, Station, check_point
-from sari.commute.params import DETOUR_FACTOR, MAX_WALK_KM, NEAREST_K, WALK_SPEED_KMH
+from sari.commute.params import (
+    DETOUR_FACTOR,
+    MAX_WALK_KM,
+    MAX_WALK_ONLY_MIN,
+    NEAREST_K,
+    WALK_SPEED_KMH,
+)
 
 EARTH_RADIUS_KM = 6371.0088  # IUGG 평균 반지름
 
@@ -66,6 +73,10 @@ def dong_station_walk(
     return out
 
 
+def _capped_walk(minutes: float) -> float:
+    return minutes if minutes <= MAX_WALK_ONLY_MIN else math.inf
+
+
 def _reverse_dijkstra(
     graph: Graph, exit_walk: Mapping[str, float]
 ) -> tuple[list[float], list[int]]:
@@ -107,10 +118,10 @@ def commute_minutes(
 
     results = {}
     for code, dong in dongs.items():
-        best = (walk_minutes(haversine_km(dong.lat, dong.lng, dest_lat, dest_lng)), 0)
+        best = (_capped_walk(walk_minutes(haversine_km(dong.lat, dong.lng, dest_lat, dest_lng))), 0)
         for sid, walk in dong.stations:
             if sid in exit_walk:  # 출발역 = 도착역: 타지 않으므로 대기도 없다
-                best = min(best, (walk + exit_walk[sid], 0))
+                best = min(best, (_capped_walk(walk + exit_walk[sid]), 0))
             for line in graph.stations[sid].lines:
                 v = graph.platform[(sid, line)]
                 best = min(best, (walk + graph.lines[line].wait_min + dist[v], hops[v]))
