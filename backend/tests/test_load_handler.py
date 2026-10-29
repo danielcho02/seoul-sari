@@ -384,10 +384,14 @@ def test_handler_rejects_event_without_records(monkeypatch, root_logger, event):
         load_handler.handler(event, None)
 
 
+# S3: 첫 적재에 0행 카테고리가 있으면 멈춘다. 그래서 6개 카테고리를 하나씩 넣는다.
 SBIZ_ROWS = [
     ["s1", "편의점A", "G20405", "126.98", "37.58"],
     ["s2", "카페B", "I21201", "127.00", "37.58"],
     ["s7", "식당C", "I20101", "127.02", "37.58"],
+    ["s3", "마트D", "G20404", "126.99", "37.58"],
+    ["s4", "의원E", "Q10201", "127.01", "37.58"],
+    ["s5", "약국F", "G21501", "127.01", "37.57"],
 ]
 
 
@@ -410,5 +414,5 @@ def test_end_to_end_amenity_snapshot_loads_as_loader_role(migrated_db, tmp_path,
             " WHERE source = 'sbiz_store' AND row_count > 0 ORDER BY unit"
         ).fetchall()
     snap = "raw/sbiz_store/2026-10-19"
-    assert units == [("cafe", 1, snap), ("convenience_store", 1, snap), ("restaurant", 1, snap)]
+    assert units == [(c, 1, snap) for c in sorted(amenity.CATEGORIES)]
     assert list(work.iterdir()) == []
