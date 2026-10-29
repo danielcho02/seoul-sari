@@ -22,12 +22,12 @@
 |---|---|
 | `backend/sari/eval/fare.py` | 수도권 전철 거리비례 운임(공식 값, 출처 URL·확인일). 운임 거리 = 그래프 최단거리(km) |
 | `backend/sari/eval/protocol.py` | 사전 등록 값과 TODO 6개. 빈 값이 있으면 `settings()`가 이름을 모두 알리고 멈춘다 |
-| `backend/sari/eval/personas.py` | 하드 조건만 있는 `Persona`, 목적지 역 이름 풀기, 시드 생성기, 검증용 시드 커밋-공개 검사, 검증용 전용 목적지(3번째마다) |
+| `backend/sari/eval/personas.py` | 하드 조건만 있는 `Persona`, 목적지 역 이름 풀기, 시드 생성기, 검증용 시드 커밋-공개 검사, 검증용 전용 목적지(공간 묶음, 2km 간격 검사) |
 | `backend/sari/eval/baselines.py` | 기준선 ①②③④(사람이 쓰는 정보만, ④는 직선거리 통근 반경 15km/h) |
 | `backend/sari/eval/kpi.py` | KPI 1~3, 지배 비율, 부트스트랩 95% 신뢰구간, 판정, R-ONE·법정 상한 두 시나리오 요약 |
 | `backend/sari/eval/charts.py` | Vega-Lite 명세 4개(그리지 않는다) |
-| `backend/sari/eval/run.py` | 역↔행정동·구 인접(PostGIS), 예산 표본, 엔진(API와 같은 함수), CSV/JSON 내보내기, 명령행, 검증용 실행 기록, git 커밋 |
-| `backend/tests/test_eval_*.py` | 5개 파일, 103개 테스트 |
+| `backend/sari/eval/run.py` | 역↔행정동·구 인접(PostGIS), 예산 표본, 엔진(API와 같은 함수), CSV/JSON 내보내기, 명령행, 검증용 시작 표식·실행 기록, git 커밋(`-dirty`) |
+| `backend/tests/test_eval_*.py` | 5개 파일, 109개 테스트(실데이터 그래프 검사 1개는 그래프가 있을 때만) |
 | `docs/eval/kpi-protocol.md` | 사전 등록 계획서(D6 조건, 판정 기준, 위협 요인, 참가자 절차·동의, 서명표) |
 
 ## 4. 작업별 RED → GREEN 기록
@@ -41,6 +41,8 @@
 | `15bbe27` | GREEN | `uv run pytest tests/test_eval_*.py` → `uv run pytest --cov=sari --cov-fail-under=80` | 96 통과 → 전체 446 통과, 커버리지 96.29% |
 | `7a64782` | RED(Santa 리뷰, 8장) | `uv run pytest tests/test_eval_*.py` | 수집 오류 2건(`COMMUTE_PROXY_KMH`·`heldout_destinations` 없음), charts·run 6 실패 / 20 통과 |
 | `a118f49` | GREEN | `uv run pytest tests/test_eval_*.py` → `uv run pytest --cov=sari --cov-fail-under=80` | 103 통과 → 전체 453 통과, 커버리지 96.35% |
+| `4ba9824` | RED(Santa 2차, 9장) | `uv run pytest tests/test_eval_*.py` | personas 수집 오류(`min_split_gap_km` 없음), run·kpi 4 실패 / 51 통과 |
+| `724ab8e` | GREEN | `uv run pytest tests/test_eval_*.py` → `uv run pytest --cov=sari --cov-fail-under=80` | 108 통과·1 건너뜀 → 전체 537 통과·2 건너뜀, 커버리지 96.41% |
 
 ## 5. 보장 목록
 
@@ -74,14 +76,15 @@
 | 26 | 내보내기가 중간에 실패하면 폴더가 남지 않는다(검증용 "한 번만" 검사를 막지 않는다). 기준선은 행 축을 물려받지 않는다 | `test_a_failed_export_leaves_no_partial_output`, `test_every_chart_has_one_…` | 통합·단위 | PASS |
 | 27 | KPI 3 헤드라인은 통근 조건을 뺀 3개, 4개 값은 `kpi3_with_commute`로 함께 낸다 | `test_summary_differences_…` | 단위 | PASS |
 | 28 | 기준선별 빈 결과 수가 `decisions.baseline_empty`에 있고, 빈 기준선을 뺀 지배 비율·KPI 3 민감도(`baseline_nonempty`)를 낸다 | `test_summary_counts_empty_…`, `test_sensitivity_drops_personas_whose_baseline_is_empty` | 단위 | PASS |
-| 29 | 목적지 순서의 3번째마다는 검증용 전용이라 조정용 페르소나에 나오지 않는다 | `test_every_third_destination_is_reserved_for_the_heldout_split`, `test_destinations_are_spread_evenly` | 단위 | PASS |
-| 30 | `settings`에 `min_budget_share`와 `git_sha`가 남고, git이 없으면 `"unknown"`이고 실행은 계속된다 | `test_decisions_follow_…`, `test_cli_runs_a_tuning_split_…`, `test_git_sha_is_the_commit_or_unknown_without_git` | 단위·통합 | PASS |
+| 29 | 검증용은 공간 묶음째 떼고(30곳이 묶음에 빠짐없이, 검증용 10곳), 조정용 페르소나에 나오지 않는다. 검증용 역이 조정용 역에서 2km 안이면 생성이 멈춘다. 실데이터 그래프가 있으면 30곳의 최소 간격이 2km 이상이다(그래프가 없으면 건너뜀) | `test_heldout_destinations_are_whole_spatial_clusters`, `test_a_heldout_station_too_close_…`, `test_real_destinations_keep_…`, `test_destinations_are_spread_evenly` | 단위 | PASS(실데이터 1개는 SKIP) |
+| 30 | `settings`에 `min_budget_share`·`commute_proxy_kmh`·`git_sha`가 남는다. 작업 트리가 더러우면 `-dirty`, git이 없으면 `"unknown"`이고 실행은 계속된다 | `test_decisions_follow_…`, `test_cli_runs_a_tuning_split_…`, `test_git_sha_…`(3개) | 단위·통합 | PASS |
+| 31 | 검증용은 계산 전에 시작 표식을 배타적으로 만든다. 표식이 이미 있으면(겹친 실행) 계산 전에 멈추고 결과 폴더를 만들지 않는다 | `test_an_overlapping_heldout_run_is_refused_before_computing`, `test_a_heldout_run_leaves_its_start_marker` | 통합 | PASS |
 
 E2E(Playwright)는 해당 없다. 화면 없는 배치 분석이다.
 
 ## 6. 커버리지와 남은 일
 
-- `uv run pytest --cov=sari --cov-fail-under=80`: 453 통과, 전체 96.35%(2026-10-29 재실행, DB 테스트 포함).
+- `uv run pytest --cov=sari --cov-fail-under=80`: 537 통과, 2 건너뜀(`SARI_BENCH` 벤치, 실데이터 그래프 검사), 전체 96.41%(2026-10-29 2차 재실행, DB 테스트 포함).
   - `sari/eval`은 kpi·fare·charts·baselines 100%, personas 99%, protocol 98%, run 97%다.
   - run의 미커버 줄은 빈 DB 오류 3곳, 경고 출력, 명령행 진입점이다.
 - `uv run ruff check .`, `uv run ruff format --check .`: 통과. `uv run pyright sari`: 0 errors.
@@ -118,3 +121,13 @@ CRITICAL·HIGH는 없었다. MEDIUM·LOW는 아래처럼 처리했다(`896d905` 
 | LOW | "한 번만"은 같은 출력 폴더에만 해당한다 | 시드 해시를 키로 한 실행 기록 `docs/eval/heldout-runs.tsv`(커밋, 추가만). 보장 #7 문구를 실제 범위로 고쳤다 |
 | LOW | `settings`에 `MIN_BUDGET_SHARE`와 git SHA가 없다 | `min_budget_share`, `git_sha`(git이 없으면 `"unknown"`) |
 | LOW | 기준선 ① 동률 규칙이 계획서와 다르다 | 코드를 (거리, 월세, 보증금, 코드)로 고쳤다 |
+
+## 9. Santa 2차 리뷰(2026-10-29)
+
+`4ba9824` RED → `724ab8e` GREEN.
+
+| 등급 | 지적 | 처리 |
+|---|---|---|
+| MEDIUM | "3번째마다" 규칙은 검증용 역이 조정용 역에서 0.5~1.3km(강남–역삼, 종각–광화문 등)라 이웃을 사실상 조정한다 | 공간 묶음 11개 중 4개(10곳)를 묶음째 검증용으로. 2km 간격 규칙을 `generate`가 실행 때 그래프 좌표로 검사. 실데이터 테스트는 그래프가 커밋되지 않아 이 환경에서는 SKIP |
+| LOW | `git_sha`가 더러운 작업 트리를 무시한다 | `git status --porcelain`이 비지 않으면 `-dirty`. `commute_proxy_kmh`도 기록 |
+| LOW | 시작 때 검사·끝에 기록이라 겹친 두 실행이 모두 통과한다 | 계산 전에 시드 해시별 시작 표식을 `open(..., "x")`로 만든다. `.gitattributes`에 실행 기록 `merge=union` |
