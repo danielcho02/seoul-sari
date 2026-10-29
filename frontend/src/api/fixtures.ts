@@ -173,7 +173,7 @@ export const COMMUTES: readonly Record<string, CommuteLeg[]>[] = [
   },
 ]
 
-export const MOCK_META: Omit<AreaMeta, 'candidates' | 'empty_reason'> = {
+export const MOCK_META: Omit<AreaMeta, 'commute' | 'candidates' | 'scores_missing' | 'empty_reason'> = {
   rent_period: '2025-08~2026-07',
-  sources: { rent: '2026-09-01', conversion_rate: { as_of: '2026-07', stale: false } },
+  sources: { rent: '2026-09-01', conversion_rate: { as_of: '2026-07', stale: false, rate_pct: 5.5 }, scores: '2026-09-01' },
 }

@@ -38,8 +38,9 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
   const sgg = sggOf(a.adm_cd10)
   const credit = guCredit(sgg)
   const photo = usePhotoReveal(sgg, level === 'dong')
-  // 가장 높은 항목 하나만 강조색으로 칠한다.
-  const topFactor = FACTORS.reduce((best, k) => (a.breakdown[k] > a.breakdown[best] ? k : best))
+  // 가장 높은 항목 하나만 강조색으로 칠한다. 모르는 점수(null)는 고르지 않는다.
+  const known = (k: (typeof FACTORS)[number]) => a.breakdown[k] ?? -1
+  const topFactor = FACTORS.reduce((best, k) => (known(k) > known(best) ? k : best))
 
   const segments: [FocusLevel, string][] = [
     ['seoul', '서울특별시'],
@@ -134,9 +135,9 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
           <li key={k} className={k === topFactor ? 'is-top' : undefined}>
             <span>{FACTOR_LABELS[k]}</span>
             <span className="factor-bar" aria-hidden="true">
-              <span style={{ transform: `scaleX(${a.breakdown[k] / 100})` }} />
+              <span style={{ transform: `scaleX(${(a.breakdown[k] ?? 0) / 100})` }} />
             </span>
-            <span className="num">{a.breakdown[k]}</span>
+            <span className="num">{a.breakdown[k] ?? '—'}</span>
           </li>
         ))}
       </ul>
@@ -158,7 +159,7 @@ export default function DetailPanel({ area: a, meta, level, onPreview, onLock, o
         <p>{a.reason.text}</p>
         <p className="muted">
           {Object.entries(a.amenity)
-            .map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v}`)
+            .map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v ?? '—'}`)
             .join(' · ')}
         </p>
       </details>

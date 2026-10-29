@@ -51,7 +51,8 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   const size = useElementSize(frame)
   const clipId = useId()
   const reduced = useReducedMotion()
-  const subway = useSubway()
+  const subwayState = useSubway()
+  const subway = subwayState.status === 'ready' ? subwayState.subway : null
   const [revealed, setRevealed] = useState<string | null>(null)
   const target: MapFocus = focus ?? (selectedId ? { level: 'dong', code: selectedId } : { level: 'seoul' })
 
@@ -184,6 +185,8 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
           )
         })}
       </ol>
+
+      {subwayState.status === 'failed' && <p className="map-note map-note-corner">노선도를 불러오지 못했습니다</p>}
 
       {zoomed && (
         <button type="button" className="map-reset" onClick={onClear}>

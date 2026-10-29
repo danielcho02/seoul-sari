@@ -10,15 +10,20 @@ export const SUBWAY_ATTRIBUTION =
   '지하철 노선·역 위치: © OpenStreetMap contributors (ODbL 1.0). 노선색: 서울교통공사 공식 색. 역 사이는 직선으로 이은 개략도'
 
 // 데이터 안내 모달의 내용. 결과 머리줄과 바닥글에서 연다.
-export default function DataGuide({ meta }: { meta: AreaMeta | null }) {
+// 예시 데이터(isSample)일 때는 시세·통근 원자료 출처를 들지 않는다. 지어낸 숫자에 실제 출처를 붙이지 않기 위해서다.
+export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; isSample: boolean }) {
   return (
     <dl className="guide">
       <div>
         <dt>시세</dt>
-        <dd>
-          과거 실거래 기반 추정 시세(관리비 별도). 신규 계약 12개월 중앙값
-          {meta && ` · ${meta.rent_period} · 기준일 ${meta.sources.rent}`}
-        </dd>
+        {isSample ? (
+          <dd>예시 데이터입니다. 화면을 보여 주려고 만든 숫자이고 실제 시세가 아닙니다.</dd>
+        ) : (
+          <dd>
+            과거 실거래 기반 추정 시세(관리비 별도). 신규 계약 12개월 중앙값
+            {meta && ` · ${meta.rent_period} · 기준일 ${meta.sources.rent}`}
+          </dd>
+        )}
       </div>
       <div>
         <dt>표본 부족</dt>
@@ -35,8 +40,12 @@ export default function DataGuide({ meta }: { meta: AreaMeta | null }) {
       <div>
         <dt>출처</dt>
         <dd>
-          서울 열린데이터광장 전월세가 정보·국토교통부 전월세 실거래가, 서울교통공사·서울 열린데이터광장 역·시간표(공공누리 제1유형).
-          <br />
+          {!isSample && (
+            <>
+              서울 열린데이터광장 전월세가 정보·국토교통부 전월세 실거래가, 서울교통공사·서울 열린데이터광장 역·시간표(공공누리 제1유형).
+              <br />
+            </>
+          )}
           {GEO_ATTRIBUTION}
           <br />
           {SUBWAY_ATTRIBUTION}{' '}

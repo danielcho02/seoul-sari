@@ -62,8 +62,9 @@ interface Props {
 function statusText(state: RecommendationState, shown: number): string {
   if (state.status === 'loading' || state.status === 'idle') return '계산 중…'
   if (state.status === 'error') return ''
-  if (!state.areas.length) return state.meta.empty_reason ? EMPTY_TEXT[state.meta.empty_reason] : '맞는 동네가 없어요'
-  return `후보 ${state.meta.candidates}곳 중 ${shown}곳`
+  const far = state.meta.commute.dest_far_from_station ? ' · 목적지 1km 안에 역이 없어 걸어서 계산' : ''
+  if (!state.areas.length) return (state.meta.empty_reason ? EMPTY_TEXT[state.meta.empty_reason] : '맞는 동네가 없어요') + far
+  return `후보 ${state.meta.candidates}곳 중 ${shown}곳${far}`
 }
 
 // 결과 화면. 조건 요약 줄 → 지도(무대) + 순위 목록 → 상세 패널.
@@ -183,7 +184,7 @@ function Suggestions({ title, suggestions, onApply, onEdit }: { title: string | 
 }
 
 function ErrorLine({ error, onRetry }: { error: ApiError; onRetry: () => void }) {
-  const fields = (error.fields ?? []).map((f) => API_FIELD_LABELS[f] ?? f)
+  const fields = error.fields.map((f) => API_FIELD_LABELS[f] ?? f)
   return (
     <div role="alert" className="stage-alert">
       <p>

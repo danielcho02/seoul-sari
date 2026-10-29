@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { createMockRecommend } from './api/mockClient'
+import { createMockRecommend, mockClient } from './api/mockClient'
 
 // 데이터 규칙 1: 목적지 좌표·주소는 요청 본문에만 쓰고 저장·기록하지 않는다.
 const SOURCES = import.meta.glob<string>(['./**/*.{ts,tsx}', '!./**/*.test.*', '!./test-setup.ts'], {
@@ -91,7 +91,7 @@ describe('destination privacy', () => {
     const sinks = spyOnSinks()
     const user = userEvent.setup()
 
-    render(<App recommend={createMockRecommend(0)} />)
+    render(<App client={{ ...mockClient, recommend: createMockRecommend(0) }} />)
     await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '광화문역 (5호선)')
     await user.click(screen.getByRole('button', { name: '직접 조절' }))
     fireEvent.change(screen.getByRole('slider', { name: '통근' }), { target: { value: '60' } })
@@ -114,7 +114,7 @@ describe('destination privacy', () => {
     const sinks = spyOnSinks()
     const user = userEvent.setup()
 
-    render(<App recommend={recommend} />)
+    render(<App client={{ ...mockClient, recommend }} />)
     await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '우리 회사{Enter}')
     await user.click(await screen.findByRole('button', { name: /우리 회사 선택/ }))
     await user.click(screen.getByRole('button', { name: '동네 찾기' }))

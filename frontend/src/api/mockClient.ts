@@ -1,15 +1,15 @@
 import { PRESET_DESTINATIONS } from '../lib/form'
 import { FACTORS } from '../lib/weights'
 import { COMMUTES, DONGS, MOCK_META, type DongFixture } from './fixtures'
-import type { Area, AreaBand, AreaRequest, AreaResponse, CommuteLeg, CommuteMode, EmptyReason, LatLng, RecommendAreas } from './types'
+import type { Area, AreaBand, AreaClient, AreaRequest, AreaResponse, CommuteLeg, CommuteMode, EmptyReason, LatLng, RecommendAreas } from './types'
 
-// 부록 A 계약을 흉내 내는 목업 클라이언트. S5b에서 같은 RecommendAreas 타입의 실제 클라이언트로 바꾼다.
+// S4 계약을 흉내 내는 목업 클라이언트. S5b에서 같은 AreaClient 타입의 실제 클라이언트로 바꾼다.
 // 목적지 좌표는 계산에만 쓰고 어디에도 남기지 않는다.
 
 export const MOCK_DELAY_MS = 400
 
-// 서울 경계 상자(S4의 Pydantic 검증과 같은 의도).
-const SEOUL_BOUNDS = { minLat: 37.41, maxLat: 37.72, minLng: 126.76, maxLng: 127.19 }
+// S4 sari.commute.build.SEOUL_BBOX(위도 최소·최대, 경도 최소·최대). 같은지 contract.test가 스냅숏으로 확인한다.
+export const SEOUL_BBOX = [37.413, 37.715, 126.734, 127.27] as const
 
 const BAND_FACTOR: Record<AreaBand, { rent: number; deposit: number }> = {
   le33: { rent: 1, deposit: 1 },
@@ -34,8 +34,8 @@ const validationError = (message: string, fields: string[]): AreaResponse => ({
 })
 
 function inSeoul({ lat, lng }: LatLng): boolean {
-  const b = SEOUL_BOUNDS
-  return lat >= b.minLat && lat <= b.maxLat && lng >= b.minLng && lng <= b.maxLng
+  const [lat0, lat1, lng0, lng1] = SEOUL_BBOX
+  return lat >= lat0 && lat <= lat1 && lng >= lng0 && lng <= lng1
 }
 
 // shortcut: 가장 가까운 페르소나 역의 통근표를 쓴다. S5b에서 실제 API로 바뀐다.
@@ -58,7 +58,15 @@ function toArea(dong: DongFixture, legs: CommuteLeg[], band: AreaBand) {
     adm_cd10: dong.adm_cd10,
     name: dong.name,
     breakdown: { cost: dong.cost, commute: commuteScore(minutes), station: dong.stationScore, amenity: dong.amenityScore },
-    rent: { median_rent: rent, median_deposit: deposit, budget_fit_share: dong.share, n: dong.n, fallback: dong.fallback },
+    rent: {
+      median_rent: rent,
+      median_deposit: deposit,
+      median_converted_rent: Math.round(rent + (deposit * (MOCK_META.sources.conversion_rate.rate_pct ?? 0)) / 100 / 12),
+      budget_fit_share: dong.share,
+      n: dong.n,
+      fallback: dong.fallback,
+      source: 'median' as const,
+    },
     commute: { minutes, transfers, mode, legs },
     nearest_station: {
       id: `mock:${dong.station}`,
@@ -88,8 +96,9 @@ function emptyReason(budgetOk: number, commuteOk: number): EmptyReason {
 
 export function recommendNow(req: AreaRequest): AreaResponse {
   if (!inSeoul(req.destination)) return VALIDATION_ERROR_FIXTURE
-  if (FACTORS.reduce((s, k) => s + req.weights[k], 0) !== 100)
-    return validationError('중요도의 합이 100이 아닙니다.', ['weights'])
+  // S4처럼 합이 100이 아니면 비율로 맞추고, 모두 0이면 거부한다.
+  const total = FACTORS.reduce((s, k) => s + req.weights[k], 0)
+  if (total === 0) return validationError('중요도가 모두 0입니다.', ['weights'])
 
   const commutes = nearestCommutes(req.destination)
   const all = DONGS.filter((dong) => commutes[dong.adm_cd10]).map((dong) =>
@@ -101,7 +110,7 @@ export function recommendNow(req: AreaRequest): AreaResponse {
   const candidates = all.filter((a) => fitsBudget(a) && fitsCommute(a))
 
   const areas: Area[] = candidates
-    .map((a) => ({ ...a, score: Math.round(FACTORS.reduce((s, k) => s + a.breakdown[k] * req.weights[k], 0) / 10) / 10 }))
+    .map((a) => ({ ...a, score: Math.round((FACTORS.reduce((s, k) => s + a.breakdown[k] * req.weights[k], 0) / total) * 10) / 10 }))
     .sort((a, b) => b.score - a.score)
     .slice(0, req.limit)
     .map((a, i) => ({ rank: i + 1, ...a }))
@@ -112,7 +121,9 @@ export function recommendNow(req: AreaRequest): AreaResponse {
     error: null,
     meta: {
       ...MOCK_META,
+      commute: { mode: 'subway', dest_far_from_station: false, walk_only: areas.filter((a) => a.commute.mode === 'walk_only').length, unreachable: 0 },
       candidates: candidates.length,
+      scores_missing: 0,
       empty_reason: areas.length
         ? null
         : emptyReason(all.filter(fitsBudget).length, all.filter(fitsCommute).length),
@@ -134,10 +145,11 @@ export function createMockRecommend(delayMs: number): RecommendAreas {
     })
 }
 
-export const recommendAreas: RecommendAreas = createMockRecommend(MOCK_DELAY_MS)
-
-// 조건 완화 제안에 쓰는 후보 수(목업 즉시 계산). S5b에서는 API로 세는 함수로 바꾼다.
+// 조건 완화 제안에 쓰는 후보 수(목업 즉시 계산).
 export function countCandidates(req: AreaRequest): number {
   const res = recommendNow(req)
   return res.success ? res.meta.candidates : 0
 }
+
+// 추천과 후보 수를 한 객체로 묶어 S5b가 둘을 함께 바꾸게 한다. 숫자는 지어낸 값이라 isSample이다.
+export const mockClient: AreaClient = { isSample: true, recommend: createMockRecommend(MOCK_DELAY_MS), countCandidates }
