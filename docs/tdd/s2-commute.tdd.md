@@ -9,6 +9,8 @@
 | RED | `test: add S2 commute acceptance tests (RED)` | 수집 단계에서 `ModuleNotFoundError: sari.commute`로 2개 파일 모두 실패 |
 | GREEN | `feat: S2 subway commute graph and reverse Dijkstra (GREEN)` | 새 테스트 30개 통과, 전체 46 통과·20 건너뜀(DB 테스트) |
 | 리뷰 | `fix: address S2 review findings` | `ecc:python-reviewer` HIGH 2·MEDIUM 3을 회귀 테스트 7개로 먼저 실패시킨 뒤 고쳤다. 새 테스트 37개, 전체 53 통과·20 건너뜀 |
+| Santa 리뷰 RED | `test: cap walk-only fallback when destination is unreachable (RED)` | 도보 상한 테스트 2개가 `MAX_WALK_ONLY_MIN` 없음으로 실패 |
+| Santa 리뷰 GREEN | `fix: treat walk-only commutes over MAX_WALK_ONLY_MIN as unreachable (GREEN)` | 전체 91 통과·0 건너뜀(DB 테스트 포함, `TEST_DATABASE_URL` 설정) |
 
 ## 보장 표
 
@@ -17,7 +19,9 @@
 | 도보 = 직선 km × 1.3 ÷ 4.5km/h | `test_walk_minutes_uses_detour_and_speed` | 통과 |
 | 최단시간 경로 선택 | `test_shortest_route_wins` | 통과 |
 | 환승 페널티는 노선이 바뀔 때만(환승역을 같은 노선으로 지나면 없음) | `test_transfer_penalty_only_on_line_change[same-line, line-change]` | 통과 |
-| 도달 불가 → 도보만 | `test_unreachable_destination_falls_back_to_walking` | 통과 |
+| 지하철로 닿지 않고 도보가 `MAX_WALK_ONLY_MIN`(60분) 초과 → 도달 불가(`math.inf`) | `test_unreachable_destination_beyond_walk_cap_is_unreachable`, `test_oneway_edge_is_not_ridden_backwards` | 통과 |
+| 지하철로 닿지 않아도 도보가 상한 안이면 도보만 | `test_unreachable_destination_within_walk_cap_walks` | 통과 |
+| 상한을 넘는 도보는 더 느린 지하철에도 진다(후보가 아님) | `test_long_walk_over_cap_loses_to_slower_subway` | 통과 |
 | 목적지 반경 1km 안에 역 없음 → 도보만 | `test_no_station_within_radius_of_destination_walks_only` | 통과 |
 | 걷는 편이 빠르면 도보 | `test_walking_beats_subway` | 통과 |
 | 출발역 = 도착역 → 대기·승차 없음 | `test_same_origin_and_destination_station_has_no_wait_or_ride` | 통과 |
