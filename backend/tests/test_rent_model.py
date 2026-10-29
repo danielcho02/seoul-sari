@@ -45,6 +45,7 @@ AS_OF = date(2026, 10, 19)
 BANDS = ("le30", "30to60", "gt60")
 RATES = {(date(2024, 1, 1), b): 6.0 for b in BANDS}
 BACKEND = Path(__file__).resolve().parents[1]
+MAY_END = date(2026, 5, 31)  # contracts() 기본 계약일(2026-05-12)이 속한 달의 끝
 
 
 def contracts(*rows: dict) -> pd.DataFrame:
@@ -216,7 +217,8 @@ def test_test_period_and_later_data_cannot_change_predictions(syn, frame):
         predict_model(fit_model(train2, config), test2),
     )
     np.testing.assert_array_equal(
-        fit_baseline(train1).predict(test1), fit_baseline(train2).predict(test2)
+        fit_baseline(train1, p.train_end).predict(test1),
+        fit_baseline(train2, p.train_end).predict(test2),
     )
 
 
@@ -237,7 +239,7 @@ def test_baseline_matches_hand_computation():
     test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), later)
 
     # 시험 달 전환율(9%)이 아니라 학습 끝에 알던 전환율(6%)로 뺀다: 55 − 3000 × 6% ÷ 12 = 40
-    assert fit_baseline(train, min_n=3).predict(test) == pytest.approx([40.0])
+    assert fit_baseline(train, MAY_END, min_n=3).predict(test) == pytest.approx([40.0])
 
 
 def test_baseline_falls_back_to_gu_then_seoul_then_overall():
@@ -267,7 +269,7 @@ def test_baseline_falls_back_to_gu_then_seoul_then_overall():
         RATES,
     )
 
-    assert fit_baseline(train, min_n=3).predict(test) == pytest.approx([60.0, 65.0, 70.0])
+    assert fit_baseline(train, MAY_END, min_n=3).predict(test) == pytest.approx([60.0, 65.0, 70.0])
 
 
 def test_baseline_uses_only_the_last_12_months_of_training():
@@ -286,7 +288,35 @@ def test_baseline_uses_only_the_last_12_months_of_training():
     test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), RATES)
 
     # 12개월 안의 환산월세 55·62.5·50 → 중앙값 55 − 3000 × 6% ÷ 12 = 40
-    assert fit_baseline(train, min_n=3).predict(test) == pytest.approx([40.0])
+    assert fit_baseline(train, MAY_END, min_n=3).predict(test) == pytest.approx([40.0])
+
+
+def test_baseline_window_ends_at_train_end_even_if_the_last_month_is_empty():
+    # 학습 끝은 2026-06인데 6월 계약이 없다. 창은 2025-07~2026-06이라 2025-06 계약은 빠진다
+    old = {"rent_man": 500, "deposit_man": 0, "contract_date": date(2025, 6, 30)}
+    train = build_frame(
+        contracts(
+            old,
+            old,
+            {"rent_man": 50, "deposit_man": 1000},
+            {"rent_man": 60, "deposit_man": 500},
+            {"rent_man": 40, "deposit_man": 2000},
+        ),
+        RATES,
+    )
+    test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), RATES)
+
+    assert fit_baseline(train, date(2026, 6, 30), min_n=3).predict(test) == pytest.approx([40.0])
+
+
+@pytest.mark.parametrize("missing", [date(2025, 3, 1), date(2026, 6, 1), date(2026, 7, 1)])
+def test_evaluation_fails_when_a_contract_month_has_no_rows(frame, missing):
+    """적재되지 않은 달(학습 첫 달~시험 끝)이 학습·기준선 창·결정에 말없이 섞이지 않게 한다."""
+    when = frame["contract_date"]
+    hole = frame.loc[(when.dt.year != missing.year) | (when.dt.month != missing.month)]
+
+    with pytest.raises(ValueError, match=f"계약이 0건인 달: {missing:%Y-%m}"):
+        evaluate(hole, AS_OF)
 
 
 def test_decision_fails_closed_when_model_mae_is_not_finite():
@@ -370,7 +400,7 @@ def _baseline_world():
 
 
 def test_group_median_world_keeps_the_baseline():
-    """월세가 법정동·유형·구간 중앙값과 보증금 환산만으로 정해지면 모델이 10%를 못 줄인다."""
+    """월세가 구·유형·구간 수준과 보증금 환산만으로 정해지면 모델이 10%를 못 줄인다."""
     s = _baseline_world()
 
     result = evaluate(build_frame(s.contracts, s.rates, s.buildings), AS_OF)
