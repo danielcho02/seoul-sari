@@ -91,10 +91,12 @@ class Breakdown(BaseModel):
     cost: float
     commute: float
     station: float | None = Field(
-        description="null = 이 동의 교통 점수를 모른다(백분위·가중합에서 빠진다)"
+        description="null = 이 동의 교통 점수를 모른다. 아는 동끼리의 백분위에서 빠지고 "
+        "총점에는 중간값 50으로 들어간다"
     )
     amenity: float | None = Field(
-        description="null = 이 동의 생활편의 점수를 모른다(백분위·가중합에서 빠진다)"
+        description="null = 이 동의 생활편의 점수를 모른다. 아는 동끼리의 백분위에서 빠지고 "
+        "총점에는 중간값 50으로 들어간다"
     )
 
 
@@ -167,7 +169,9 @@ class Area(BaseModel):
     rank: int
     adm_cd10: str
     name: str
-    score: float
+    score: float = Field(
+        description="Σ 중요도 × breakdown / Σ 중요도(0~100). null인 breakdown 항목은 50으로 넣는다"
+    )
     breakdown: Breakdown
     rent: Rent
     commute: Commute

@@ -17,6 +17,7 @@ from typing import Literal
 import psycopg
 
 from sari.commute.calc import CommuteResult
+from sari.data.amenity import CATEGORIES
 from sari.data.rent import type_mask
 from sari.db.env import database_url
 from sari.db.rows import fetch_one
@@ -26,6 +27,8 @@ EmptyReason = Literal["NO_AREA_IN_BUDGET", "NO_AREA_IN_COMMUTE", "NO_AREA_IN_BOT
 
 FACTORS = ("cost", "commute", "station", "amenity")
 MIN_BUDGET_SHARE = 0.2  # 예산 안 거래 비율 하한(plan S4 설정값)
+# 모르는 점수는 총점에서 후보 안 중간 백분위로 본다(좋다고도 나쁘다고도 하지 않는다).
+UNKNOWN_PERCENTILE = 50.0
 CONVERSION_STALE_MONTHS = 3  # 전환율이 월세 통계 기간 끝보다 이만큼 넘게 오래되면 stale
 CONNECT_TIMEOUT_S = 3
 # 서울 1년치 계약을 훑는 쿼리가 느려져도 Lambda 제한(15초) 전에 503으로 끝낸다.
@@ -156,19 +159,22 @@ def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float
     ]
 
 
-def _weighted(b: Mapping[str, float | None], weights: Mapping[str, float]) -> float:
-    """아는 항목만으로 중요도를 다시 정규화한 가중합. 아는 항목 중요도가 모두 0이면 0점."""
-    known = {f: v for f in FACTORS if (v := b[f]) is not None}
-    total = sum(weights[f] for f in known)
-    return sum(weights[f] * v for f, v in known.items()) / total if total > 0 else 0.0
-
-
 def rank(candidates: Sequence[Candidate], weights: Mapping[str, float]) -> list[Ranked]:
-    """중요도를 합 1로 정규화한 가중합으로 정렬한다(모르는 항목은 빼고). 같은 점수는 코드 순."""
-    if sum(weights[f] for f in FACTORS) <= 0:
+    """Σ 중요도 × 백분위 / Σ 중요도(전체 합)로 정렬한다. 같은 점수는 행정동 코드 순.
+
+    모르는 점수는 UNKNOWN_PERCENTILE로 넣는다. 분모를 동마다 다시 나누면 모르는 동이 중요도에
+    따라 1위와 꼴찌를 오간다(santa 2차 리뷰).
+    """
+    total = sum(weights[f] for f in FACTORS)
+    if total <= 0:
         raise ValueError("중요도 합이 0이다")
+
+    def score(b: Mapping[str, float | None]) -> float:
+        used = {f: UNKNOWN_PERCENTILE if (v := b[f]) is None else v for f in FACTORS}
+        return sum(weights[f] * used[f] for f in FACTORS) / total
+
     ranked = [
-        Ranked(c, b, _weighted(b, weights))
+        Ranked(c, b, score(b))
         for c, b in zip(candidates, _factor_percentiles(candidates), strict=True)
     ]
     return sorted(ranked, key=lambda r: (-r.score, r.candidate.facts.adm_cd10))
@@ -183,6 +189,7 @@ _FALLBACK_NOTE = {
     "seoul": "이 동과 구는 거래 표본이 적어 시세와 예산 안 비율은 서울 전체 값입니다.",
 }
 _SCOPE = {"gu": "구 전체", "seoul": "서울 전체"}
+_SCORE_NAME = {"station": "교통", "amenity": "생활편의"}
 
 
 def reason_text(r: Ranked, station_name: str, period: str) -> str:
@@ -208,6 +215,12 @@ def reason_text(r: Ranked, station_name: str, period: str) -> str:
         parts.append(_FALLBACK_NOTE[rent.fallback])
     if cm.far_from_station:
         parts.append("가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.")
+    unknown = [name for f, name in _SCORE_NAME.items() if r.breakdown[f] is None]
+    if unknown:
+        parts.append(
+            f"{'·'.join(unknown)} 점수 자료가 없어 총점에서 중간값"
+            f"({UNKNOWN_PERCENTILE:g})으로 계산했습니다."
+        )
     return " ".join(parts)
 
 
@@ -318,5 +331,7 @@ def fetch_area_facts(
             # 중앙값이 아니다(rent_stats에는 중앙값만 미리 계산돼 있다).
             converted = None if rate is None else rent_p50 + dep_p50 * rate / 1200
             rent_facts = RentFacts(n, float(share), rent_p50, dep_p50, converted, fallback)
-        facts[code] = AreaFacts(code, name, rent_facts, amenity, transit, dict(counts or {}))
+        # dong_score 행이 없으면 카테고리 개수도 모두 모른다(빈 {}가 아니라 6개 모두 null).
+        amenity_counts = dict.fromkeys(CATEGORIES) if counts is None else dict(counts)
+        facts[code] = AreaFacts(code, name, rent_facts, amenity, transit, amenity_counts)
     return facts, meta
