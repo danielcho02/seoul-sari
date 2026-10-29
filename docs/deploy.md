@@ -134,6 +134,7 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
 ```
 
 - 로그에 `받음: 파일 N개, …바이트, manifest 행 N` → 적재기 결과(행 수·교체·보류 단위) → `적재 끝`이 차례로 남는다.
+- `ExistingDataBucket`으로 배포했다면 트리거(버킷 알림)가 CloudFormation 밖에 있다. 알림이 옛 함수를 가리키면 **조용히 실패한다**(Lambda 호출·알람·DLQ 모두 없음). 그래서 manifest를 올릴 때마다 몇 분 안에 `aws logs tail`에 `적재 끝`이 남는지 본다. 안 남으면 `aws s3api get-bucket-notification-configuration --bucket <DataBucketName>`의 `LambdaFunctionArn`과 `aws lambda get-function --function-name <LoadFunctionName> --query Configuration.FunctionArn`을 비교하고, 다르면 4장의 알림 명령을 다시 돌린다.
 - 순서: `admdongkor` → `kikmix` → 나머지(`seoul-rent`, `sbiz_store`, `seoul_bus_stop`). S3 이벤트는 순서를 보장하지 않으므로 앞 적재의 `적재 끝`을 본 뒤 다음을 올린다. 스냅샷은 하나씩 올린다. 기본 배포(`LoaderReservedConcurrency=off`)에서는 이 순서가 유일한 직렬 통제다. 둘을 한꺼번에 올리면 `kikmix`가 `admdongkor`보다 먼저 돌 수 있다.
 - 지하철 그래프 원천 4개(`seoul-station-master` 등)도 같은 규칙으로 보관한다. 적재 Lambda는 받지 않고 건너뛴다(그래프 파일은 로컬 `python -m sari.commute.build`).
 - 적재는 멱등이다. 같은 스냅샷을 다시 넣으려면 `manifest.json`만 다시 올린다.
