@@ -38,6 +38,8 @@
 | 기준선으로 결정되면 `source = baseline` 예측을 내보내고 보증금 단계마다 오르지 않는다 | 리뷰 H1, D5 기본 경로 | `test_baseline_decision_exports_baseline_predictions` |
 | 내보내기에 입력 지문(행 수·첫·마지막 계약일·sha256)과 sklearn·numpy·pandas 버전을 남기고, 내용이 다른 스냅샷을 `--force` 없이 덮어쓰지 않는다(같은 내용은 그대로) | 리뷰 H3 | `test_export_records_an_input_fingerprint`, `test_export_refuses_to_overwrite_a_different_snapshot` |
 | 기준선 MAE 0 이하, 결정 시험 행 100건 미만, 마지막 계약일이 as-of보다 31일 넘게 이르면 결정하지 않고 실패한다 | 리뷰 M2 | `test_decision_fails_closed_without_a_positive_baseline_mae`, `test_evaluation_fails_closed_with_too_few_test_rows`, `test_evaluation_fails_closed_when_data_stops_long_before_as_of` |
+| 기준선은 학습 마지막 달까지 12개월만 쓴다 | santa 리뷰 MEDIUM, 데이터 규칙 4 | `test_baseline_uses_only_the_last_12_months_of_training` |
+| 모델 MAE가 NaN이면 결정하지 않고 실패한다. `DATABASE_URL` 없이 DB를 읽으려 하면 실패한다 | santa 리뷰 LOW | `test_decision_fails_closed_when_model_mae_is_not_finite`, `test_cli_requires_database_url` |
 | DB에서 갱신·신규갱신 빈 값 계약은 읽지 않는다 | 리뷰 M5, 데이터 규칙 4 | `test_db_reader_returns_wolse_contracts_and_rates` |
 | 거래 건수를 인기 지표·특징으로 쓰지 않는다 | 데이터 규칙 4 | 리뷰 항목. 특징 목록(`FEATURES`)에 건수가 없다 |
 
@@ -60,6 +62,11 @@
    - GREEN: `tests/test_rent_model.py` 43개 통과. 전체 139개 통과, 커버리지 93.26%, pyright 0, ruff 통과. L2(threadpoolctl을 `model` 그룹에 선언)·L3(CLAUDE.md `uv sync --group model`)도 고쳤다. `requirements.txt`는 그대로다.
    - 합성 seed 7 결정 지표(건물 행 322건): 모델 MAE 8.44, 기준선 15.00 → 모델. 기준선 가정 세계: 9.17 vs 9.07, 아파트·오피스텔 악화 → 기준선.
 
+7. santa 리뷰(2026-10-29): MEDIUM 기준선 창, LOW `decide()` 모델 MAE NaN, LOW `DATABASE_URL` 기본값.
+   - RED(`ea6dd53`): 기준선 `assert array([47.5]) == approx([40.0])`(24개월 중앙값), `decide(nan, 10)` `DID NOT RAISE`, CLI `psycopg.OperationalError: ... no password supplied`(빈 URL로 libpq 기본값에 접속).
+   - GREEN(`83c0ab3`): 12개월 창을 넣자 달 400건 기준선 가정 세계에서 seed 7이 모델로 바뀌었다(9.17 vs 10.20). 기준선이 서울 값으로 내려가는 칸이 늘어서다. 이 세계 테스트 2개는 달 800건으로 바꿨다(seed 7: 9.24 vs 9.05 → 기준선). `tests/test_rent_model.py` 44개 통과.
+   - 합성 seed 7 결정 지표: 모델 MAE 8.44, 기준선 16.24 → 모델. seed 1·11·23은 모델 카드 표.
+
 ## 가정
 
 - 원본 수집일(`--as-of`)은 S1b 스냅샷 manifest의 `collected`다. 통계와 같은 "최근 2개월 제외" 규칙을 쓴다.
@@ -72,7 +79,7 @@
 리뷰 후속(MEDIUM·LOW, 이번 PR에서 고치지 않음):
 
 - M1 내보내기 점검: 빈 격자·NaN·inf면 실패, 0으로 잘린 높은 보증금 예측 표시(`extrapolated`), 기준선 대체 수준 열
-- M3 기준선 창: 기준선 중앙값을 S1b와 같은 12개월로, 학습 기간 상한(24개월) 두기. 합성 데이터에서는 효과를 확인하지 못했다
+- M3 학습 기간 상한(24개월) 두기. 기준선 12개월 창은 santa 리뷰에서 고쳤다(7번)
 - M4 전환율 신선도: 이어 쓰는 기간 상한(약 3개월), 쓴 전환율 달을 보고서에 기록, 기준선 전환율을 학습 행이 아니라 `conversion_rate` 표에서 가져오기
 - M6 S6a 건물 표 연결 시 매칭률 기록, 거의 0이면 실패
 - L1 `train` 명령: 아무것도 남기지 않고 학습 적합도만 보여 준다. 빼거나 시험 지표를 보이게 한다
