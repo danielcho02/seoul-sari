@@ -1,7 +1,8 @@
 """페르소나 생성(D6: 하드 조건만, 선호 가중치 없음)과 조정용·검증용 시드 분리.
 
 예산은 통계 기간의 실제 신규 월세 계약 한 건(면적 구간·보증금·월세)을 시드로 뽑아 그대로 상한으로
-쓴다. 목적지는 사전 등록한 역들을 시드로 섞은 뒤 차례로 돌려 고르게 나눈다.
+쓴다. 목적지는 사전 등록한 역 순서의 3·6·9…번째를 검증용 전용으로 떼어 두고(조정용은 나머지만
+본다), 분할의 역들을 시드로 섞은 뒤 차례로 돌려 고르게 나눈다.
 random의 sample·choice는 파이썬 버전이 바뀌면 결과가 달라질 수 있어 재현은 Python 3.12 기준이다.
 """
 
@@ -18,6 +19,7 @@ from sari.commute.sources import normalize_name
 
 Split = Literal["tuning", "heldout"]
 HELDOUT_MIN_SEED = 2**40
+HELDOUT_EVERY = 3  # 목적지 순서의 3·6·9…번째(0부터 세면 2, 5, 8…)는 검증용 전용
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,20 @@ def _check_seed(split: str, seed: int, heldout_sha256: str | None) -> None:
         raise ValueError(f"split은 tuning 또는 heldout이다: {split!r}")
 
 
+def heldout_destinations(destinations: Sequence[Station]) -> list[Station]:
+    """검증용 전용 목적지. 조정용은 이 역들을 보지 않는다."""
+    return _split_destinations("heldout", destinations)
+
+
+def _split_destinations(split: str, destinations: Sequence[Station]) -> list[Station]:
+    want_heldout = split == "heldout"
+    return [
+        d
+        for i, d in enumerate(destinations)
+        if (i % HELDOUT_EVERY == HELDOUT_EVERY - 1) == want_heldout
+    ]
+
+
 def resolve_destinations(graph: Graph, names: Iterable[str]) -> list[Station]:
     """역 이름(괄호·끝 "역" 무시) → 그래프 역. 없음·여럿·서울 밖이면 모두 알리고 멈춘다."""
     by_name: dict[str, list[Station]] = defaultdict(list)
@@ -97,8 +113,9 @@ def generate(
     *,
     heldout_sha256: str | None,
 ) -> list[Persona]:
-    """split·seed가 같으면 같은 페르소나를 낸다. 조정용은 검증용 시드를 거부한다."""
+    """split·seed가 같으면 같은 페르소나를 낸다. 조정용은 검증용 시드·목적지를 쓰지 않는다."""
     _check_seed(split, seed, heldout_sha256)
+    destinations = _split_destinations(split, destinations)
     if not destinations or not budgets or not max_commute_choices:
         raise ValueError("목적지·예산·최대 통근 후보가 비어 있다")
     rng = random.Random(seed)  # noqa: S311 - 재현 가능한 시뮬레이션 표본(암호 용도 아님)

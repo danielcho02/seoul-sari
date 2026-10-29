@@ -248,7 +248,7 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     }
     for name, value in filled.items():
         monkeypatch.setattr(protocol, name, value)
-    monkeypatch.setattr(run, "HELDOUT_LOG", tmp_path / "heldout-runs.tsv", raising=False)
+    monkeypatch.setattr(run, "HELDOUT_LOG", tmp_path / "heldout-runs.tsv")
     return tmp_path
 
 
@@ -296,7 +296,7 @@ def test_heldout_run_is_logged_and_refused_in_another_folder(cli):
     assert run.main(first) == 0
 
     [line] = (cli / "heldout-runs.tsv").read_text(encoding="utf-8").splitlines()
-    assert line.split("	")[0] == seed_digest(HELD)
+    assert line.split("\t")[0] == seed_digest(HELD)
     with pytest.raises(SystemExit, match="한 번만"):
         run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "b")])
     assert not (cli / "b").exists()
