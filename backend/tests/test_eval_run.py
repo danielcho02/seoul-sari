@@ -4,6 +4,7 @@ import csv
 import dataclasses
 import json
 import re
+import shutil
 import subprocess
 from collections import Counter
 
@@ -331,13 +332,50 @@ def test_git_sha_marks_a_dirty_tree(monkeypatch, porcelain, expected):
     assert run.git_sha() == expected
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git이 없다")
+def test_git_sha_ignores_untracked_files_in_a_real_repo(tmp_path):
+    # 검증용 시작 표식, data/derived 그래프, 옛 출력 폴더는 추적하지 않는 파일이라 dirty가 아니다.
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)  # noqa: S603, S607
+
+    git("init", "-q")
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "a.py")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    (tmp_path / "heldout-0.started").write_text("", encoding="utf-8")
+
+    assert re.fullmatch("[0-9a-f]{40}", run.git_sha(tmp_path))
+    (tmp_path / "a.py").write_text("x = 2\n", encoding="utf-8")  # 추적하는 파일을 고치면 dirty
+    assert run.git_sha(tmp_path).endswith("-dirty")
+
+
+def test_heldout_run_reads_the_commit_once_before_claiming(cli, monkeypatch):
+    # 표식을 만들기 전에 한 번 읽고, 요약과 실행 기록에 같은 값을 쓴다.
+    marker = cli / f"heldout-{seed_digest(HELD)}.started"
+    calls = []
+
+    def fake_sha(*args):
+        calls.append(marker.exists())
+        return "b" * 40
+
+    monkeypatch.setattr(run, "git_sha", fake_sha)
+    out = cli / "e"
+    assert run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(out)]) == 0
+
+    assert calls == [False]
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    [line] = (cli / "heldout-runs.tsv").read_text(encoding="utf-8").splitlines()
+    assert summary["settings"]["git_sha"] == line.split("\t")[3] == "b" * 40
+
+
 def test_an_overlapping_heldout_run_is_refused_before_computing(cli, monkeypatch):
     # 다른 실행이 이미 시작해 표식을 만들었으면(아직 기록 전) 계산 전에 멈춘다.
     marker = cli / f"heldout-{seed_digest(HELD)}.started"
     marker.write_text("", encoding="utf-8")
     monkeypatch.setattr(run, "evaluate", lambda *a: 1 / 0)  # 계산까지 가면 실패한다
 
-    with pytest.raises(SystemExit, match="한 번만"):
+    # 복구 방법(결과 폴더가 없는지 확인 → 표식 삭제 → 기록)을 알려 준다.
+    with pytest.raises(SystemExit, match="한 번만.*결과 폴더.*표식을 지우고.*보고서"):
         run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "c")])
     assert not (cli / "c").exists()
 
