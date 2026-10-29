@@ -576,25 +576,33 @@ def test_cli_load_fails_when_points_are_missing_even_with_the_override(
     assert json.loads(capsys.readouterr().out)["report"]["points_missing"] == 3
 
 
-@pytest.mark.parametrize("break_input", ["missing_graph", "empty_dong_score"])
+@pytest.mark.parametrize(
+    "break_input", ["missing_graph", "empty_dong_score", "partial_dong_score", "bad_chunk_size"]
+)
 def test_cli_load_checks_graph_and_dong_scores_before_writing(cli_world, break_input):
     w, graph = cli_world
     _cli_load(w, graph)
     before = _tables(w.conn)
     complexes = _count(w.conn, "apt_complex")
     walks, scores = _count(w.conn, "building_station_walk"), _count(w.conn, "building_score")
+    extra: tuple[str, ...] = ()
+    expected: type[Exception] = ValueError
     if break_input == "missing_graph":
         graph = w.tmp / "nope.json"
-        expected: type[Exception] = FileNotFoundError
-    else:
+        expected = FileNotFoundError
+    elif break_input == "empty_dong_score":
         w.conn.execute("DELETE FROM dong_score")
-        w.conn.commit()
-        expected = ValueError
+    elif (
+        break_input == "partial_dong_score"
+    ):  # 대표점을 옮기면(apply_rep_point) 그 동 행이 지워진다
+        w.conn.execute("DELETE FROM dong_score WHERE adm_cd10 = %s", (GA,))
+    else:  # bad_chunk_size
+        extra = ("--allow-low-match", "--chunk-size", str(MAX_POINT_CHUNK + 1))
     w.conn.execute("DELETE FROM apt_complex")  # 단지 적재가 돌았다면 다시 채워진다
     w.conn.commit()
 
     with pytest.raises(expected):
-        _cli_load(w, graph)
+        _cli_load(w, graph, *extra)
 
     assert _tables(w.conn) == before  # 건물·후보 동·통계 그대로
     assert (_count(w.conn, "building_station_walk"), _count(w.conn, "building_score")) == (
