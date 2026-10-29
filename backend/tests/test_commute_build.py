@@ -280,13 +280,39 @@ def test_split_route_names_become_one_frontend_line_and_unknown_lines_are_report
     assert report.unmapped_lines == ["서해선"]
 
 
-def test_timetable_skip_pair_between_interval_stations_is_dropped():
+def test_timetable_skip_pair_between_interval_stations_is_dropped_and_reported():
     # 시청 시간표가 빠져 열차가 서울역→종각으로 건너뛴 것처럼 보여도 역간 소요시간 구간이 우선이다.
     skip = _trip("01호선", "K9", [("0150", _hm(7, 40)), ("0152", _hm(7, 44))])
-    graph_dict, _ = build_graph(M, [], INTERVALS, [*_stops(), *skip])
+    graph_dict, report = build_graph(M, [], INTERVALS, [*_stops(), *skip])
     pairs = {frozenset((e["from"], e["to"])) for e in graph_dict["edges"]}
     assert frozenset(("0150", "0152")) not in pairs
     assert frozenset(("0150", "1002")) in pairs  # 역간 소요시간 밖 역과의 구간은 남긴다
+    assert report.timetable_skipped == [("1호선", "0150", "0152")]
+
+
+YONGSAN = MasterRow("1003", "용산", "1호선", 37.5299, 126.9645)
+
+
+def test_timetable_pair_between_separate_interval_runs_is_kept():
+    # 남영-용산은 따로 시작하는 구간(0/0 행)이라 서울역과 남영 사이에 측정된 역이 없다.
+    # 두 역이 모두 역간 소요시간에 나온다는 이유만으로 서울역-남영 시간표 간선을 버리면 안 된다.
+    rows = [
+        *INTERVALS,
+        IntervalRow("1호선", "남영", 0.0, 0.0),
+        IntervalRow("1호선", "용산", 2.0, 1.3),
+    ]
+    graph_dict, report = build_graph([*M, YONGSAN], [], rows, _stops())
+    pairs = {frozenset((e["from"], e["to"])) for e in graph_dict["edges"]}
+    assert frozenset(("0150", "1002")) in pairs
+    assert report.timetable_skipped == []
+
+
+def test_same_line_edge_inside_one_complex_is_reported():
+    twin = MasterRow("0153", "종각", "1호선", 37.5703, 126.9830)  # 0152와 약 15m, 같은 환승역
+    hop = _trip("01호선", "K8", [("0152", _hm(7, 50)), ("0153", _hm(7, 51))])
+    graph_dict, report = build_graph([*M, twin], [], INTERVALS, [*_stops(), *hop])
+    assert report.self_edges == [("1호선", "0152", "0153")]
+    assert all(e["from"] != e["to"] for e in graph_dict["edges"])
 
 
 def test_interval_edge_far_longer_than_stated_km_is_reported():
@@ -295,6 +321,50 @@ def test_interval_edge_far_longer_than_stated_km_is_reported():
     assert [(line, a, b) for line, a, b, *_ in report.interval_suspect] == [
         ("1호선", "0151", "0152")
     ]
+
+
+def test_interval_speed_outside_15_to_80_kmh_is_suspect():
+    # 90은 초를 분으로 읽은 값(0.7km/h), 3km를 2분은 90km/h. 둘 다 좌표 직선거리 검사는 통과한다.
+    rows = [
+        IntervalRow("1호선", "서울역", 0.0, 0.0),
+        IntervalRow("1호선", "시청", 90.0, 1.1),
+        IntervalRow("1호선", "종각", 2.0, 3.0),
+    ]
+    _, report = build_graph(M, [], rows, _stops())
+    assert [(a, b, round(kmh, 1)) for _, a, b, *_, kmh in report.interval_suspect] == [
+        ("0150", "0151", 0.7),
+        ("0151", "0152", 90.0),
+    ]
+    _, fine = build_graph(M, [], INTERVALS, _stops())
+    assert fine.interval_suspect == []
+
+
+TINY = build.Minimums(stations=1, lines=1, edges=1)
+# 2호선 시청은 1호선·9호선 시청과 같은 환승역으로 묶여 역 단위로는 고립되지 않지만, 2호선에는
+# 간선이 하나도 없다(빈 시간표). 승강장 단위로는 끊겨 있다.
+CITY_HALL_2 = MasterRow("2601", "시청", "2호선", 37.5655, 126.9770)
+
+
+def test_coverage_gaps_fail_the_build_even_without_isolated_stations():
+    ghost = _trip("01호선", "K7", [("9999", _hm(7, 0))])
+    _, report = build_graph([*M, CITY_HALL_2], [], INTERVALS, [*_stops(), *ghost], TINY)
+    assert report.isolated == []
+    assert report.failures == []
+    assert report.disconnected_platforms == ["0151:2호선"]
+    assert report.ok is False
+    assert [g.split(":")[0] for g in report.gaps] == [
+        "간선이 없는 노선",
+        "시간표·역간 소요시간이 없는 역",
+        "역사마스터에 없는 시간표 역",
+        "열차 간선이 없거나 끊긴 승강장",
+    ]
+
+    rows = [*INTERVALS[:2], IntervalRow("1호선", "종각", 2.0, 0.1)]
+    _, suspect = build_graph(M, [], rows, _stops(), TINY)
+    assert [g.split(":")[0] for g in suspect.gaps] == ["의심스러운 역간 소요시간 구간"]
+
+    _, fine = build_graph(M, [], INTERVALS, _stops(), TINY)
+    assert (fine.ok, fine.gaps) == (True, [])
 
 
 # 합성 데이터는 실데이터 기본 최소 개수(역·노선·간선)보다 작아서 CLI 테스트에서 낮춘다.
@@ -393,6 +463,20 @@ def test_cli_fails_and_writes_nothing_when_a_station_is_isolated(tmp_path, capsy
     assert build.main([*map(str, dirs), "--out", str(out), *SMALL]) == 1
     assert not out.exists()
     assert json.loads(capsys.readouterr().out)["isolated"] == ["4701"]
+
+
+def test_cli_fails_on_coverage_gaps_unless_allowed(tmp_path, capsys):
+    dirs = [*map(str, _write_sources(tmp_path, [*M, CITY_HALL_2]))]
+    out = tmp_path / "graph.json"
+    assert build.main([*dirs, "--out", str(out), *SMALL]) == 1
+    assert not out.exists()
+    assert json.loads(capsys.readouterr().out)["uncovered_lines"] == {"2호선": [["2601", "시청"]]}
+
+    assert build.main([*dirs, "--out", str(out), *SMALL, "--allow-gaps"]) == 0
+    assert out.exists()
+    err = capsys.readouterr().err
+    assert "--allow-gaps" in err
+    assert "간선이 없는 노선" in err and "2호선" in err
 
 
 def test_cli_rejects_missing_source(tmp_path):
