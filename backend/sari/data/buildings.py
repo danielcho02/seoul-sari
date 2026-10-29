@@ -28,7 +28,6 @@ import argparse
 import itertools
 import json
 import logging
-import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
@@ -60,6 +59,7 @@ from sari.data.rent import SOURCE as RENT_SOURCE
 from sari.data.rent import iter_month_pages
 from sari.data.rent_clean import F_LOT_KIND, natural_key
 from sari.data.snapshot import read_manifest
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 from sari.scores import StationPoint, TransitInputs, score_points, walk_minutes
 
@@ -681,7 +681,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("report")
     args = parser.parse_args(argv)
     # 보류·오류는 잡지 않아 `python -m`이 종료 코드 1로 끝난다(rent.py와 같다).
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    with psycopg.connect(database_url()) as conn:
         if args.cmd == "report":
             report = asdict(building_report(conn))
             print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
