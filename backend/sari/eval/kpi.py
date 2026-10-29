@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sari.commute.calc import CommuteResult
-from sari.eval.baselines import BASELINES
+from sari.eval.baselines import BASELINES, COMMUTE_PROXY_KMH
 from sari.eval.fare import subway_fare
 from sari.eval.personas import Persona
 from sari.eval.protocol import COMMUTE_DAYS, Settings
@@ -217,6 +217,7 @@ def _settings_echo(s: Settings) -> dict[str, Any]:
         "max_commute_choices": list(s.max_commute_choices),
         "kpi1_margin_man": s.kpi1_margin_man,
         "min_budget_share": MIN_BUDGET_SHARE,  # 엔진 하드 필터의 예산 안 계약 비율 하한(조정 대상)
+        "commute_proxy_kmh": COMMUTE_PROXY_KMH,  # 기준선 ④의 직선거리 속도 가정값
         "fare": {
             "base_won": s.fare.base_won,
             "base_km": s.fare.base_km,
