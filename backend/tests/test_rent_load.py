@@ -6,6 +6,8 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
+import sari.data.rent as rent
+import sari.data.rent_bench as rent_bench
 from sari.data.adm_dong import LoadHeldError
 from sari.data.rent import SOURCE, load_rent, refresh_rent_stats
 from sari.data.rent import main as rent_main
@@ -108,21 +110,36 @@ def _count(conn, table: str) -> int:
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
 
 
+# 통계 기간의 다른 계약월은 앞선 스냅샷에서 적재했다고 둔다(2025-09 ~ 2026-09).
+# COLLECTED와 2026-11-19 수집의 통계 기간을 모두 덮는다.
+PRIOR_MONTHS = [f"2025-{m:02d}" for m in range(9, 13)] + [f"2026-{m:02d}" for m in range(1, 10)]
+LOADED_UNITS = "load_unit WHERE snapshot <> 'prior'"  # 이번 테스트가 적재한 단위
+
+
 @pytest.fixture
 def conn(migrated_db):
     with psycopg.connect(migrated_db) as c:
         _seed_dongs(c)
+        with c.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+                " VALUES (%s, %s, 0, '', 'prior')",
+                [(SOURCE, m) for m in PRIOR_MONTHS],
+            )
         c.commit()
         yield c
 
 
-def _stats(conn, htype="all"):
+ALL_MASK = 15  # 주거유형 4종 전체('all')
+
+
+def _stats(conn, mask=ALL_MASK):
     return {
         (r[0], r[1]): r[2:]
         for r in conn.execute(
             "SELECT adm_cd10, area_band, fallback, n, shared_beop FROM rent_stats"
-            " WHERE housing_type = %s",
-            (htype,),
+            " WHERE type_mask = %s",
+            (mask,),
         ).fetchall()
     }
 
@@ -166,7 +183,7 @@ def test_percentiles_match_hand_computation(conn, tmp_path):
 
     got = conn.execute(
         "SELECT rent_p25, rent_p50, rent_p75, deposit_p25, deposit_p50, deposit_p75, n"
-        " FROM rent_stats WHERE adm_cd10 = '1114052000' AND housing_type = '연립다세대'"
+        " FROM rent_stats WHERE adm_cd10 = '1114052000' AND type_mask = 4"  # 연립다세대
         " AND area_band = 'le33'"
     ).fetchone()
 
@@ -184,7 +201,7 @@ def test_stats_window_excludes_recent_two_months_and_old_rows(conn, tmp_path):
 
     got = conn.execute(
         "SELECT n, rent_p50, period_start::text, period_end::text FROM rent_stats"
-        " WHERE adm_cd10 = '1114052000' AND housing_type = 'all' AND area_band = 'le33'"
+        " WHERE adm_cd10 = '1114052000' AND type_mask = 15 AND area_band = 'le33'"
     ).fetchone()
 
     assert got == (2, 55, "2025-09-01", "2026-08-31")
@@ -196,12 +213,12 @@ def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
 
     first = _load(conn, folder)
     units1 = conn.execute(
-        "SELECT unit, row_count, checksum FROM load_unit ORDER BY unit"
+        f"SELECT unit, row_count, checksum FROM {LOADED_UNITS} ORDER BY unit"  # noqa: S608
     ).fetchall()
     stats1 = conn.execute("SELECT * FROM rent_stats ORDER BY 1, 2, 3").fetchall()
     second = _load(conn, folder)
     units2 = conn.execute(
-        "SELECT unit, row_count, checksum FROM load_unit ORDER BY unit"
+        f"SELECT unit, row_count, checksum FROM {LOADED_UNITS} ORDER BY unit"  # noqa: S608
     ).fetchall()
     stats2 = conn.execute("SELECT * FROM rent_stats ORDER BY 1, 2, 3").fetchall()
 
@@ -277,7 +294,7 @@ def test_rows_must_match_api_total_per_month(conn, tmp_path, sizes, totals):
         _load(conn, folder)
 
     assert exc.value.code == "total_mismatch"
-    assert _count(conn, "load_unit") == 0
+    assert _count(conn, LOADED_UNITS) == 0
 
 
 def test_month_that_cleans_to_zero_rows_is_rejected(conn, tmp_path):
@@ -290,7 +307,7 @@ def test_month_that_cleans_to_zero_rows_is_rejected(conn, tmp_path):
 
     assert exc.value.code == "empty_month"
     assert "2026-06" in str(exc.value) and "2026-07" in str(exc.value)
-    assert _count(conn, "load_unit") == 0
+    assert _count(conn, LOADED_UNITS) == 0
 
 
 def test_rows_outside_file_month_are_dropped(conn, tmp_path):
@@ -409,7 +426,7 @@ def test_unmapped_share_over_threshold_rolls_back(conn, tmp_path):
         _load(conn, _snapshot(tmp_path, rows))
 
     assert exc.value.code == "unmapped_share"
-    for table in ("rent_contract", "rent_stats", "load_unit"):
+    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
 
@@ -419,7 +436,7 @@ def test_missing_dong_band_stats_roll_back_the_load(conn, tmp_path):
     with pytest.raises(ValueError, match="rent_stats") as exc:
         _load(conn, _snapshot(tmp_path / "a", only_le33))
     assert exc.value.code == "stats_coverage"
-    for table in ("rent_contract", "rent_stats", "load_unit"):
+    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
     # 기본값은 실데이터 427개 행정동을 기대한다. 픽스처의 3개로는 통과하지 않는다.
@@ -461,7 +478,7 @@ def test_snapshot_over_invalid_share_is_rejected_without_partial_load(conn, tmp_
 
     assert exc.value.code == "invalid_share"
     assert (exc.value.report.invalid, exc.value.report.total) == (2, 20)
-    for table in ("rent_contract", "rent_stats", "load_unit"):
+    for table in ("rent_contract", "rent_stats", LOADED_UNITS):
         assert _count(conn, table) == 0
 
 
@@ -497,7 +514,7 @@ def test_jeonse_rows_are_left_out_of_rent_stats(conn, tmp_path):
 
     assert _count(conn, "rent_contract") == 6
     # 연립다세대는 전세뿐이라 통계가 없고, 'all' le33은 아파트 월세 1건만 센다.
-    assert _stats(conn, "연립다세대") == {}
+    assert _stats(conn, 4) == {}
     assert _stats(conn)[("1114052000", "le33")] == ("dong", 1, False)
 
 
@@ -512,3 +529,121 @@ def test_blank_new_flag_rows_load_only_when_included(conn, tmp_path):
     assert (default.rows, default.report.blank_flag) == (3, 1)
     assert included.rows == 4
     assert _count(conn, "rent_contract WHERE new_renewal IS NULL") == 1
+
+
+def _subset_stats(conn, mask: int, band: str = "le33"):
+    return conn.execute(
+        "SELECT rent_p25, rent_p50, rent_p75, n FROM rent_stats"
+        " WHERE adm_cd10 = '1114052000' AND type_mask = %s AND area_band = %s",
+        (mask, band),
+    ).fetchone()
+
+
+def test_stats_cover_every_type_subset_by_bitmask(conn, tmp_path):
+    rows = [
+        contract("1114010300", "20260510", 40, BLDG_USG="오피스텔"),
+        contract("1114010300", "20260510", 60, BLDG_USG="오피스텔"),
+        contract("1114010300", "20260510", 50),  # 연립다세대
+        contract("1114010300", "20260510", 70),  # 연립다세대
+        *_other_bands(),  # 아파트 33~60㎡·60㎡ 초과
+    ]
+    _load(conn, _snapshot(tmp_path, rows), min_n=1)
+
+    office_or_row = rent.type_mask(["오피스텔", "연립다세대"])
+    assert (office_or_row, rent.ALL_TYPES) == (6, 15)
+    # 부분집합 값은 유형별 값을 합친 것이 아니라 합집합 계약의 분위수다(손 계산).
+    assert [float(v) for v in _subset_stats(conn, office_or_row)] == [47.5, 55, 62.5, 4]
+    assert [float(v) for v in _subset_stats(conn, rent.TYPE_BITS["오피스텔"])] == [45, 50, 55, 2]
+    # le33에 아파트 계약이 없으니 아파트를 더한 부분집합(7)도 같은 값이다.
+    assert _subset_stats(conn, office_or_row | rent.TYPE_BITS["아파트"]) == _subset_stats(conn, 6)
+    # le33 값은 오피스텔·연립다세대 중 하나라도 포함하는 부분집합 12개에만 있다.
+    masks = {
+        r[0] for r in conn.execute("SELECT type_mask FROM rent_stats WHERE area_band = 'le33'")
+    }
+    assert masks == {m for m in range(1, 16) if m & office_or_row}
+
+
+def test_type_mask_rejects_empty_or_unknown_types():
+    assert rent.type_mask(rent.TYPE_BITS) == rent.ALL_TYPES
+    with pytest.raises(ValueError, match="하나 이상"):
+        rent.type_mask([])
+    with pytest.raises(ValueError, match="상가"):
+        rent.type_mask(["상가"])
+
+
+# S4가 요청마다 계산할 예산 안 거래 비율의 쿼리 모양. 이 모양이면 커버링 부분 인덱스만 읽는다.
+BUDGET_QUERY = """
+SELECT m.adm_cd10,
+       count(*) FILTER (WHERE c.deposit_man <= %(deposit)s AND c.rent_man <= %(rent)s), count(*)
+FROM rent_contract c JOIN adm_beop_map m USING (beop_cd10)
+WHERE c.rent_kind = 'wolse' AND c.area_band = %(band)s AND c.housing_type = ANY(%(types)s)
+  AND c.contract_date BETWEEN %(start)s AND %(end)s
+GROUP BY m.adm_cd10
+"""
+
+
+def test_budget_query_reads_only_the_covering_partial_index(conn, tmp_path):
+    _load(conn, _snapshot(tmp_path, _boundary_rows()))
+    # 픽스처가 작아 순차 스캔이 싸다. 끄고도 인덱스만으로 답할 수 있는지(덮는지)를 본다.
+    conn.execute("SET enable_seqscan = off")
+    conn.execute("SET enable_bitmapscan = off")
+    params = {
+        "deposit": 1000,
+        "rent": 60,
+        "band": "le33",
+        "types": ["오피스텔", "연립다세대"],
+        "start": date(2025, 9, 1),
+        "end": date(2026, 8, 31),
+    }
+
+    plan = "\n".join(r[0] for r in conn.execute("EXPLAIN " + BUDGET_QUERY, params).fetchall())
+
+    assert "Index Only Scan using rent_contract_wolse_budget_idx" in plan
+    # (beop_cd10, contract_date) 인덱스는 쓰는 쿼리가 없어 지웠다.
+    assert conn.execute("SELECT to_regclass('rent_contract_beop_date_idx')").fetchone()[0] is None
+
+
+def test_loader_streams_one_contract_month_at_a_time(conn, tmp_path, monkeypatch):
+    rows = [
+        *[contract("1114010300", "20260510", 50) for _ in range(2)],
+        *_other_bands(),
+        contract("1114010300", "20260610", 50),
+        contract("1114010300", "20260710", 50),
+    ]
+    folder = _snapshot(tmp_path, rows)
+    real = rent.iter_month_pages
+    seen = []
+
+    def counting(*args, **kwargs):
+        # 다음 달 페이지를 읽기 직전에 이미 적재된 행 수를 센다(같은 트랜잭션이라 보인다).
+        for month, raws in real(*args, **kwargs):
+            seen.append((month, _count(conn, "rent_contract")))
+            yield month, raws
+
+    monkeypatch.setattr(rent, "iter_month_pages", counting)
+    _load(conn, folder)
+
+    assert seen == [("2026-05", 0), ("2026-06", 4), ("2026-07", 5)]
+
+
+def test_stats_window_with_unloaded_months_rolls_back(conn, tmp_path):
+    # 12개월 중 6~8월 3개월만 적재했다. 서울 대체값으로 커버리지는 채워지지만 12개월 통계가 아니다.
+    conn.execute("DELETE FROM load_unit")
+    conn.commit()
+    rows = [contract("1114010300", f"2026{m:02d}10", 50) for m in (6, 7, 8)]
+
+    with pytest.raises(ValueError, match="적재하지 않은 계약월") as exc:
+        _load(conn, _snapshot(tmp_path, rows + _other_bands("20260610")))
+
+    assert exc.value.code == "missing_months"
+    assert "2025-09" in str(exc.value) and "2026-05" in str(exc.value)
+    assert "2026-06" not in str(exc.value)
+    for table in ("rent_contract", "rent_stats", "load_unit"):
+        assert _count(conn, table) == 0
+
+
+def test_rent_bench_runs_on_small_synthetic_data(empty_db, capsys):
+    rent_bench.run(empty_db, rows=3000, repeats=1)
+
+    out = capsys.readouterr().out
+    assert "refresh_rent_stats s:" in out and "budget query ms" in out

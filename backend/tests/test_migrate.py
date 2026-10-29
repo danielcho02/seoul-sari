@@ -1,8 +1,11 @@
+import uuid
+
 import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from sari.db.migrate import MIGRATIONS_DIR, apply_migrations, ensure_login_role, run
+from sari.db import migrate
+from sari.db.migrate import MIGRATIONS_DIR, apply_migrations, ensure_login_role, handler, run
 
 
 def test_out_of_order_pending_migration_is_refused_unless_allowed(empty_db, tmp_path):
@@ -40,6 +43,47 @@ def test_run_refuses_a_set_but_empty_password(migrated_db, monkeypatch):
 
     with pytest.raises(ValueError, match="SARI_API_DB_PASSWORD"):
         run()
+
+
+def _migrated(dsn: str) -> bool:
+    with psycopg.connect(dsn) as conn:
+        (table,) = conn.execute("SELECT to_regclass('public.schema_migrations')").fetchone()
+    return table is not None
+
+
+@pytest.mark.parametrize("env", ["SARI_API_DB_PASSWORD", "SARI_LOADER_DB_PASSWORD"])
+def test_handler_requires_both_passwords(empty_db, monkeypatch, env):
+    monkeypatch.setenv("DATABASE_URL", empty_db)
+    monkeypatch.setenv("SARI_API_DB_PASSWORD", "test-only-password")
+    monkeypatch.setenv("SARI_LOADER_DB_PASSWORD", "test-only-password")
+    monkeypatch.delenv(env)
+
+    with pytest.raises(ValueError, match=env):
+        handler({}, None)
+    assert not _migrated(empty_db)
+
+
+def test_failed_role_setup_rolls_back_migrations_and_roles(empty_db, monkeypatch):
+    ok_role = f"sari_test_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setenv("DATABASE_URL", empty_db)
+    monkeypatch.setenv("OK_PW", "test-only-password")
+    monkeypatch.setenv("BAD_PW", "test-only-password")
+    # 두 번째 사용자의 권한 그룹이 없어서 GRANT가 실패한다.
+    monkeypatch.setattr(
+        migrate,
+        "LOGIN_ROLES",
+        {ok_role: ("sari_read", "OK_PW"), f"{ok_role}_x": ("no_such_group", "BAD_PW")},
+    )
+    try:
+        with pytest.raises(psycopg.Error):
+            run()
+        with psycopg.connect(empty_db) as conn:
+            role = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ok_role,)).fetchone()
+        assert role is None
+        assert not _migrated(empty_db)
+    finally:
+        with psycopg.connect(empty_db, autocommit=True) as conn:
+            conn.execute(f'DROP ROLE IF EXISTS "{ok_role}"')
 
 
 def test_apply_migrations_twice_is_harmless(empty_db):

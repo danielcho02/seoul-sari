@@ -18,10 +18,10 @@ def test_health_db_returns_postgis_version(migrated_db, monkeypatch):
     res = client.get("/health/db")
 
     assert res.status_code == 200
+    # 공개 응답에는 상태와 PostGIS 버전(plan S1a 수락 기준)만 둔다. 행 수는 내보내지 않는다.
+    assert res.json().keys() == {"status", "postgis"}
     assert res.json()["status"] == "ok"
     assert res.json()["postgis"].startswith("3.")
-    # 적재 전에도 200이다. 행정동 수는 상태 판단이 아니라 보고용이다.
-    assert res.json()["adm_dong"] == 0
 
 
 def test_health_db_reports_an_unmigrated_database(empty_db, monkeypatch):
@@ -35,6 +35,17 @@ def test_health_db_reports_an_unmigrated_database(empty_db, monkeypatch):
 
 def test_health_db_returns_503_without_leaking_details(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:secret@127.0.0.1:1/none")
+
+    res = client.get("/health/db")
+
+    assert res.status_code == 503
+    assert res.json() == {"status": "error"}
+
+
+def test_health_db_returns_503_when_database_url_is_unset(monkeypatch):
+    # 변수가 없을 때 libpq 기본값(로컬 소켓 등)으로 조용히 붙지 않고 오류 응답을 낸다.
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("PGHOST", raising=False)
 
     res = client.get("/health/db")
 
