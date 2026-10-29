@@ -23,6 +23,8 @@ API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대�
   두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다. 시간표 구간의 시간이 같은 노선 측정
   경로의 SKIP_PAIR_PATH_RATIO배 이상이면 건너뛴 쌍으로 버리고, 더 짧으면 빠진 구간(순환선 닫는
   구간 등)으로 채운다. 순간이동 같은 틀린 값은 노선별 속도 상한(params.TIMETABLE_MAX_KMH)이 잡는다.
+  상한 아래의 틀린 짧은 값은 채워지고 timetable_filled(stderr)로만 보이므로, 실데이터 첫 빌드에서
+  그 목록을 확인한다.
   단방향 간선은 params.ONEWAY_SEGMENTS(6호선 응암순환)에 있는 구간뿐이다. 시간표에서 방향을
   추정하지 않는다(방향 페이지 하나가 빠지면 반대 방향이 끊기기 때문).
 - 대기: 노선별 평일 07~09시 역·방향별 배차간격 중앙값의 중앙값을 headway_min으로 넣는다
@@ -157,7 +159,7 @@ class BuildReport:
     interval_suspect: list[tuple[str, str, str, float, float, float]]
     # 버린 시간표 구간 (노선, 역, 역): 같은 노선 측정 경로를 다시 덮는 건너뛴 쌍
     timetable_skipped: list[tuple[str, str, str]]
-    # 측정 경로보다 훨씬 짧고 두 역이 측정 구간의 끝이라 간선으로 채운 시간표 구간
+    # 측정 경로보다 훨씬 짧아(SKIP_PAIR_PATH_RATIO 미만) 간선으로 채운 시간표 구간
     # (측정 자료에 빠진 구간, 순환선 닫는 구간 등). 실패는 아니지만 CLI가 stderr에 찍는다.
     timetable_filled: list[tuple[str, str, str]]
     # 시간표 간선 중 직선거리 속도가 노선별 상한(params.TIMETABLE_MAX_KMH)을 넘는 것
