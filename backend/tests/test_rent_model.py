@@ -363,9 +363,15 @@ def test_a_housing_type_where_the_model_loses_is_reported():
     assert building_slices_that_regress(by_type) == ["아파트"]
 
 
+def _baseline_world():
+    # 기준선은 12개월만 본다. 달 400건이면 구 × 유형 × 구간 표본이 30건에 못 미쳐 서울 값(구 수준을
+    # 모름)으로 내려가 기준선이 최적이 아니게 된다. 기준선이 최적인 세계를 만들려고 건수를 늘린다.
+    return make_synthetic(7, as_of=AS_OF, structured=False, per_month=800)
+
+
 def test_group_median_world_keeps_the_baseline():
     """월세가 법정동·유형·구간 중앙값과 보증금 환산만으로 정해지면 모델이 10%를 못 줄인다."""
-    s = make_synthetic(7, as_of=AS_OF, structured=False)
+    s = _baseline_world()
 
     result = evaluate(build_frame(s.contracts, s.rates, s.buildings), AS_OF)
 
@@ -443,7 +449,7 @@ def test_export_ignores_incomplete_recent_months_and_refits_on_all_complete_mont
 
 
 def test_baseline_decision_exports_baseline_predictions(tmp_path):
-    s = make_synthetic(7, as_of=AS_OF, structured=False)
+    s = _baseline_world()
 
     _, files = read_snapshot(
         export(build_frame(s.contracts, s.rates, s.buildings), AS_OF, tmp_path)

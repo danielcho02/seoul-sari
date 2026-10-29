@@ -6,7 +6,7 @@ uv run python -m sari.model.rent_model train|evaluate|export --as-of <수집일>
 - 평가: 수집일이 속한 달과 전달(미완성)은 버리고, 그 앞의 완전한 2개월을 시험에 쓴다.
 - 결정(D5): 시험 MAE가 기준선보다 10% 이상 낮을 때만 모델, 아니면 기준선. 어느 쪽인지 결과에 남긴다.
 - 내보내기: 고른 쪽을 완전한 달 전체로 다시 학습해 건물 × 면적 구간 × 기준 보증금 예측을
-  `derived/rent-model/<수집일>/`에 쓴다. 적재 Lambda가 DB에 넣는다. API Lambda는 sklearn이 없다.
+  `derived/rent-model/<수집일>/`에 쓴다. DB 적재기는 후속이다. API Lambda는 sklearn이 없다.
 """
 
 import argparse
@@ -125,6 +125,8 @@ class Baseline:
 
 
 def fit_baseline(train: pd.DataFrame, min_n: int = MIN_SAMPLE) -> Baseline:
+    """학습 마지막 달까지 WINDOW_MONTHS개월(12개월 롤링 중앙값, 데이터 규칙 4)만 쓴다."""
+    train = train.loc[train["month_idx"] > train["month_idx"].max() - WINDOW_MONTHS]
     tables = []
     for i, keys in enumerate(_LEVELS):
         grouped = train.groupby(list(keys))["conv_rent"]
@@ -146,6 +148,8 @@ def decide(model_mae: float, baseline_mae: float, min_gain: float = MIN_GAIN) ->
     """시험 MAE가 기준선보다 min_gain 이상 낮을 때만 모델을 쓴다. 아니면 기준선(D5 기본 경로)."""
     if not baseline_mae > 0:  # NaN도 걸린다
         raise ValueError(f"기준선 MAE가 양수가 아니다({baseline_mae}). 시험 데이터를 확인한다")
+    if not np.isfinite(model_mae):  # NaN <= x는 False라 말없이 기준선이 골라지지 않게 한다
+        raise ValueError(f"모델 MAE가 유한값이 아니다({model_mae}). 모델 예측을 확인한다")
     return MODEL if model_mae <= (1 - min_gain) * baseline_mae else BASELINE
 
 
@@ -299,7 +303,10 @@ def _load(args: argparse.Namespace) -> pd.DataFrame:
         data = make_synthetic(args.synthetic, as_of=args.as_of)
         return build_frame(data.contracts, data.rates, data.buildings)
     # shortcut: S6a 건물 표(역 도보시간)가 아직 없어 buildings 없이 읽는다. S6a 병합 뒤 붙인다.
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    url = os.environ.get("DATABASE_URL")
+    if not url:  # 빈 값이면 libpq 기본값(PGHOST 등)으로 엉뚱한 DB에 붙을 수 있다
+        raise RuntimeError("DATABASE_URL이 없다. 학습할 DB를 지정하거나 --synthetic을 쓴다")
+    with psycopg.connect(url) as conn:
         contracts, rates = load_contracts(conn), load_rates(conn)
     return build_frame(contracts, rates)
 
