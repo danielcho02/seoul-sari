@@ -1,16 +1,21 @@
 """건물·단지 후보 (S6a, docs/plan.md 6장 D1·D2·D3 결정).
 
 uv run python -m sari.data.buildings load --apt <OA-15818 스냅샷> --rent-raw <data 루트>
-    [--graph <commute_graph_v1.json>]   # 1·2·3을 차례로 하고, 보류가 있으면 끝에 실패로 끝난다
+    [--graph <commute_graph_v1.json>] [--allow-low-match]
+    # 그래프·dong_score를 먼저 확인하고 1·2·3을 차례로 한 뒤 보고(JSON)를 찍는다. 보류가 있거나,
+    # 아파트 좌표 매칭률이 95% 밑이거나(--allow-low-match로 허용), 점수가 빠진 건물이 있으면
+    # 0이 아닌 종료 코드로 끝난다.
 uv run python -m sari.data.buildings report   # 후보 수·아파트 좌표 매칭률·실패 사유(JSON)
 
 1. load_apartments: OA-15818 단지 목록(아파트 좌표 원천, sari.data.apartments).
 2. load_buildings: rent_stats와 같은 기간의 월세 신규 계약을 건물 키(sari.data.jibun)로 묶어
-   월세 3건 이상(설정값)만 후보로 둔다. 유형이 적재 단위이고 후보 수 급감 가드를 단위마다 건다.
+   월세 3건 이상(설정값)이고 면적 구간 하나라도 3건 이상이라 통계 행이 남는 건물만 후보로 둔다.
+   유형이 적재 단위이고 후보 수 급감 가드를 단위마다 건다.
    아파트는 같은 지번의 OA-15818 단지 좌표를 붙인다(D1). 행정동은 법정동 매핑이 하나면 그 동,
    여러 동이면 좌표가 든 동, 좌표가 없으면 판정하지 않고 후보 동을 모두 남긴다(shared_beop).
 3. compute_building_points: 좌표가 있는 건물만 가까운 역 k개 도보(S2)와 생활편의·교통 점수(S3
-   score_points)를 MAX_POINT_CHUNK 이하 묶음마다 한 트랜잭션으로 계산해 저장한다(점당 약 4ms).
+   score_points)를 MAX_POINT_CHUNK 이하 묶음마다 한 트랜잭션으로 계산해 저장한다.
+   도보 분은 실제 보행 경로가 아니라 직선거리 × 우회계수(1.3) ÷ 보행속도(4.5km/h)로 낸 추정값이다.
    S6b API는 저장된 값만 읽는다.
 
 지번구분(산 여부)은 rent_contract에 열이 없어(S1b) 그 계약월을 적재한 원본 스냅샷
@@ -67,7 +72,8 @@ MIN_CONTRACTS = 3  # D2: 12개월 월세 신규 계약 3건 이상만 후보
 MAX_DROP_SHARE = 0.05
 # 같은 지번 단지 여럿(분양·임대 따로 등록 등)이 이 거리 안이면 가운데 점을 쓴다. 넘으면 모호하다.
 MULTI_COMPLEX_MAX_M = 200
-MAX_POINT_CHUNK = 5000  # 한 트랜잭션에서 점수를 낼 좌표 수 상한(점당 약 4ms → 20초)
+MAX_POINT_CHUNK = 5000  # 한 트랜잭션에서 점수를 낼 좌표 수 상한
+APT_MATCH_TARGET = 0.95  # plan S6a 수락 기준 1(아파트 좌표 매칭률). load는 밑이면 실패한다
 _RENT_SNAPSHOT = re.compile(rf"^raw/{RENT_SOURCE}/\d{{4}}-\d{{2}}-\d{{2}}$")
 
 
@@ -90,6 +96,7 @@ class BuildingLoadResult:
     excluded: dict[str, int]  # 사유 → 뺀 계약 수(unmapped_beop·no_jibun·bad_jibun·lot_kind)
     candidates: dict[str, int]  # 유형 → 후보 건물 수(교체 여부와 상관없이 이번 계산 값)
     below_threshold: dict[str, int]  # 유형 → 계약이 기준 미만이라 뺀 건물 수
+    no_band_stats: dict[str, int]  # 유형 → 계약은 기준 이상이나 기준 이상인 면적 구간이 없어 뺀 수
     replaced: list[str]
     held: list[str]
 
@@ -111,6 +118,7 @@ class _Group:
     housing_type: str
     names: list[str | None] = field(default_factory=list)
     contracts: list[str] = field(default_factory=list)  # natural_key
+    bands: Counter[str] = field(default_factory=Counter)  # 면적 구간 → 계약 수
 
 
 def _require_idle(conn: psycopg.Connection) -> None:
@@ -157,7 +165,8 @@ def _lot_kinds(conn: psycopg.Connection, rent_raw: Path, months: set[str]) -> di
 # ── 계약 → 건물 ─────────────────────────────────────────────
 
 _CONTRACTS = """
-SELECT natural_key, contract_month, beop_cd10, housing_type, jibun_main, jibun_sub, building_name
+SELECT natural_key, contract_month, beop_cd10, housing_type, jibun_main, jibun_sub, building_name,
+       area_band
 FROM rent_contract
 WHERE rent_kind = 'wolse' AND contract_date BETWEEN %(start)s AND %(end)s
   AND housing_type = ANY(%(types)s)
@@ -184,7 +193,7 @@ def _group_contracts(
             " rent_contract와 원본이 어긋났다. 월세(S1b)를 다시 적재한다.",
         )
     groups: dict[str, _Group] = {}
-    for key, _, beop, htype, main, sub, name in mapped:
+    for key, _, beop, htype, main, sub, name, band in mapped:
         try:
             jibun = normalize_jibun(main, sub, san=parse_lot_kind(kinds[key]))
         except JibunError as e:
@@ -193,6 +202,7 @@ def _group_contracts(
         group = groups.setdefault(building_key(beop, jibun, htype), _Group(beop, jibun, htype))
         group.names.append(name)
         group.contracts.append(key)
+        group.bands[band] += 1
     return len(rows), groups, +excluded, beop_names
 
 
@@ -379,7 +389,10 @@ def load_buildings(
                 f"건물 키를 만들지 못한 계약 {dropped}/{total}이 한도 {max_drop_share:.0%}를"
                 f" 넘는다 — {dict(excluded)}",
             )
-        picked = {k: g for k, g in groups.items() if len(g.contracts) >= min_contracts}
+        enough = {k: g for k, g in groups.items() if len(g.contracts) >= min_contracts}
+        # building_stats는 면적 구간마다 min_contracts건 이상만 둔다. 통계 행이 하나도 남지 않는
+        # 건물(예: 1·1·1건)은 가격을 낼 수 없으니 후보로 두지 않고 따로 센다.
+        picked = {k: g for k, g in enough.items() if max(g.bands.values()) >= min_contracts}
         candidates = {t: sum(g.housing_type == t for g in picked.values()) for t in TYPES}
         empty = [t for t, n in candidates.items() if n == 0]
         if empty:  # 서울 전체에 후보가 없는 유형은 없다. 빈 단위를 성공처럼 쓰지 않는다
@@ -392,7 +405,10 @@ def load_buildings(
         excluded=dict(excluded),
         candidates=candidates,
         below_threshold={
-            t: sum(g.housing_type == t for k, g in groups.items() if k not in picked) for t in TYPES
+            t: sum(g.housing_type == t for k, g in groups.items() if k not in enough) for t in TYPES
+        },
+        no_band_stats={
+            t: sum(g.housing_type == t for k, g in enough.items() if k not in picked) for t in TYPES
         },
         replaced=plan.replace,
         held=plan.held,
@@ -420,6 +436,7 @@ def station_points(graph: Graph) -> list[StationPoint]:
 
 
 def _transit_json(t: TransitInputs) -> dict[str, Any]:
+    """walk_min은 직선거리 × 우회계수로 낸 추정 도보 분이다(실제 보행 경로가 아니다)."""
     walk = None if t.nearest_station_m is None else walk_minutes(t.nearest_station_m)
     return {
         "nearest_station_m": t.nearest_station_m,
@@ -483,6 +500,9 @@ def compute_building_points(
     chunk_size: int = MAX_POINT_CHUNK,
 ) -> PointsResult:
     """좌표가 있는 건물의 역 도보·점수를 모두 다시 계산한다. 묶음마다 한 트랜잭션이다.
+
+    building_station_walk.walk_min은 S2 dong_station_walk와 같은 추정값이다: 직선거리 ×
+    우회계수(commute.params.DETOUR_FACTOR) ÷ 보행속도(WALK_SPEED_KMH). 실제 보행 경로가 아니다.
 
     건물 잠금(세션)을 쥐고 돌아 건물 적재·다른 점수 계산과 겹치지 않는다. 쥐지 못하면 RuntimeError.
     입력(그래프 역, dong_score)이 없으면 아무것도 바꾸기 전에 ValueError다. 묶음마다 그 건물의
@@ -590,27 +610,56 @@ def building_report(conn: psycopg.Connection) -> BuildingReport:
 
 
 def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
-    """단지 → 건물 → 역 도보·점수. 보류(LoadHeldError)가 있어도 다음 단계를 마저 하고(다시 쓴
-    아파트의 점수가 비지 않게) 끝에 실패로 올린다. 다른 오류는 바로 멈춘다."""
+    """그래프·dong_score 확인 → 단지 → 건물 → 역 도보·점수 → 보고 출력(JSON).
+
+    건물을 다시 쓰면 CASCADE로 역 도보·점수가 지워지므로, 점수 단계가 못 돌 입력(그래프 파일,
+    dong_score)은 아무것도 쓰기 전에 확인한다. 보류(LoadHeldError)가 있어도 다음 단계를 마저 하고
+    (다시 쓴 아파트의 점수가 비지 않게) 끝에 실패로 올린다. 다른 오류는 바로 멈춘다. 보류가 없어도
+    아파트 좌표 매칭률이 APT_MATCH_TARGET 밑이거나(--allow-low-match면 허용) 점수가 빠진 건물이
+    있으면 SystemExit(종료 코드 1)다.
+    """
+    graph, graph_sha256 = load_graph(args.graph), file_sha256(args.graph)
+    if not graph.stations:
+        raise ValueError(f"그래프에 역이 없다: {args.graph}")
+    _require_idle(conn)
+    with conn.transaction():
+        (dong_scores,) = fetch_one(conn, "SELECT count(*) FROM dong_score")
+    if not dong_scores:
+        raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
     held: list[LoadHeldError] = []
     try:
         load_apartments(conn, args.apt, max_bad_share=args.max_bad_share)
     except LoadHeldError as e:  # 직전 단지 목록으로 계속한다
         held.append(e)
     try:
-        load_buildings(
+        result = load_buildings(
             conn,
             args.rent_raw,
             min_contracts=args.min_contracts,
             max_drop_share=args.max_drop_share,
         )
-    except LoadHeldError as e:  # 보류 유형은 직전 그대로, 나머지는 커밋됐다
+    except BuildingHeldError as e:  # 보류 유형은 직전 그대로, 나머지는 커밋됐다
         held.append(e)
-    compute_building_points(
-        conn, load_graph(args.graph), file_sha256(args.graph), chunk_size=args.chunk_size
-    )
+        result = e.result
+    compute_building_points(conn, graph, graph_sha256, chunk_size=args.chunk_size)
+    with conn.transaction():
+        report = building_report(conn)
+    out = {"load": asdict(result), "report": asdict(report)}
+    print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
     if held:
         raise LoadHeldError("; ".join(str(e) for e in held))
+    problems = []
+    rate = report.apartment_match_rate
+    if not args.allow_low_match and (rate is None or rate < APT_MATCH_TARGET):
+        shown = "없음" if rate is None else f"{rate:.1%}"
+        problems.append(
+            f"아파트 좌표 매칭률 {shown}이 목표 {APT_MATCH_TARGET:.0%} 밑이다"
+            " (apartment_misses를 확인하고, 받아들이면 --allow-low-match)"
+        )
+    if report.points_missing:
+        problems.append(f"좌표는 있는데 점수가 빠진 건물 points_missing={report.points_missing}")
+    if problems:
+        raise SystemExit("; ".join(problems))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -624,6 +673,11 @@ def main(argv: list[str] | None = None) -> None:
     p_load.add_argument("--max-drop-share", type=float, default=MAX_DROP_SHARE)
     p_load.add_argument("--max-bad-share", type=float, default=MAX_BAD_SHARE)
     p_load.add_argument("--chunk-size", type=int, default=MAX_POINT_CHUNK)
+    p_load.add_argument(
+        "--allow-low-match",
+        action="store_true",
+        help="아파트 좌표 매칭률이 95%% 밑이어도 성공으로 끝낸다(보고는 찍는다)",
+    )
     sub.add_parser("report")
     args = parser.parse_args(argv)
     # 보류·오류는 잡지 않아 `python -m`이 종료 코드 1로 끝난다(rent.py와 같다).

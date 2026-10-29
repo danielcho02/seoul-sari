@@ -110,11 +110,12 @@ def world_contracts() -> list[dict]:
     # A1: 본번·부번 표기가 셋 다 다르지만 한 건물이다.
     for main, sub, rent in [("0012", "0003", 90), ("12", "3", 100), ("012", "03", 110)]:
         rows.append(contract(CHEONGUN, APT, main, sub, name="청운아파트", rent=rent))
-    # A2: 면적 구간 셋(3·1·1건). 모든 동 × 구간의 S1b 'all' 값도 이 계약으로 생긴다.
+    # A2: 면적 구간 셋(4·1·1건). 모든 동 × 구간의 S1b 'all' 값도 이 계약으로 생긴다.
     a2 = [
         ("25", 80, 5000),
         ("25", 90, 6000),
         ("25", 100, 7000),
+        ("25", 110, 7000),
         ("45", 120, 8000),
         ("84", 150, 10000),
     ]
@@ -154,7 +155,9 @@ def world_contracts() -> list[dict]:
     ]
     rows += [contract(SOGONG, ROW, "0008", "0000", name="팔빌라") for _ in range(2)]  # R5
     rows.append(contract(SOGONG, ROW, "0008", "0000", name="팔빌라", day="20250815"))
-    rows += [contract(SOGONG, ROW, "0010", "0000", name="십빌라", area=a) for a in ("25", "45", "84")]
+    rows += [
+        contract(SOGONG, ROW, "0010", "0000", name="십빌라", area=a) for a in ("25", "45", "84")
+    ]
     rows += [contract(SOGONG, DET, "0009", "0000") for _ in range(3)]  # 단독다가구
     return rows
 
