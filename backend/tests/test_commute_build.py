@@ -340,9 +340,10 @@ def test_one_way_loop_is_not_ridden_backwards():
     graph = parse_graph(graph_dict)
     walks = {"d": DongWalk(37.6062, 126.9225, (("2613", 1.0),), 0.0)}
     result = commute_minutes(graph, 37.5986, 126.9156, walks).dongs["d"]
-    # 도보 1 + 기본 대기 3(배차 없음) + 역촌→불광→구산→응암 6. 거꾸로 타면 1 + 3 + 2 = 6분이 나온다.
+    # 도보 1 + 대기 + 역촌→불광→구산→응암 6분. 거꾸로 타면 역촌→응암 2분이라 4분 짧게 나온다.
+    wait = graph.lines["6호선"].wait_min
     assert result.mode == "subway"
-    assert result.minutes == pytest.approx(1 + 3 + 6)
+    assert result.minutes == pytest.approx(1 + wait + 6)
 
 
 def test_loop_closure_shorter_than_the_measured_path_is_kept_and_reported():
