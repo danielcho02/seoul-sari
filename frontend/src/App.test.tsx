@@ -6,7 +6,7 @@ import guRaw from '../public/data/gu_20260701.geojson?raw'
 import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
 import { createMockRecommend, mockClient, recommendNow, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
-import type { AreaClient, RecommendAreas } from './api/types'
+import type { AreaClient, AreaRequest, RecommendAreas } from './api/types'
 import { projectDongs, type DongCollection } from './lib/geo'
 import { focusBox, routeFocusBox } from './lib/mapFocus'
 
@@ -537,6 +537,100 @@ describe('request states', () => {
     const relax = await screen.findByRole('group', { name: '조건 넓히기' })
     await waitFor(() => expect(within(relax).getByRole('button', { name: '조건 바꾸기' })).toBeInTheDocument())
     expect(relax).not.toHaveTextContent('→')
+  })
+
+  // 후보 수를 손으로 풀어 주는 countCandidates. 부를 때마다 요청·신호·풀기 함수를 남긴다.
+  function deferredCount() {
+    const calls: { request: AreaRequest; signal?: AbortSignal; resolve: (n: number) => void }[] = []
+    const countCandidates = vi.fn(
+      (request: AreaRequest, signal?: AbortSignal) => new Promise<number>((resolve) => calls.push({ request, signal, resolve })),
+    )
+    return { calls, countCandidates }
+  }
+
+  it('counts the chips once per landed result, not on every edit in the sheet', async () => {
+    const recommend = vi.fn(createMockRecommend(0))
+    const countCandidates = vi.fn(async () => 7)
+    const { user } = setup(recommend, { countCandidates })
+    await search(user, { ...P1, commute: '10' })
+    await waitFor(() => expect(countCandidates).toHaveBeenCalled())
+    const perResult = countCandidates.mock.calls.length
+
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기: / }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
+    await user.clear(rent)
+    await user.type(rent, '61')
+    // 타자 사이(디바운스 전)에는 세지 않는다. 새 결과가 오면 그 결과로 한 번 센다.
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(countCandidates).toHaveBeenCalledTimes(perResult * 2))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(countCandidates).toHaveBeenCalledTimes(perResult * 2)
+    // 센 조건은 결과를 낸 요청(월세 61)에서 넓힌 것이다.
+    expect(countCandidates.mock.calls.at(-1)![0].budget.max_rent).toBeGreaterThanOrEqual(61)
+  })
+
+  it('drops chips counted for an older result and aborts their counts', async () => {
+    const recommend = vi.fn(createMockRecommend(0))
+    const { calls, countCandidates } = deferredCount()
+    const { user } = setup(recommend, { countCandidates })
+    await search(user, { ...P1, commute: '10' })
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0))
+    const first = [...calls]
+
+    // 첫 묶음을 풀기 전에 조건을 바꿔 새 결과를 받는다.
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기: / }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
+    await user.clear(rent)
+    await user.type(rent, '61')
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(calls.length).toBeGreaterThan(first.length))
+    for (const c of first) expect(c.signal?.aborted).toBe(true)
+
+    await act(async () => first.forEach((c) => c.resolve(99)))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.queryByText(/99곳/)).not.toBeInTheDocument()
+
+    await act(async () => calls.slice(first.length).forEach((c) => c.resolve(5)))
+    await waitFor(() => expect(within(screen.getByRole('group', { name: '조건 넓히기' })).getAllByRole('button')[0]).toHaveTextContent('→ 5곳'))
+    expect(screen.queryByText(/99곳/)).not.toBeInTheDocument()
+  })
+
+  it('does not drop keyboard focus to the page when the chips arrive in the empty state', async () => {
+    const { calls, countCandidates } = deferredCount()
+    const { user } = setup(undefined, { countCandidates })
+    await search(user, { ...P1, commute: '10' })
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0))
+    const relax = screen.getByRole('group', { name: '조건 넓히기' })
+    // 세는 동안 잡을 수 있는 버튼이 있으면 거기에 초점을 둔다(사용자가 Tab으로 간 상황).
+    within(relax).queryByRole('button', { name: '조건 바꾸기' })?.focus()
+    await act(async () => calls.forEach((c) => c.resolve(7)))
+    await waitFor(() => expect(within(relax).getAllByRole('button')[0]).toHaveTextContent('→ 7곳'))
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('shows 조건 바꾸기 only after the counts settle with no chip', async () => {
+    const { calls, countCandidates } = deferredCount()
+    const { user } = setup(undefined, { countCandidates })
+    await search(user, { ...P1, commute: '10' })
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0))
+    const relax = screen.getByRole('group', { name: '조건 넓히기' })
+    expect(within(relax).queryByRole('button', { name: '조건 바꾸기' })).not.toBeInTheDocument()
+    await act(async () => calls.forEach((c) => c.resolve(0)))
+    expect(await within(relax).findByRole('button', { name: '조건 바꾸기' })).toBeInTheDocument()
+  })
+
+  it('logs a failure inside the relaxation step and keeps the chips hidden', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const countCandidates = vi.fn(() => {
+      throw new Error('동기 오류')
+    }) as unknown as AreaClient['countCandidates']
+    const { user } = setup(undefined, { countCandidates })
+    await search(user, { ...P1, commute: '10' })
+    await waitFor(() => expect(error).toHaveBeenCalled())
+    expect(screen.getByRole('group', { name: '조건 넓히기' })).not.toHaveTextContent('→')
+    error.mockRestore()
   })
 
   it('shows the same suggestions under a short list (1–2 areas)', async () => {
