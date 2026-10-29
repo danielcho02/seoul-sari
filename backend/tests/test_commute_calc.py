@@ -124,7 +124,10 @@ def test_unreachable_destination_beyond_walk_cap_is_unreachable():
     assert 9 * W > params.MAX_WALK_ONLY_MIN
     assert result.minutes == math.inf
     assert result.transfers == 0
+    assert result.mode == "unreachable"
+    assert batch.unreachable == 1  # API meta에 싣는 도달 불가 동 수
     assert batch.dest_far_from_station is False  # 목적지 옆에는 역(D)이 있다
+    assert route_legs(graph, batch, ["d"]) == {"d": []}  # 경로가 없다
 
 
 def test_unreachable_destination_within_walk_cap_walks():
@@ -134,10 +137,12 @@ def test_unreachable_destination_within_walk_cap_walks():
         {"1": 4, "2": 4},
     )
 
-    result = _one(graph, 9, _dong(8, ("A", 2.0)))  # A는 닿지 않지만 도보 1W ≈ 17분은 상한 안이다
+    batch = commute_minutes(graph, _lat(9), LNG, {"d": _dong(8, ("A", 2.0))})
+    result = batch.dongs["d"]  # A는 닿지 않지만 도보 1W ≈ 17분은 상한 안이다
 
     assert result.minutes == pytest.approx(1 * W)
     assert result.mode == "walk_only"
+    assert batch.unreachable == 0
 
 
 def test_long_walk_over_cap_loses_to_slower_subway():
