@@ -22,13 +22,19 @@ from sari.data.amenity import (
     MAX_DROP_SHARE,
     SBIZ_SOURCE,
     category_of,
-    load_amenity,
     load_bus_stops,
     main,
     parse_bus_stops,
     parse_sbiz,
 )
+from sari.data.amenity import load_amenity as strict_load_amenity
 from sari.db.migrate import ensure_login_role
+
+
+def load_amenity(conn, folder, **kwargs):
+    """대부분의 테스트는 6개 카테고리 중 일부만 있는 작은 파일로 다른 동작을 본다.
+    첫 적재 0행 카테고리 관문은 strict_load_amenity로 따로 시험한다."""
+    return strict_load_amenity(conn, folder, **{"allow_empty_category": True, **kwargs})
 
 
 @pytest.mark.parametrize(
@@ -252,6 +258,30 @@ def test_first_load_succeeds_when_most_rows_are_valid_out_of_scope_codes(migrate
     assert sum(result.loaded.values()) == 4
 
 
+def test_first_load_fails_when_a_category_has_no_rows(migrated_db, tmp_path):
+    # 첫 적재에 0행으로 기록된 카테고리는 다음 적재부터 급감 가드(before=0)가 지키지 못한다.
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        with pytest.raises(ValueError, match="supermarket, clinic, pharmacy"):
+            strict_load_amenity(conn, _sbiz_snapshot(tmp_path))  # 편의점·카페·식당만 있다
+        written = conn.execute(
+            "SELECT (SELECT count(*) FROM amenity), (SELECT count(*) FROM load_unit)"
+        ).fetchone()
+
+    assert written == (0, 0)
+
+
+def test_cli_allows_empty_category_only_with_explicit_flag(migrated_db, tmp_path, monkeypatch):
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    folder = str(_sbiz_snapshot(tmp_path))
+    with pytest.raises(ValueError, match="--allow-empty-category"):
+        main(["load-amenity", folder])
+    assert main(["load-amenity", folder, "--allow-empty-category"]) is None  # 종료 코드 0
+    assert len(_committed_names(migrated_db)) == 3
+
+
 def test_load_warns_for_categories_without_incoming_rows(migrated_db, tmp_path, caplog):
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
@@ -429,7 +459,8 @@ def test_cli_exits_non_zero_when_a_category_is_held(migrated_db, tmp_path, monke
     dirty = str(_sbiz_snapshot(tmp_path, SBIZ_ROWS))
     with pytest.raises(ValueError, match="버린 행"):  # 기본 한도 5%에 걸린다
         main(["load-amenity", dirty])
-    assert main(["load-amenity", dirty, "--max-drop-share", "1"]) is None  # 종료 코드 0
+    # 첫 적재라 0행 카테고리(슈퍼·병의원·약국)도 명시적으로 허용한다.
+    assert main(["load-amenity", dirty, "--max-drop-share", "1", "--allow-empty-category"]) is None
 
     rows = [["s2", "카페B2", "I21201", "127.00", "37.58"]]  # 편의점·식당 보류, 카페 교체
     with pytest.raises(SystemExit) as exit_info:
