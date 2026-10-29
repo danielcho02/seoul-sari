@@ -4,6 +4,7 @@ import csv
 import dataclasses
 import json
 import re
+import subprocess
 from collections import Counter
 
 import psycopg
@@ -23,7 +24,8 @@ from sari.eval.protocol import Settings
 GRAPH = fx.build_graph()
 COMMUTE = CommuteData(GRAPH, fx.build_dong_walk(GRAPH))
 HELD = 2**40 + 99  # 검증용 시드(합성)
-FIXTURE_DESTINATIONS = ["서울대입구", "강남", "광화문", "교대", "사당"]
+# 강남은 검증용 묶음이다. 교대(강남에서 약 1.3km)는 검증용과 2km 규칙에 걸려 넣지 않는다.
+FIXTURE_DESTINATIONS = ["서울대입구", "강남", "광화문", "낙성대", "사당"]
 SETTINGS = Settings(
     rate_pct={"le33": 6.0, "33to60": 5.0, "gt60": 4.0},
     rate_month="2026-07",
@@ -308,13 +310,41 @@ def test_tuning_runs_are_not_logged(cli):
 
 
 def test_git_sha_is_the_commit_or_unknown_without_git(monkeypatch):
-    assert run.git_sha() == "unknown" or re.fullmatch("[0-9a-f]{40}", run.git_sha())
+    assert run.git_sha() == "unknown" or re.fullmatch("[0-9a-f]{40}(-dirty)?", run.git_sha())
 
     def no_git(*args, **kwargs):
         raise FileNotFoundError("git")
 
     monkeypatch.setattr(run.subprocess, "run", no_git)
     assert run.git_sha() == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("porcelain", "expected"), [("", "a" * 40), (" M x.py\n", "a" * 40 + "-dirty")]
+)
+def test_git_sha_marks_a_dirty_tree(monkeypatch, porcelain, expected):
+    def fake_git(args, **kwargs):
+        out = porcelain if "status" in args else "a" * 40 + "\n"
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(run.subprocess, "run", fake_git)
+    assert run.git_sha() == expected
+
+
+def test_an_overlapping_heldout_run_is_refused_before_computing(cli, monkeypatch):
+    # 다른 실행이 이미 시작해 표식을 만들었으면(아직 기록 전) 계산 전에 멈춘다.
+    marker = cli / f"heldout-{seed_digest(HELD)}.started"
+    marker.write_text("", encoding="utf-8")
+    monkeypatch.setattr(run, "evaluate", lambda *a: 1 / 0)  # 계산까지 가면 실패한다
+
+    with pytest.raises(SystemExit, match="한 번만"):
+        run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "c")])
+    assert not (cli / "c").exists()
+
+
+def test_a_heldout_run_leaves_its_start_marker(cli):
+    assert run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "d")]) == 0
+    assert (cli / f"heldout-{seed_digest(HELD)}.started").exists()
 
 
 def test_cli_refuses_to_run_with_empty_placeholders(cli, monkeypatch):

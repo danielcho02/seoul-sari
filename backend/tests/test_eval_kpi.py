@@ -218,6 +218,7 @@ def test_decisions_follow_the_preregistered_rules():
     assert summary["settings"]["weights"] == protocol.ENGINE_WEIGHTS
     # 계획서 2.2가 조정하라고 한 엔진 값을 결과물에서 감사할 수 있게 남긴다.
     assert summary["settings"]["min_budget_share"] == MIN_BUDGET_SHARE
+    assert summary["settings"]["commute_proxy_kmh"] == COMMUTE_PROXY_KMH
 
 
 def test_no_pairs_gives_no_ci_and_no_decision():
