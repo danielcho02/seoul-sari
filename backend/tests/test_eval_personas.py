@@ -2,13 +2,16 @@
 
 import dataclasses
 import hashlib
+import os
 import re
 from collections import Counter
+from pathlib import Path
 
 import pytest
 import s4_fixtures as fx
 
-from sari.commute.graph import parse_graph
+from sari.commute.build import DEFAULT_OUT
+from sari.commute.graph import load_graph, parse_graph
 from sari.commute.sources import normalize_name
 from sari.eval import protocol
 from sari.eval.personas import (
@@ -16,6 +19,7 @@ from sari.eval.personas import (
     Persona,
     generate,
     heldout_destinations,
+    min_split_gap_km,
     resolve_destinations,
     seed_digest,
 )
@@ -62,14 +66,45 @@ def test_destinations_are_spread_evenly():
     assert sorted(counts.values()) == [3, 4]
 
 
-def test_every_third_destination_is_reserved_for_the_heldout_split():
-    # 목적지 순서의 3·6·9…번째는 검증용 전용이라 조정용 페르소나에 나오지 않는다.
+def test_heldout_destinations_are_whole_spatial_clusters():
+    # 목적지를 이름 붙인 공간 묶음으로 나누고 묶음째 검증용으로 뗀다(약 1/3).
+    names = [n for cluster in protocol.DESTINATION_CLUSTERS.values() for n in cluster]
+    assert sorted(names) == sorted(protocol.DESTINATIONS)  # 30곳이 빠짐·겹침 없이 묶음에 든다
+    held = {n for c in protocol.HELDOUT_CLUSTERS for n in protocol.DESTINATION_CLUSTERS[c]}
+    assert len(held) == 10
+
+    # DESTS = 서울대입구(서남권), 강남(강남 묶음, 검증용), 광화문(도심)
     tuning = {p.station for p in _make(n=40)}
     heldout = {p.station for p in _make("heldout", seed=HELD, n=40, heldout=seed_digest(HELD))}
+    assert tuning == {DESTS[0].id, DESTS[2].id}
+    assert heldout == {DESTS[1].id}
+    assert [d.id for d in heldout_destinations(DESTS)] == [DESTS[1].id]
 
-    assert tuning == {DESTS[0].id, DESTS[1].id}
-    assert heldout == {DESTS[2].id}
-    assert [d.id for d in heldout_destinations(DESTS)] == [DESTS[2].id]
+
+def test_a_heldout_station_too_close_to_a_tuning_station_stops_generation():
+    # 성수(조정용)를 강남(검증용)에서 약 0.6km에 두면 조정이 검증용 이웃을 사실상 조정한다.
+    graph = _graph(
+        [
+            {"id": "GN", "name": "강남", "lat": 37.4979, "lng": 127.0276, "lines": ["2"]},
+            {"id": "SS", "name": "성수", "lat": 37.5030, "lng": 127.0300, "lines": ["2"]},
+            {"id": "SNU", "name": "서울대입구", "lat": 37.4812, "lng": 126.9527, "lines": ["2"]},
+        ]
+    )
+    dests = resolve_destinations(graph, ["강남", "성수", "서울대입구"])
+
+    with pytest.raises(ValueError, match="2.0km"):
+        generate("tuning", 1, 5, dests, BUDGETS, (30,), heldout_sha256=None)
+
+
+def test_real_destinations_keep_heldout_stations_far_from_tuning_stations():
+    # 좌표는 기억이 아니라 저장소가 만든 통근 그래프(역사마스터 OA-21232)에서 읽는다.
+    path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
+    if not path.exists():
+        pytest.skip(f"실데이터 통근 그래프가 없다({path}). 실행기(generate)가 같은 검사로 멈춘다")
+    graph = load_graph(path)
+    dests = resolve_destinations(graph, protocol.DESTINATIONS)
+
+    assert min_split_gap_km(dests) >= protocol.HELDOUT_MIN_GAP_KM
 
 
 def test_ids_are_unique_and_name_the_split():
