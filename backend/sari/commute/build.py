@@ -3,17 +3,21 @@
 uv run python -m sari.commute.build <스냅샷 폴더...> --out data/derived/commute_graph_v1.json
     [--dong-walk]   # DATABASE_URL의 adm_dong 대표점으로 dong_station_walk_v1.json도 만든다
     [--min-stations N --min-lines N --min-edges N]   # 최소 개수(기본값은 Minimums)
+    [--allow-gaps]  # 보고의 gaps(커버리지 공백)를 알고도 쓴다. 허용한 항목은 stderr에 찍는다
 
-보고의 failures가 비어 있지 않으면(최소 개수 미달, 고립 역, 역사마스터와 맞지 않는 역간 소요시간
-행) 종료 코드 1이고 파일을 쓰지 않는다. API는 load_dong_walk에 지금 그래프 파일의 file_sha256과
-adm_dong 대표점을 넘긴다. 어느 쪽이든 만들 때와 다르면 StaleDongWalkError다.
+보고의 failures(최소 개수 미달, 고립 역, 역사마스터와 맞지 않는 역간 소요시간 행)나 gaps(간선 없는
+노선, 시간표 없는 역, 역사마스터에 없는 시간표 역, 의심스러운 역간 소요시간, 열차 간선이 없거나 끊긴
+승강장)가 있으면 종료 코드 1이고 파일을 쓰지 않는다. gaps는 --allow-gaps로만 넘긴다.
+API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대표점을 넘긴다.
+어느 쪽이든 만들 때와 다르면 StaleDongWalkError다.
 
 - 역: 역사마스터(전 노선)가 기준이다. 환승역 하나로 묶는 규칙은 셋이다. 같은 역명(괄호·"역"
   제거)이고 300m 안, 이름이 다른 알려진 환승역(TRANSFER_ALIASES)이고 1km 안, 다른 노선이고
   100m 안. 묶은 쌍과 규칙은 보고에 남긴다. 환승 도보는 graph.py 기본값(params)을 쓴다.
 - 간선: 1~8호선 서울교통공사 구간은 역간 소요시간(15057802)의 분·km를 쓴다. 나머지(코레일 1호선
   구간, 9호선, 신분당선 등)는 평일 07~09시 일반열차의 연속 정차 시각 차이의 중앙값이고, km는
-  두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다.
+  두 역 좌표의 직선거리 근사다. 급행은 MVP에서 뺀다. 시간표 구간의 시간이 같은 노선 측정
+  경로의 SKIP_PAIR_PATH_RATIO배 이상이면 건너뛴 쌍으로 버리고, 더 짧으면 빠진 구간으로 채운다.
 - 대기: 노선별 평일 07~09시 역·방향별 배차간격 중앙값의 중앙값을 headway_min으로 넣는다
   (graph.py가 그 절반을 대기로 쓴다).
 - 서울교통공사 역 좌표(15099316)는 역사마스터 좌표와 대조만 하고 보고한다.
@@ -21,9 +25,12 @@ adm_dong 대표점을 넘긴다. 어느 쪽이든 만들 때와 다르면 StaleD
 
 import argparse
 import hashlib
+import heapq
 import json
+import math
 import os
 import statistics
+import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
@@ -35,8 +42,9 @@ import psycopg
 
 from sari.commute.calc import DongWalk, dong_station_walk, haversine_km
 from sari.commute.graph import GRAPH_VERSION, Graph, isolated_stations, parse_graph
-from sari.commute.params import NEAREST_K
+from sari.commute.params import NEAREST_K, SKIP_PAIR_PATH_RATIO
 from sari.commute.sources import (
+    FRONTEND_LINE_IDS,
     CoordRow,
     IntervalRow,
     MasterRow,
@@ -59,6 +67,9 @@ TRANSFER_ALIASES = {
 }
 # 역간 소요시간 행 순서 가정 점검: 직선거리 > 적힌 km × 배수 + 여유면 보고한다.
 INTERVAL_SUSPECT_FACTOR, INTERVAL_SUSPECT_SLACK_KM = 2.0, 0.3
+# 역간 소요시간 단위 점검(km/분 → km/h). 도시철도 역간 평균은 정차 포함 25~50km/h쯤이라 이 범위를
+# 벗어나면 초·분이나 km·m를 바꿔 읽었을 가능성이 크다.
+INTERVAL_SPEED_KMH = (15.0, 80.0)
 COORD_TOLERANCE_M = 200  # 두 원천의 역 좌표 차이 허용치(큰 역은 출입구·역사 중심이 다르다)
 MORNING = (7 * 60, 9 * 60)  # 평일 출근 시간대 [07:00, 09:00)
 SEOUL_BBOX = (37.413, 37.715, 126.734, 127.270)  # 서울시 경계 상자(위도·경도 최소·최대)
@@ -114,14 +125,28 @@ class BuildReport:
     near_unmerged: list[tuple[str, str, float]]
     # 간선이 하나도 없는 노선(역간 소요시간·시간표 없음) → 그 노선 역 (코드, 이름)
     uncovered_lines: dict[str, list[tuple[str, str]]]
-    # 역간 소요시간 구간 중 좌표 직선거리가 적힌 km보다 훨씬 긴 것(행 순서 가정이 깨졌을 수 있다)
-    interval_suspect: list[tuple[str, str, str, float, float]]  # (노선, 역, 역, km, 직선 km)
+    # 역간 소요시간 구간 중 좌표 직선거리가 적힌 km보다 훨씬 길거나(행 순서 가정이 깨졌을 수 있다)
+    # 속도가 INTERVAL_SPEED_KMH 밖인 것(단위를 잘못 읽었을 수 있다).
+    # (노선, 역, 역, km, 직선 km, km/h)
+    interval_suspect: list[tuple[str, str, str, float, float, float]]
+    # 버린 시간표 구간 (노선, 역, 역): 같은 노선 측정 경로를 다시 덮는 건너뛴 쌍
+    timetable_skipped: list[tuple[str, str, str]]
+    # 측정 경로보다 훨씬 짧아 간선으로 채운 시간표 구간(측정 자료에 빠진 구간, 순환선 닫는 구간 등)
+    timetable_filled: list[tuple[str, str, str]]
+    # 같은 환승역으로 묶여 버린 같은 노선 구간 (노선, 역, 역)
+    self_edges: list[tuple[str, str, str]]
+    # 열차 간선이 하나도 없거나 가장 큰 연결 성분 밖인 승강장 "환승역 id:노선"
+    disconnected_platforms: list[str]
+    # 프런트 노선 id가 아닌 노선(기본 색으로 그려진다). 표기를 sources.LINE_ALIASES에 더한다.
+    unmapped_lines: list[str]
     # 그래프를 쓰지 않을 이유(최소 개수 미달, 고립 역, 맞지 않는 역간 소요시간 행). 비어야 ok.
     failures: list[str]
+    # 커버리지 공백(위 gaps 다섯 종류). 비어야 ok이고, CLI는 --allow-gaps일 때만 알고도 쓴다.
+    gaps: list[str]
 
     @property
     def ok(self) -> bool:
-        return not self.failures
+        return not self.failures and not self.gaps
 
 
 def _meters(a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> float:
@@ -269,10 +294,12 @@ def _index(master: list[MasterRow]) -> tuple[dict[str, MasterRow], dict[tuple[st
     code_of: dict[tuple[str, str], str] = {}
     for r in master:
         key = (r.line, normalize_name(r.name))
-        if r.code in by_code or key in code_of:
-            raise ValueError(f"역사마스터 중복: {r.code} {r.line} {r.name}")
+        if r.code in by_code:
+            raise ValueError(f"역사마스터 역 코드 중복: {r.code} {r.line} {r.name}")
         by_code[r.code] = r
-        code_of[key] = r.code
+        # 같은 역이 두 법정 노선(예: 경의선·중앙선)에 있으면 같은 노선 id로 모인다.
+        # 첫 코드로 대조하고, 나머지는 같은 이름 규칙으로 같은 환승역에 묶인다.
+        code_of.setdefault(key, r.code)
     return by_code, code_of
 
 
@@ -285,18 +312,25 @@ def _edge_list(
     segments: Mapping[Segment, tuple[float, float | None]],
     by_code: Mapping[str, MasterRow],
     complex_of: Mapping[str, str],
-) -> tuple[list[dict[str, Any]], list[tuple[str, str, str, float, float]]]:
-    edges, suspect = [], []
+) -> tuple[list[dict[str, Any]], list[tuple[Any, ...]], list[tuple[str, str, str]]]:
+    """→ (간선, 의심스러운 역간 소요시간 구간, 한 환승역 안이라 버린 구간)."""
+    edges, suspect, self_edges = [], [], []
+    lo_kmh, hi_kmh = INTERVAL_SPEED_KMH
     for (line, a, b), (minutes, km) in sorted(segments.items()):
         src, dst = complex_of[a], complex_of[b]
         straight = haversine_km(by_code[a].lat, by_code[a].lng, by_code[b].lat, by_code[b].lng)
         if km is None:  # 시간표 구간: 좌표 직선거리 근사
             km = straight
-        elif straight > km * INTERVAL_SUSPECT_FACTOR + INTERVAL_SUSPECT_SLACK_KM:
-            suspect.append((line, a, b, km, round(straight, 3)))
+        else:
+            kmh = km / minutes * 60 if minutes > 0 else math.inf
+            too_long = straight > km * INTERVAL_SUSPECT_FACTOR + INTERVAL_SUSPECT_SLACK_KM
+            if too_long or not lo_kmh <= kmh <= hi_kmh:
+                suspect.append((line, a, b, km, round(straight, 3), round(kmh, 3)))
         if src != dst:
             edges.append({"from": src, "to": dst, "line": line, "minutes": minutes, "km": km})
-    return edges, suspect
+        else:
+            self_edges.append((line, a, b))
+    return edges, suspect, self_edges
 
 
 def _station_list(
@@ -336,6 +370,74 @@ def _failures(
     return failures
 
 
+def _gaps(fields: Mapping[str, Any]) -> list[str]:
+    checks = {
+        "간선이 없는 노선": sorted(fields["uncovered_lines"]),
+        "시간표·역간 소요시간이 없는 역": fields["stations_without_timetable"],
+        "역사마스터에 없는 시간표 역": fields["unknown_timetable_stations"],
+        "의심스러운 역간 소요시간 구간": fields["interval_suspect"],
+        "열차 간선이 없거나 끊긴 승강장": fields["disconnected_platforms"],
+    }
+    return [f"{what}: {len(items)}개 {items[:10]}" for what, items in checks.items() if items]
+
+
+def _measured_path_minutes(
+    measured: Mapping[Segment, tuple[float, float]], line: str, a: str, b: str
+) -> float:
+    """같은 노선 역간 소요시간 구간만 따라 a → b 최단 분(다익스트라). 이어지지 않으면 inf."""
+    adj: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for (seg_line, x, y), (minutes, _) in measured.items():
+        if seg_line == line:
+            adj[x].append((y, minutes))
+            adj[y].append((x, minutes))
+    best = {a: 0.0}
+    heap = [(0.0, a)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if u == b:
+            return d
+        if d > best[u]:
+            continue
+        for v, w in adj[u]:
+            if d + w < best.get(v, math.inf):
+                best[v] = d + w
+                heapq.heappush(heap, (d + w, v))
+    return math.inf
+
+
+def disconnected_platforms(graph: Graph) -> list[str]:
+    """승강장(환승역, 노선) 중 열차 간선이 없거나 가장 큰 연결 성분 밖인 것.
+
+    역 단위 고립 검사는 환승역에 붙은 빈 노선(시간표 없음)을 못 잡는다. 승강장 단위로 본다.
+    """
+    neighbors: list[set[int]] = [set() for _ in graph.nodes]
+    rides = [False] * len(graph.nodes)
+    for v, incoming in enumerate(graph.reverse_adj):
+        for u, _, transfers in incoming:
+            neighbors[u].add(v)
+            neighbors[v].add(u)
+            if transfers == 0:
+                rides[u] = rides[v] = True
+    seen: set[int] = set()
+    main: set[int] = set()
+    for start in range(len(graph.nodes)):
+        if start in seen:
+            continue
+        component, stack = {start}, [start]
+        while stack:
+            for nxt in neighbors[stack.pop()] - component:
+                component.add(nxt)
+                stack.append(nxt)
+        seen |= component
+        if len(component) > len(main):
+            main = component
+    return sorted(
+        f"{sid}:{line}"
+        for i, (sid, line) in enumerate(graph.nodes)
+        if not rides[i] or i not in main
+    )
+
+
 DEFAULT_MINIMUMS = Minimums()
 
 
@@ -353,14 +455,24 @@ def build_graph(
 
     measured, interval_unmatched = interval_edges(intervals, code_of)
     covered = {code for _, a, b in measured for code in (a, b)}
-    # 양 끝이 모두 역간 소요시간에 있는 역이면 그 자료만 쓴다(시간표의 건너뛴 쌍을 막는다).
+    timetable = timetable_minutes(stops, line_of)
+    # 측정 자료에 없는 시간표 쌍을 같은 노선 측정 구간의 최단 경로와 비교한다. 시간이 그 경로의
+    # SKIP_PAIR_PATH_RATIO 이상이면 같은 길을 다시 덮는 건너뛴 쌍(중간 역 시간표 누락·급행)이라
+    # 버리고, 더 짧으면 측정 자료에 빠진 구간(순환선의 닫는 구간 등)이라 간선으로 남긴다.
+    # 측정 경로가 없으면 그냥 시간표 간선이다. 측정 구간 자체는 아래에서 덮는다.
+    skipped, filled = [], []
+    for seg, minutes in sorted(timetable.items()):
+        if seg in measured:
+            continue
+        path = _measured_path_minutes(measured, *seg)
+        if path == math.inf:
+            continue
+        (skipped if minutes >= SKIP_PAIR_PATH_RATIO * path else filled).append(seg)
     segments: dict[Segment, tuple[float, float | None]] = {
-        seg: (minutes, None)
-        for seg, minutes in timetable_minutes(stops, line_of).items()
-        if not (seg[1] in covered and seg[2] in covered)
+        seg: (minutes, None) for seg, minutes in timetable.items() if seg not in skipped
     }
     segments.update(measured)
-    edges, suspect = _edge_list(segments, by_code, complex_of)
+    edges, suspect, self_edges = _edge_list(segments, by_code, complex_of)
     stations = _station_list(master, by_code, complex_of)
     headways = line_headways(stops, line_of)
     line_ids = sorted(set(line_of.values()))
@@ -369,10 +481,11 @@ def build_graph(
         for lid in line_ids
     ]
     graph_dict = {"version": GRAPH_VERSION, "lines": lines, "stations": stations, "edges": edges}
-    isolated = isolated_stations(parse_graph(graph_dict))  # 0분 간선 같은 형식 오류도 여기서 멈춘다
+    graph = parse_graph(graph_dict)  # 0분 간선 같은 형식 오류도 여기서 멈춘다
+    isolated = isolated_stations(graph)
 
     mismatches, coord_unmatched = cross_check_coords(master, coords)
-    report = BuildReport(
+    fields: dict[str, Any] = dict(
         stations=len(stations),
         edges=len(edges),
         lines=len(lines),
@@ -385,12 +498,17 @@ def build_graph(
         outside_seoul=[s["id"] for s in stations if not _in_seoul(s["lat"], s["lng"])],
         stations_without_timetable=sorted(by_code.keys() - covered - {s.station for s in stops}),
         interval_suspect=suspect,
+        timetable_skipped=skipped,
+        timetable_filled=filled,
+        self_edges=self_edges,
+        disconnected_platforms=disconnected_platforms(graph),
         merges=merges,
         near_unmerged=[(a, b, m) for a, b, m in near if complex_of[a] != complex_of[b]],
         uncovered_lines=_uncovered_lines(master, {line for line, _, _ in segments}),
+        unmapped_lines=[lid for lid in line_ids if lid not in FRONTEND_LINE_IDS],
         failures=_failures(graph_dict, isolated, interval_unmatched, minimums),
     )
-    return graph_dict, report
+    return graph_dict, BuildReport(**fields, gaps=_gaps(fields))
 
 
 def _uncovered_lines(
@@ -516,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-stations", type=int, default=DEFAULT_MINIMUMS.stations)
     parser.add_argument("--min-lines", type=int, default=DEFAULT_MINIMUMS.lines)
     parser.add_argument("--min-edges", type=int, default=DEFAULT_MINIMUMS.edges)
+    parser.add_argument("--allow-gaps", action="store_true")
     args = parser.parse_args(argv)
 
     rows = load_sources(args.snapshots)
@@ -527,8 +646,11 @@ def main(argv: list[str] | None = None) -> int:
         Minimums(args.min_stations, args.min_lines, args.min_edges),
     )
     print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
-    if not report.ok:
+    if report.failures or (report.gaps and not args.allow_gaps):
         return 1
+    if report.gaps:
+        allowed = "\n".join(f"- {g}" for g in report.gaps)
+        print(f"--allow-gaps로 허용한 커버리지 공백:\n{allowed}", file=sys.stderr)
     text = json.dumps(graph_dict, ensure_ascii=False, separators=(",", ":"))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(text.encode("utf-8"))  # 읽는 쪽이 같은 바이트로 file_sha256을 낸다
