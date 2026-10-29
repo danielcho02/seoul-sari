@@ -119,6 +119,22 @@ def _dongs(conn, key: str) -> list[str]:
     return [r[0] for r in rows]
 
 
+def test_every_stats_month_is_loaded_with_its_real_contract_count(world):
+    # S1b의 빠진 달 검사를 가짜 행 수로 통과시키지 않는다. 세계의 모든 달은 load_rent로 실제
+    # 계약을 적재한 것이고 load_unit.row_count는 그 달의 rent_contract 행 수와 같아야 한다.
+    rows = world.conn.execute(
+        "SELECT to_char(m, 'YYYY-MM'), u.row_count,"
+        " (SELECT count(*) FROM rent_contract c WHERE c.contract_month = to_char(m, 'YYYY-MM'))"
+        " FROM generate_series(%s::date, %s::date, interval '1 month') m"
+        " LEFT JOIN load_unit u ON u.source = %s AND u.unit = to_char(m, 'YYYY-MM')"
+        " ORDER BY 1",
+        (*PERIOD, SOURCE),
+    ).fetchall()
+
+    assert len(rows) == 12
+    assert [(month, n) for month, n, actual in rows if n != actual or not actual] == []
+
+
 # ── 후보 기준·지번 정규화 ───────────────────────────────────
 
 
