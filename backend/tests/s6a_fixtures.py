@@ -20,6 +20,7 @@ from tests.test_rent_clean import raw_row
 APT_SOURCE = "seoul-apt"
 RENT_SOURCE = "seoul-rent"
 COLLECTED = date(2026, 10, 19)  # 통계 기간 2025-09-01 ~ 2026-08-31(최근 2개월 제외)
+STATS_MONTHS = [f"2025-{m:02d}" for m in range(9, 13)] + [f"2026-{m:02d}" for m in range(1, 9)]
 
 GA, NA, DA = "1111051500", "1111052000", "1114052000"
 DONGS = [  # (adm_cd10, adm_cd8, 구, 동, 왼쪽 경도)
@@ -159,6 +160,13 @@ def world_contracts() -> list[dict]:
         contract(SOGONG, ROW, "0010", "0000", name="십빌라", area=a) for a in ("25", "45", "84")
     ]
     rows += [contract(SOGONG, DET, "0009", "0000") for _ in range(3)]  # 단독다가구
+    # 통계 기간 12개월에 모두 실제 계약이 있어야 S1b가 rent_stats를 만든다(빠진 달 검사).
+    # 나머지 11개월은 단독다가구 1건씩으로 채운다. 건물 키가 없어(D2) 후보·뺀 사유 수에 안 든다.
+    rows += [
+        contract(SOGONG, DET, "0011", "0000", day=f"{m[:4]}{m[5:]}15")
+        for m in STATS_MONTHS
+        if m != "2026-05"
+    ]
     return rows
 
 

@@ -74,15 +74,7 @@ def world(migrated_db, tmp_path):
     raw_root = tmp_path / "data"
     with psycopg.connect(migrated_db) as conn:
         seed_dongs(conn)
-        # S1b: 통계 기간 12개월이 모두 적재(행 수 > 0)돼 있어야 rent_stats를 만든다.
-        # test_rent_load처럼 앞선 적재(행 1개)로 둔다.
-        conn.execute(
-            "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-            " SELECT %s, to_char(m, 'YYYY-MM'), 1, '', 'prior'"
-            " FROM generate_series(%s::date, %s::date, interval '1 month') m",
-            (SOURCE, *PERIOD),
-        )
-        conn.commit()
+        # 통계 기간 12개월 모두 world_contracts에 실제 계약이 있어 load_rent가 달마다 적재한다.
         load_rent(conn, rent_snapshot(raw_root, world_contracts()), expected_dongs=3)
         apt = apt_snapshot(tmp_path / "apt", world_complexes())
         load_apartments(conn, apt, max_bad_share=0.5)
