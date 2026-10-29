@@ -43,7 +43,7 @@
 ```mermaid
 flowchart LR
   SEOUL["서울 열린데이터 · R-ONE"] --> COL["수집 Lambda (VPC 밖)"]
-  SCH["EventBridge Scheduler"] --> COL
+  SCH["EventBridge 규칙 (SAM Schedule, D7)"] --> COL
   GOKR["data.go.kr (해외 IP 차단 보고, 미검증)"] --> PC["국내 PC 수집 스크립트"]
   COL --> RAW[("S3 raw/출처/수집일/")]
   PC -- "aws s3 cp" --> RAW
@@ -55,7 +55,7 @@ flowchart LR
   API --> DB
   APIGW --> EXP["설명 Lambda (VPC 밖)"]
   EXP --> BR["Bedrock Claude Haiku 4.5"]
-  CF["CloudFront (막히면 S3 웹사이트)"] --> SITE[("S3 정적 사이트")]
+  CF["CloudFront (S0 점검 ① 통과 뒤에만, D7)"] -.-> SITE[("S3 정적 웹사이트 (HTTP, 기본)")]
 ```
 
 확정 스택 안에서 지킬 구현 지침이다.
@@ -80,7 +80,7 @@ flowchart LR
 |---|---|---|---|---|---|
 | S0 | 걷는 뼈대·환경 점검 | 프런트·인프라 (지원: 추천·API) | — | W1 | — |
 | S1a | 공간·DB 기반 | 데이터 (지원: 프런트·인프라) | S0 | W2–3 | — |
-| S1b | 월세 시세 | 데이터 | S1a | W3–4 | D7(점검 ⑤가 실패할 때만) |
+| S1b | 월세 시세 | 데이터 | S1a | W3–4 | — |
 | S2 | 통근 계산 | 추천·API | S0 (통합은 S1a) | W2–4 | — |
 | S3 | 편의시설·교통 접근성 점수 | 데이터 (지원: 추천·API) | S1a, S2 | W5 | — |
 | S4 | 지역 추천 API | 추천·API | S1b, S2 (통합은 S3) | W5–6 | — |
@@ -137,8 +137,8 @@ flowchart LR
 **산출물**
 - `backend/`: uv 프로젝트(Python 3.12), FastAPI `GET /health` → `{"status": "ok"}`, Mangum 핸들러, ruff·pytest 설정, 테스트 1개 이상.
 - `frontend/`: Vite + React + TypeScript. 서비스 이름과 `/health` 결과를 보여 주는 화면 하나. ESLint·Vitest 설정, 테스트 1개 이상.
-- `infra/template.yaml`(SAM): HTTP API + API Lambda(이 단계에서는 VPC 밖), 프런트용 S3 버킷 + CloudFront(OAC). Learner Lab에서 CloudFront가 막혀 있으면(8장) 조건 파라미터(`EnableCloudFront=false`)로 S3 정적 웹사이트 호스팅(HTTP)으로 바꾼다. 출력값은 API URL, 사이트 URL, 버킷 이름이다. 모든 함수에 `Role`로 LabRole ARN을 지정한다(`Globals`에는 넣을 수 없다 [V]). 팀원마다 계정이 다르므로 계정 ID와 버킷 이름을 하드코딩하지 않는다.
-- `docs/env-check.md`: Learner Lab 환경 점검 기록. ① CloudFront 배포 생성, ② LabRole을 쓰는 임시 점검 Lambda에서 Bedrock Haiku 4.5 호출, ③ 같은 점검 Lambda(us-east-1)에서 유효 키로 apis.data.go.kr·openapi.seoul.go.kr·R-ONE 호출, ④ 랩 예산 한도와 잔액, ⑤ EventBridge Scheduler가 LabRole(`RoleArn`)로 hello Lambda를 부르는지. 점검 Lambda는 API 경로 없이 수동으로만 부르고, 기록을 남긴 뒤 템플릿에서 지운다. 결과로 D7과 수집 경로(3장)를 확정한다.
+- `infra/template.yaml`(SAM): HTTP API + API Lambda(이 단계에서는 VPC 밖), 프런트용 S3 버킷. 기본은 S3 정적 웹사이트 호스팅(HTTP)이고, CloudFront(OAC)는 S0 점검 ①이 통과하면 조건 파라미터(`EnableCloudFront=true`)로 켠다(D7). 출력값은 API URL, 사이트 URL, 버킷 이름이다. 모든 함수에 `Role`로 LabRole ARN을 지정한다(`Globals`에는 넣을 수 없다 [V]). 팀원마다 계정이 다르므로 계정 ID와 버킷 이름을 하드코딩하지 않는다.
+- `docs/env-check.md`: Learner Lab 환경 점검 기록. ① CloudFront 배포 생성, ② LabRole을 쓰는 임시 점검 Lambda에서 Bedrock Haiku 4.5 호출, ③ 같은 점검 Lambda(us-east-1)에서 유효 키로 apis.data.go.kr·openapi.seoul.go.kr·R-ONE 호출, ④ 랩 예산 한도와 잔액, ⑤ EventBridge Scheduler가 LabRole(`RoleArn`)로 hello Lambda를 부르는지, ⑥ S3 퍼블릭 웹사이트 허용(버킷의 퍼블릭 액세스 차단을 풀고 공개 읽기 버킷 정책을 붙여 http 웹사이트 엔드포인트가 열리는지). 점검 Lambda는 API 경로 없이 수동으로만 부르고, 기록을 남긴 뒤 템플릿에서 지운다. 결과로 D7과 수집 경로(3장)를 확정한다.
 - `.github/workflows/ci.yml`: PR마다 백엔드(ruff check, ruff format --check, pytest), 프런트(npm ci, lint, test, build), 인프라(`sam validate --lint`).
 - `docs/deploy.md`: Learner Lab 자격 증명 설정 → `sam build`·`sam deploy` → 프런트 빌드·`aws s3 sync`·(CloudFront를 쓰면) 무효화 → 확인 순서. CI는 배포하지 않는다(Learner Lab 자격 증명은 세션마다 바뀐다).
 - CLAUDE.md "명령어" 섹션을 채운다.
@@ -148,11 +148,11 @@ flowchart LR
 - [ ] `sam deploy` 뒤 `curl <API URL>/health`가 200과 `{"status":"ok"}`를 돌려준다.
 - [ ] 사이트 URL(CloudFront 또는 S3 웹사이트)에서 페이지가 열리고 `/health` 결과가 표시된다. 브라우저 콘솔에 CORS 오류가 없고, 허용 출처는 3장 보안 지침과 같다.
 - [ ] 작성자가 아닌 팀원 1명이 `docs/deploy.md`만 보고 자기 Learner Lab 계정에 30분 안에 배포를 재현한다.
-- [ ] `docs/env-check.md`에 점검 5개의 결과(성공·실패, 날짜, 오류 메시지)가 있다. 키 없는 요청은 해외에서도 응답하므로 반드시 유효 키로 확인한다.
+- [ ] `docs/env-check.md`에 점검 6개의 결과(성공·실패, 날짜, 오류 메시지)가 있다. 키 없는 요청은 해외에서도 응답하므로 반드시 유효 키로 확인한다.
 
 **선행**: 없음. 각자 AWS CLI·SAM CLI·uv·Node를 설치한다(danielcho02 PC에는 AWS CLI·SAM CLI가 아직 없다). 점검 ③에는 W1에 발급한 키를 쓴다.
 
-**위험**: Learner Lab은 IAM 역할을 만들 수 없어 SAM이 기본 역할을 만들다 실패한다 → 모든 함수에 LabRole을 지정한다. CloudFront는 2025년판 허용 목록에서 빠졌고 생성 거부 보고가 많다 [U] → S3 웹사이트(HTTP)로 대체한다. HTTP 페이지에서 HTTPS API를 부르는 것은 문제없다.
+**위험**: Learner Lab은 IAM 역할을 만들 수 없어 SAM이 기본 역할을 만들다 실패한다 → 모든 함수에 LabRole을 지정한다. CloudFront는 2025년판 허용 목록에서 빠졌고 생성 거부 보고가 많다 [U] → S3 웹사이트(HTTP)를 기본으로 한다(D7). 점검 ⑥이 실패하면 정적 사이트를 열 길이 없으므로 바로 D7을 다시 연다. HTTP 페이지에서 HTTPS API를 부르는 것은 문제없다.
 
 ### S1a 공간·DB 기반 — 데이터 (지원: 프런트·인프라)
 
@@ -190,7 +190,7 @@ flowchart LR
 - 수집 Lambda(VPC 밖): 서울시 OA-21276(`tbLnOpendataRentV`)을 계약일(`CTRT_DAY`) 단위로 조회하고 1회 1,000건씩 페이지를 넘긴다(사전 조사 스크립트 기준으로 기간 조회 인자가 없다). 호출은 계약월 단위로 나눠 Lambda 15분 제한 안에 끝낸다.
   - 최초 백필은 최근 24개월이다. 이후에는 월 1회 최근 3개월을 다시 수집해 늦게 들어온 신고를 반영한다.
   - R-ONE 전월세전환율(서울, 규모 3구간)의 월별 값도 수집한다. 실패하면 마지막 값을 쓰고 `meta`에 표시한다.
-- EventBridge Scheduler(월 1회) → 수집 → manifest → 적재. SAM `ScheduleV2`에는 `RoleArn`으로 LabRole을 준다(주지 않으면 SAM이 역할을 만들다 실패한다 [V]). S0 점검 ⑤에서 안 되면 EventBridge 규칙(`Schedule`, 역할 불필요)으로 바꿀지 D7에서 정한다. 정부 사이트 점검 시간을 피해 KST 06시 이후에 돌린다.
+- EventBridge 규칙(월 1회, SAM `Type: Schedule`, IAM 역할 불필요 — D7) → 수집 → manifest → 적재. cron은 UTC 기준이다(KST − 9시간). 정부 사이트 점검 시간을 피해 KST 06시 이후에 돌린다.
 - 정제(규칙 4)
   - 신규 계약만 남기고, 계약일로 기간을 거르고, 완전 중복 행을 지우고, 금액의 콤마를 없애고, 전세와 월세를 나누고, 단독·다가구는 법정동 단위까지만 쓴다.
   - 신규·갱신 구분(`NEW_UPDT_YN`)이 빈 행(확정일자 자료 등)은 기본적으로 빼고 비율을 보고한다. 10%를 넘으면 넣었을 때와 중앙값 차이를 비교해 규칙을 정한다.
@@ -407,7 +407,7 @@ flowchart LR
 **산출물**
 - 설명 Lambda(VPC 밖) + `POST /v1/explanations`(부록 A).
   - 입력은 후보별 수치와 코드뿐이다. 항목은 10개까지, 수치는 범위를 검사하고 코드는 알려진 값만 받는다. 자유 텍스트는 받지 않는다.
-  - 기능 플래그의 기본값은 꺼짐이고 시연·평가 때만 켠다. 켤 때 라우트 스로틀은 초당 1건(버스트 2)이다. 켜 둔 채 초당 1건이 계속 들어오면 시간당 약 $25가 들 수 있으므로 (추론) 토큰 로그로 하루 비용을 보고 $1를 넘으면 끈다. 이 스로틀이면 설명 Lambda는 동시에 5개 넘게 돌지 않아 추천 API의 동시 실행 몫(계정당 10개)을 남긴다.
+  - S0 점검 ②에서 Bedrock 호출이 한 번 성공하기 전에는 이 단계 코드를 쓰지 않는다(D7). 그 뒤에도 기능 플래그의 기본값은 꺼짐이고 시연·평가 때만 켠다. 켤 때 라우트 스로틀은 초당 1건(버스트 2)이다. 켜 둔 채 초당 1건이 계속 들어오면 시간당 약 $25가 들 수 있으므로 (추론) 토큰 로그로 하루 비용을 보고 $1를 넘으면 끈다. 이 스로틀이면 설명 Lambda는 동시에 5개 넘게 돌지 않아 추천 API의 동시 실행 몫(계정당 10개)을 남긴다.
   - 행정동·역 코드를 이름으로 바꾸는 JSON(공공데이터로 생성)을 Lambda에 함께 넣어, DB 없이도 문장에 동·역 이름을 쓸 수 있게 한다.
 - 모델은 Claude Haiku 4.5다. Bedrock에서 부르는 경로는 두 가지다 [V].
   - InvokeModel·Converse 경로: 모델 ID `global.anthropic.claude-haiku-4-5-20251001-v1:0`(전역 추론 프로필). 지역 프로필 `us.`는 전역보다 10% 비싸다. Python 클라이언트는 `anthropic[bedrock]`의 `AnthropicBedrock`.
@@ -427,7 +427,7 @@ flowchart LR
 
 **선행**: S4, S5b, D7, S0 점검 ②.
 
-**위험**: Bedrock은 Learner Lab 허용 목록에 없고, LabRole에 호출 권한이 없거나 Anthropic 모델 첫 사용에 필요한 Marketplace 구독이 거부됐다는 보고가 여럿 있다 [U]. 그래서 기능 플래그로 켜고 끄며, 기본값은 템플릿 문장이다. Haiku급은 Haiku 4.5를 쓴다. 이전 Haiku는 Bedrock에서 지원이 끝났거나 끝나 가는 중이다(AWS 수명 주기 문서와 Anthropic 문서의 표기가 엇갈린다).
+**위험**: Bedrock은 Learner Lab 허용 목록에 없고, LabRole에 호출 권한이 없거나 Anthropic 모델 첫 사용에 필요한 Marketplace 구독이 거부됐다는 보고가 여럿 있다 [U]. 그래서 S0 점검 ②가 통과하기 전에는 이 단계를 시작하지 않고(D7), 시작한 뒤에도 기능 플래그로 켜고 끄며 기본값은 템플릿 문장이다. Haiku급은 Haiku 4.5를 쓴다. 이전 Haiku는 Bedrock에서 지원이 끝났거나 끝나 가는 중이다(AWS 수명 주기 문서와 Anthropic 문서의 표기가 엇갈린다).
 
 **비용(추정)**: Haiku 4.5의 Claude API 요금은 100만 토큰당 입력 $1, 출력 $5다 [V]. 카드 10개를 따로 부르면 요청당 입력 약 3천, 출력 약 0.8천 토큰으로 약 $0.007, 1,000회에 약 $7다 (추론). Bedrock 단가는 AWS 요금표에서 다시 확인한다(요금 페이지 표를 읽지 못해 미확인).
 
@@ -613,23 +613,23 @@ flowchart LR
 
 ### D7. (조사 중 새로 생김) Learner Lab에서 막힌 서비스 — S0·S1b·S7b에 영향, 기한 W1 끝(S0 점검 직후)
 
-조사해 보니 확정 스택 가운데 일부 서비스가 Learner Lab에서 막혀 있을 가능성이 있다. S0 점검 ①·②·⑤로 확인한 뒤 정한다.
+조사해 보니 확정 스택 가운데 일부 서비스가 Learner Lab에서 막혀 있을 가능성이 있다. S0 점검 ①·②·⑤로 확인한 뒤 정한다(⑥은 대체안인 S3 웹사이트가 열리는지 본다).
 - CloudFront: 2025년판 허용 목록에서 빠졌고 생성 거부 보고가 많다 [U].
 - Bedrock: 허용 목록에 없고, Anthropic 모델 호출이 거부됐다는 보고가 여럿이다 [U].
 - EventBridge Scheduler: LabRole로 동작한다는 보고가 있지만 [U] 안 되면 EventBridge 규칙(`Schedule`)으로 대체해야 한다.
 
 | 선택지 | 내용 | 장점 | 단점 |
 |---|---|---|---|
-| **A. 대체안으로 진행하고 강사에게 권한 요청 (추천)** | CloudFront 대신 S3 웹사이트(HTTP), Bedrock 대신 템플릿 문장(기능 플래그 끔), Scheduler 대신 EventBridge 규칙. 강사에게 막힌 서비스(또는 Marketplace 구독) 허용을 요청한다 | 비용이 없다. 확정 스택을 바꾸지 않는다. 권한이 열리면 설정만 바꿔 켠다 | HTTPS가 없다. LLM 문장 없이 발표할 수 있다 |
+| **A. 대체안으로 진행하고 강사에게 권한 요청 (추천)** | CloudFront 대신 S3 웹사이트(HTTP), Bedrock 대신 템플릿 문장(기능 플래그 끔), Scheduler 대신 EventBridge 규칙. 강사에게 막힌 서비스(또는 Marketplace 구독) 허용을 요청한다 | 비용이 없다. 확정 스택에서 바뀌는 것은 스케줄(Scheduler → EventBridge 규칙)과 정적 배포(S3 웹사이트 기본) 두 줄뿐이고 CLAUDE.md에 반영한다. 권한이 열리면 설정만 바꿔 켠다 | HTTPS가 없다. LLM 문장 없이 발표할 수 있다 |
 | B. 팀원 개인 AWS 계정에서 해당 서비스만 운영 | Bedrock 호출과 CloudFront만 개인 계정에 둔다 | 스택을 그대로 쓴다 | 개인 비용이 든다. 계정이 둘로 나뉘어 배포와 권한이 복잡해진다 |
 | C. 스택 변경 | 예: Claude API 직접 호출, 다른 정적 호스팅 | 확실히 동작한다 | 확정 스택을 바꾼다. 여기서는 추천하지 않으며, 필요하면 따로 결정한다 |
 
 **근거**: PRD의 "추천 이유 설명"은 템플릿 문장으로도 충족되고, LLM 문장은 그 위의 개선이다(S7b). 대체안은 설정 하나로 되돌릴 수 있어 권한을 기다리는 동안 일정이 멈추지 않는다.
 
-**결정**: 2026-10-19, A. council 4표. 단, 대체 경로를 "권한이 열리면 되돌릴 임시 경로"가 아니라 **본 경로**로 삼는다(Skeptic·Pragmatist·Critic이 Architect 원안의 기능 플래그를 뒤집음).
-- 정적 사이트는 S3 웹사이트(HTTP)가 기본이다. S0 점검에 "S3 퍼블릭 웹사이트(퍼블릭 액세스 차단 해제·공개 버킷 정책) 허용"을 추가하고, 카카오 개발자 콘솔과 API Gateway CORS에 그 http 출처를 등록한다. CloudFront는 S0 ①이 통과하면 그때 켠다.
+**결정**: 2026-10-19, A. council 4표. **잠정 결정이다(S0 점검 ①·②·⑤·⑥ 결과 대기).** 2026-10-29 현재 `docs/env-check.md`의 결과 칸이 비어 있어 아래 [U] 보고를 실측으로 확인하지 못했다. 결과가 이 결정의 전제와 다르면(예: ⑥ 실패, ⑤ 성공) 결정 내용을 다시 연다. 단, 대체 경로를 "권한이 열리면 되돌릴 임시 경로"가 아니라 **본 경로**로 삼는다(Skeptic·Pragmatist·Critic이 Architect 원안의 기능 플래그를 뒤집음).
+- 정적 사이트는 S3 웹사이트(HTTP)가 기본이다. S0 점검 ⑥ "S3 퍼블릭 웹사이트(퍼블릭 액세스 차단 해제·공개 버킷 정책) 허용"으로 이것을 확인하고(S0 산출물에 추가함), 카카오 개발자 콘솔과 API Gateway CORS에 그 http 출처를 등록한다. CloudFront는 S0 ①이 통과하면 그때 켠다.
 - 추천 이유는 템플릿 문장만 쓴다(D5와 같은 기본 경로). **S0 ②에서 Bedrock 호출이 실제로 한 번 성공하기 전에는 S7b 코드를 쓰지 않는다**(실환경에서 한 번도 돌지 않는 경로를 남기지 않는다). Anthropic 모델은 Marketplace 구독에서 막히고 Amazon Nova만 열리는 경우가 보고됐다. 그때 Nova를 쓸지는 확정 스택("Bedrock의 Claude 경량 모델")과 관계된 문제라 팀이 따로 정한다.
-- 수집 스케줄은 처음부터 EventBridge 규칙(SAM `Type: Schedule`, Lambda 리소스 정책으로 호출, IAM 역할 불필요)으로 한다. `ScheduleV2`(Scheduler)는 `scheduler.amazonaws.com`을 신뢰하는 역할이 필요해 쓰지 않는다. cron은 UTC 기준이다(KST − 9시간).
+- 수집 스케줄은 처음부터 EventBridge 규칙(SAM `Type: Schedule`, Lambda 리소스 정책으로 호출, IAM 역할 불필요)으로 한다. `ScheduleV2`(Scheduler)는 `scheduler.amazonaws.com`이 맡을 실행 역할이 필요하다 [V]. LabRole이 그 역할로 쓰이는지는 보고만 있고(위 [U]) S0 점검 ⑤로 확인한다. 규칙은 역할이 필요 없어 ⑤ 결과와 상관없이 동작하므로 규칙으로 시작한다. cron은 UTC 기준이다(KST − 9시간).
 - B(개인 계정)는 개인 과금·장기 키·계정 분리 때문에, C(스택 변경)는 확정 스택을 바꾸고 유료 키가 필요한데 푸는 문제가 D5로 이미 사라져서 기각한다.
 - 강사에게는 권한 요청과 함께 "CloudFront·Bedrock 사용이 채점 항목인지"를 묻는다. Learner Lab 허용 목록은 AWS Academy가 정해 강사가 바꾸기 어렵다는 점을 감안한다.
 
@@ -654,7 +654,7 @@ D3에서 C(건축HUB API)를 고르면 data.go.kr 15134735 활용신청이 추�
 
 | 위험 | 영향 | 대응 | 단계 |
 |---|---|---|---|
-| Learner Lab: IAM 역할을 만들 수 없다 | SAM이 기본 역할을 만들다 실패한다 | 모든 함수의 `Role`과 Scheduler의 `RoleArn`에 LabRole을 준다 [V·U] | S0~ |
+| Learner Lab: IAM 역할을 만들 수 없다 | SAM이 기본 역할을 만들다 실패한다 | 모든 함수의 `Role`에 LabRole을 준다. 수집 스케줄은 역할이 필요 없는 EventBridge 규칙을 쓴다(D7) [V·U] | S0~ |
 | Learner Lab: us-east-1·us-west-2만 허용 [U] | 서울과 멀어 요청 지연이 늘고, 주소정보를 국외에 저장하는 문제가 생긴다 | us-east-1로 통일한다. D1 참고 | 전체 |
 | Learner Lab: CloudFront·Bedrock이 막혀 있을 가능성 [U] | 정적 배포와 LLM 문장이 안 된다 | S0 점검 후 D7 | S0, S7b |
 | Learner Lab: 예산(수업별 $50~100 보고)을 다 쓰면 계정이 비활성화되고 작업이 지워진다 [U] | 모든 리소스와 데이터 손실 | 가장 큰 비용은 RDS다(상시 켜 두면 월 약 $12~15 (추론)). 개발은 로컬 Docker PostGIS로 하고 RDS는 시연 환경 하나에만 둔다. 잔액(8~12시간 늦게 표시)을 매주 확인한다. 원본 스냅샷과 DB 덤프는 계정 밖(팀 드라이브)에도 보관하고, 다른 팀원 계정에 다시 배포할 수 있게 IaC를 유지한다 | S1a~ |
@@ -787,3 +787,4 @@ S4·S5·S6b 수락 기준에서 쓰는 고정 입력이다. 목적지는 역 좌
 | 2026-10-19 | D7 결정(A, 대체 경로를 본 경로로, S7b는 S0 ② 통과 뒤, 스케줄은 EventBridge 규칙) 기록 | (이 PR) |
 | 2026-10-29 | 리뷰 반영: 부록 A 예시를 앞뒤가 맞게 고침(관악구 낙성대동 → 동작, 2호선 낙성대-사당 1정거장, 4호선 사당-총신대입구(이수)-동작 2정거장, `nearest_station.walk_min` = 첫 걷기 7분, 요청 목적지 = 동작역 좌표, 합계 25분) | #36 |
 | 2026-10-29 | 리뷰 반영: D1 헤드라인을 "지오코딩 좌표 미저장, OA-15818 아파트 좌표만 저장"으로 고침, S6a·S6b·D2 문장을 D1에 맞춤, D2 단독·다가구 비중 59%→약 71%(계산식 명시), D6에 PRD 8·11장 변경 제안 추가, 결정된 D1·D2·D3·D6를 선행 줄에서 제거 | #34 |
+| 2026-10-29 | 리뷰 반영: D7을 잠정(S0 점검 ①·②·⑤·⑥ 대기)으로 표시, S0에 점검 ⑥(S3 퍼블릭 웹사이트 허용) 추가, 3장 그림·S0·S1b·S7b·8장 위험표를 D7(EventBridge 규칙, S3 웹사이트 기본)에 맞춤, CLAUDE.md 확정 스택 2줄 수정 | (이 PR) |
