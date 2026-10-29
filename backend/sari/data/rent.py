@@ -394,7 +394,7 @@ WHERE n >= %(min_n)s OR pri = 3
 ORDER BY adm_cd10, mask, band, pri
 """
 
-_LOADED_MONTHS = "SELECT unit FROM load_unit WHERE source = %s AND unit = ANY(%s)"
+_LOADED_MONTHS = "SELECT unit FROM load_unit WHERE source = %s AND unit = ANY(%s) AND row_count > 0"
 
 # 집계 후 검사: 행정동 수, 'all' 값이 없는 동 × 구간 수, 기간 안 월세 중 매핑 누락 수와 전체 수.
 _CHECKS = """
