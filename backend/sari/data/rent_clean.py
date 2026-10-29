@@ -48,7 +48,7 @@ _BEOP_CD10 = re.compile(r"^11\d{8}$")
 
 @dataclass(frozen=True)
 class RentRow:
-    natural_key: str  # 원본 행 전체의 sha256. 완전 중복 제거 기준
+    natural_key: str  # 정규화한 업무 필드(KEY_FIELDS)의 sha256. 완전 중복 제거 기준
     beop_cd10: str
     housing_type: str
     jibun_main: str | None
@@ -127,10 +127,19 @@ def _lenient_int(raw: Mapping[str, object], key: str) -> int | None:
     return value if abs(value) <= INT_MAX else None
 
 
+def _sha256(values: list[object]) -> str:
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
 def natural_key(raw: Mapping[str, object]) -> str:
-    """업무 필드만 해시한다. 접수연도처럼 같은 계약의 재신고에서 바뀌는 필드는 뺀다."""
-    normalized = [_text(raw, k) for k in KEY_FIELDS]
-    return hashlib.sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
+    """원본 한 행의 중복 제거 키(parse_row와 같은 값). S6a가 원본 스냅샷을 다시 읽어 DB 키와 맞춘다.
+
+    형식 오류 행은 DB에 없으므로 원문으로 해시한다(예외를 내지 않는다).
+    """
+    try:
+        return parse_row(raw).natural_key
+    except ValueError:
+        return _sha256([_text(raw, k) for k in KEY_FIELDS])
 
 
 def parse_row(raw: Mapping[str, object]) -> RentRow:
@@ -153,21 +162,33 @@ def parse_row(raw: Mapping[str, object]) -> RentRow:
         raise ValueError(f"면적 범위 밖: {area}")
     contract_date = datetime.strptime(_text(raw, F_CONTRACT_DAY).replace("-", ""), "%Y%m%d").date()
     detached = housing_type == DETACHED
-    flag = _text(raw, F_NEW_RENEWAL)
+    jibun_main = None if detached else (_text(raw, F_JIBUN_MAIN) or None)
+    jibun_sub = None if detached else (_text(raw, F_JIBUN_SUB) or None)
+    floor = _lenient_int(raw, F_FLOOR)
+    building_name = _text(raw, F_BUILDING_NAME) or None
+    deposit, rent = _amount(raw, F_DEPOSIT), _amount(raw, F_RENT)
+    new_renewal = _text(raw, F_NEW_RENEWAL) or None
+    # KEY_FIELDS를 파싱한 값으로 해시한다('1,000'과 '1000', '23.1'과 '23.10'은 같은 계약).
+    # 못 읽는 층은 None이 되므로 원문으로 구분한다(B1·B2가 합쳐지지 않게).
+    key = [
+        beop_cd10, _text(raw, F_LOT_KIND), jibun_main, jibun_sub,
+        _text(raw, F_FLOOR) if floor is None else floor, format(area.normalize(), "f"),
+        deposit, rent, contract_date.isoformat(), building_name, housing_type, new_renewal,
+    ]  # fmt: skip
     return RentRow(
-        natural_key=natural_key(raw),
+        natural_key=_sha256(key),
         beop_cd10=beop_cd10,
         housing_type=housing_type,
-        jibun_main=None if detached else (_text(raw, F_JIBUN_MAIN) or None),
-        jibun_sub=None if detached else (_text(raw, F_JIBUN_SUB) or None),
-        floor=_lenient_int(raw, F_FLOOR),
-        building_name=_text(raw, F_BUILDING_NAME) or None,
+        jibun_main=jibun_main,
+        jibun_sub=jibun_sub,
+        floor=floor,
+        building_name=building_name,
         build_year=_lenient_int(raw, F_BUILD_YEAR),
         area_m2=area,
-        deposit_man=_amount(raw, F_DEPOSIT),
-        rent_man=_amount(raw, F_RENT),
+        deposit_man=deposit,
+        rent_man=rent,
         contract_date=contract_date,
-        new_renewal=flag or None,
+        new_renewal=new_renewal,
     )
 
 

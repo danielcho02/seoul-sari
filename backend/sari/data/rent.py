@@ -11,7 +11,6 @@ uv run python -m sari.data.rent load <스냅샷 폴더>   # rent_contract 적재
 import argparse
 import json
 import logging
-import os
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
@@ -26,6 +25,7 @@ from sari.data.adm_dong import EXPECTED_DONGS, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.rent_clean import API_KEY, CleanReport, RentRow, clean_rows
 from sari.data.snapshot import read_file, read_manifest
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,8 @@ _COLUMNS = (
 class RentLoadError(ValueError):
     """스냅샷이나 적재 결과를 믿을 수 없어 아무것도 바꾸지 않았다(트랜잭션 롤백).
 
-    code: total_mismatch | invalid_share | empty_month | unmapped_share | stats_coverage
+    code: total_mismatch | invalid_share | empty_month | missing_months | unmapped_share
+          | stats_coverage
     """
 
     def __init__(self, code: str, message: str, report: CleanReport | None = None) -> None:
@@ -393,6 +394,8 @@ WHERE n >= %(min_n)s OR pri = 3
 ORDER BY adm_cd10, mask, band, pri
 """
 
+_LOADED_MONTHS = "SELECT unit FROM load_unit WHERE source = %s AND unit = ANY(%s)"
+
 # 집계 후 검사: 행정동 수, 'all' 값이 없는 동 × 구간 수, 기간 안 월세 중 매핑 누락 수와 전체 수.
 _CHECKS = """
 SELECT
@@ -420,10 +423,20 @@ def refresh_rent_stats(
 ) -> StatsResult:
     """rent_stats를 통째로 다시 만든다. 호출하는 쪽 트랜잭션 안에서 부른다.
 
-    매핑 누락이 상한을 넘거나 행정동 × 구간 'all'(type_mask 15) 값이 하나라도 없으면
-    RentLoadError를 내서 호출하는 쪽 트랜잭션이 롤백되게 한다.
+    기간 안 계약월 중 적재(load_unit)하지 않은 달이 있거나, 매핑 누락이 상한을 넘거나,
+    행정동 × 구간 'all'(type_mask 15) 값이 하나라도 없으면 RentLoadError를 내서 호출하는 쪽
+    트랜잭션이 롤백되게 한다.
     """
     start, end = stats_period(as_of, exclude_recent_months, window_months)
+    # 서울 대체값이 빈칸을 채우므로 커버리지 검사만으로는 몇 달만 적재된 것을 못 잡는다.
+    months = [_month_start(start, i).strftime("%Y-%m") for i in range(window_months)]
+    loaded = {unit for (unit,) in conn.execute(_LOADED_MONTHS, (SOURCE, months))}
+    if missing_months := [m for m in months if m not in loaded]:
+        raise RentLoadError(
+            "missing_months",
+            f"통계 기간 {start} ~ {end} 중 적재하지 않은 계약월: {', '.join(missing_months)}."
+            f" {window_months}개월을 모두 적재한 뒤 다시 계산한다.",
+        )
     conn.execute("DELETE FROM rent_stats")
     conn.execute(_REFRESH_STATS, {"start": start, "end": end, "min_n": min_n})
     levels = dict(conn.execute("SELECT fallback, count(*) FROM rent_stats GROUP BY 1").fetchall())
@@ -460,7 +473,7 @@ def main(argv: list[str] | None = None) -> None:
     p_load.add_argument("--expected-dongs", type=int, default=EXPECTED_DONGS)
     args = parser.parse_args(argv)
     # 막힌 달(LoadHeldError)·의심스러운 스냅샷(RentLoadError)은 잡지 않아 종료 코드 1로 끝난다.
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    with psycopg.connect(database_url()) as conn:
         load_rent(
             conn,
             args.snapshot,
