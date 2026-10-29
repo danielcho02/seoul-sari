@@ -96,6 +96,11 @@ def _event(key: str) -> dict:
     return {"Records": [{"eventSource": "aws:s3", **record}]}
 
 
+@pytest.fixture(autouse=True)
+def data_bucket(monkeypatch):
+    monkeypatch.setenv("SARI_DATA_BUCKET", BUCKET)  # 템플릿이 적재 Lambda에 넣는 값
+
+
 @pytest.fixture
 def work(tmp_path: Path) -> Path:
     folder = tmp_path / "work"
@@ -113,6 +118,7 @@ def test_parse_key_accepts_snapshot_manifest():
         "derived/seoul-rent/2026-10-19/manifest.json",
         "raw/seoul-rent/2026-10-19/2026-08_1.json",
         "raw/seoul-rent/2026-10-19/manifest.json.bak",
+        "raw/seoul-rent/2026-10-19/old_manifest.json",
         "raw/seoul-rent/2026-10-19/sub/manifest.json",
         "raw/seoul-rent/manifest.json",
         "/raw/seoul-rent/2026-10-19/manifest.json",
@@ -347,6 +353,27 @@ def test_handler_rejects_url_encoded_traversal(monkeypatch, root_logger, raw_key
 
     with pytest.raises(ValueError, match="키"):
         load_handler.handler(event, None)
+    assert s3.downloaded == []
+
+
+def test_handler_rejects_events_from_another_bucket(monkeypatch, root_logger):
+    """같은 계정의 다른 버킷 이벤트로 운영 테이블을 적재하지 않는다."""
+    s3 = FakeS3({})
+    monkeypatch.setattr(boto3, "client", lambda service: s3)
+    event = {"Records": [{"s3": {"bucket": {"name": "other-bucket"}, "object": {"key": VALID}}}]}
+
+    with pytest.raises(ValueError, match="버킷"):
+        load_handler.handler(event, None)
+    assert s3.downloaded == []
+
+
+def test_handler_fails_closed_without_bucket_setting(monkeypatch, root_logger):
+    s3 = FakeS3({})
+    monkeypatch.setattr(boto3, "client", lambda service: s3)
+    monkeypatch.delenv("SARI_DATA_BUCKET")
+
+    with pytest.raises(ValueError, match="SARI_DATA_BUCKET"):
+        load_handler.handler(_event(VALID), None)
     assert s3.downloaded == []
 
 
