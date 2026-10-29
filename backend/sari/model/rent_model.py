@@ -124,9 +124,16 @@ class Baseline:
         return np.clip(pred.to_numpy(dtype="float64"), 0, None)
 
 
-def fit_baseline(train: pd.DataFrame, min_n: int = MIN_SAMPLE) -> Baseline:
-    """학습 마지막 달까지 WINDOW_MONTHS개월(12개월 롤링 중앙값, 데이터 규칙 4)만 쓴다."""
-    train = train.loc[train["month_idx"] > train["month_idx"].max() - WINDOW_MONTHS]
+def _month_idx(d: date) -> int:
+    return d.year * 12 + d.month - 1
+
+
+def fit_baseline(train: pd.DataFrame, end: date, min_n: int = MIN_SAMPLE) -> Baseline:
+    """end(학습 끝)가 속한 달까지 WINDOW_MONTHS개월(12개월 롤링 중앙값, 데이터 규칙 4)만 쓴다.
+
+    창은 데이터의 마지막 달이 아니라 end에 맞춘다. 마지막 달이 비어도 창이 밀리지 않는다.
+    """
+    train = train.loc[train["month_idx"] > _month_idx(end) - WINDOW_MONTHS]
     tables = []
     for i, keys in enumerate(_LEVELS):
         grouped = train.groupby(list(keys))["conv_rent"]
@@ -151,6 +158,18 @@ def decide(model_mae: float, baseline_mae: float, min_gain: float = MIN_GAIN) ->
     if not np.isfinite(model_mae):  # NaN <= x는 False라 말없이 기준선이 골라지지 않게 한다
         raise ValueError(f"모델 MAE가 유한값이 아니다({model_mae}). 모델 예측을 확인한다")
     return MODEL if model_mae <= (1 - min_gain) * baseline_mae else BASELINE
+
+
+def _require_every_month(frame: pd.DataFrame, end: date) -> None:
+    """첫 계약월부터 end가 속한 달까지 계약이 0건인 달이 있으면 실패한다.
+
+    적재되지 않은 달이 학습·기준선 창·결정에 말없이 섞이지 않게 한다.
+    """
+    have = set(frame["month_idx"].tolist())
+    missing = [i for i in range(min(have), _month_idx(end) + 1) if i not in have]
+    if missing:
+        months = ", ".join(f"{i // 12}-{i % 12 + 1:02d}" for i in missing)
+        raise ValueError(f"계약이 0건인 달: {months}. rent_contract 적재를 확인한다")
 
 
 def building_slices_that_regress(
@@ -179,19 +198,21 @@ def evaluate(frame: pd.DataFrame, as_of: date, config: ModelConfig = DEFAULT_CON
     """학습 기간으로 모델·기준선을 학습해 시험 기간 MAE·MAPE를 재고 결정 규칙을 적용한다.
 
     결정은 내보내는 모집단(건물 키가 있는 시험 행)으로 잰다. 데이터가 as_of보다 한참 앞에서
-    끝나거나 시험 건수가 MIN_TEST_ROWS보다 적으면 결정하지 않고 실패한다.
+    끝나거나, 첫 달~시험 끝 사이에 계약이 0건인 달이 있거나, 시험 건수가 MIN_TEST_ROWS보다
+    적으면 결정하지 않고 실패한다. export도 이 함수를 거치므로 같은 검사를 받는다.
     """
     latest = str(frame["contract_date"].to_numpy().max())[:10]
     if latest < (as_of - MAX_DATA_LAG).isoformat():
         raise ValueError(f"마지막 계약일 {latest}이 --as-of {as_of}보다 한 달 넘게 이르다")
     periods = split_periods(as_of)
+    _require_every_month(frame, periods.test_end)
     train, test = split(frame, periods)
     gate = test.loc[test["building_key"].notna()]
     if len(gate) < MIN_TEST_ROWS:
         raise ValueError(f"결정에 쓸 시험 건수 {len(gate)}가 {MIN_TEST_ROWS}보다 적다")
     y = gate[TARGET].to_numpy(dtype="float64")
     by_model = predict_model(fit_model(train, config), gate)
-    by_baseline = fit_baseline(train, config.baseline_min_n).predict(gate)
+    by_baseline = fit_baseline(train, periods.train_end, config.baseline_min_n).predict(gate)
     scored = gate.assign(model=np.abs(y - by_model), baseline=np.abs(y - by_baseline))
     by_type = {
         str(t): {"n": len(g), "model_mae": g["model"].mean(), "baseline_mae": g["baseline"].mean()}
@@ -236,9 +257,7 @@ def _grid(full: pd.DataFrame, as_of: date) -> pd.DataFrame:
         )
         .reset_index()
     )
-    rep = rep.assign(
-        rate_band=rate_band(rep["area_m2"].to_numpy()), month_idx=end.year * 12 + end.month - 1
-    )
+    rep = rep.assign(rate_band=rate_band(rep["area_m2"].to_numpy()), month_idx=_month_idx(end))
     return rep.merge(pd.DataFrame({DEPOSIT: DEPOSIT_STEPS}), how="cross")
 
 
@@ -260,7 +279,7 @@ def export(
     if result.decision == MODEL:
         rent = predict_model(fit_model(full, config), grid)
     else:
-        rent = fit_baseline(full, config.baseline_min_n).predict(grid)
+        rent = fit_baseline(full, result.periods.test_end, config.baseline_min_n).predict(grid)
     out = grid.assign(rent_pred_man=np.round(rent, 1), source=result.decision)
     csv = out.loc[:, list(EXPORT_COLUMNS)].to_csv(index=False, lineterminator="\n")
     report = {
