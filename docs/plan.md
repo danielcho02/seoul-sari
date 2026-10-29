@@ -160,7 +160,7 @@ flowchart LR
 
 **산출물**
 - SAM: VPC(프라이빗 서브넷 2개, NAT 없음), S3 게이트웨이 엔드포인트, RDS PostgreSQL(micro 인스턴스, gp2 20GB, 단일 AZ, `MonitoringInterval: 0`, 퍼블릭 접근 없음 — Learner Lab은 버스터블 nano~medium·스토리지 100GB 이하만 허용 [U]), 보안그룹(Lambda → 5432만 허용). DB 사용자는 적재용(쓰기)과 API용(읽기 전용) 두 개다. API Lambda를 VPC 안으로 옮기고 `GET /health/db`(PostGIS 버전 반환)를 추가한다.
-- 마이그레이션: `backend/migrations/`의 SQL 파일과 작은 적용기. 파일명은 `YYYYMMDDHHMM_설명.sql`로 해 병렬 작업의 번호 충돌을 막는다. AWS에서는 VPC 안 Lambda로, 로컬·CI에서는 Docker PostGIS에 같은 적용기를 쓴다.
+- 마이그레이션: `backend/sari/db/migrations/`의 SQL 파일과 작은 적용기. 파일명은 `YYYYMMDDHHMM_설명.sql`로 해 병렬 작업의 번호 충돌을 막는다. AWS에서는 VPC 안 Lambda로, 로컬·CI에서는 Docker PostGIS에 같은 적용기를 쓴다.
 - 공통 수집·적재 뼈대: 수집 Lambda → `raw/<출처>/<수집일>/` + `manifest.json` → manifest 생성 이벤트 → 적재 Lambda(멱등). 3장의 운영 장치(오류 알람, DLQ, 행 수 급감 시 중단)를 여기서 만든다. S1b와 S3가 이 뼈대를 그대로 쓴다.
 - 데이터
   - 행정동 경계: vuski/admdongkor `ver20260701`. WGS84 GeoJSON이고, 속성 `adm_cd2`가 행안부 10자리 행정기관코드다 [V]. 라이선스는 CC BY 4.0이며 원자료인 SGIS 공공누리 1유형 출처표시 의무가 승계된다 [V]. 서울 427개만 `adm_dong`에 넣는다. 조인 키는 10자리 코드(이 문서와 API에서는 `adm_cd10`)이며, 8자리 통계청 코드(`adm_cd`)와 섞지 않는다.

@@ -8,7 +8,6 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sari.commute.build import SEOUL_BBOX
-from sari.commute.calc import Mode
 from sari.recommend import EmptyReason, Fallback
 
 AreaBand = Literal["le33", "33to60", "gt60"]  # rent_contract.area_band와 같은 값
@@ -140,7 +139,10 @@ Leg = Annotated[WalkLeg | RideLeg | TransferLeg, Field(discriminator="mode")]
 class Commute(BaseModel):
     minutes: int
     transfers: int = Field(description="walk_only면 0")
-    mode: Mode = Field(description="subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다")
+    # 응답 계약: unreachable(통근 inf)은 hard_filter가 빼므로 응답에 나오지 않는다
+    mode: Literal["subway", "walk_only"] = Field(
+        description="subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다"
+    )
     legs: list[Leg] = Field(
         description="경로. 정수 분의 합 = minutes(최대 나머지 반올림). walk_only면 walk 하나"
     )
