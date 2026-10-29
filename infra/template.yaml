@@ -41,10 +41,10 @@ Parameters:
     Description: Learner Lab은 버스터블 nano~medium만 허용한다.
   LoaderMemorySize:
     Type: Number
-    Default: 1536
+    Default: 3008
     MinValue: 128
     MaxValue: 10240
-    Description: 적재 Lambda 메모리(MB). 월세 96만 행 적재 최대 0.17GiB(로컬 측정, Lambda 미측정)의 약 9배다(docs/deploy.md 5장).
+    Description: 적재 Lambda 메모리(MB). 월세는 0.17GiB(로컬 측정)지만 상가 적재는 파일 크기의 약 4.6배(추정, 미측정)를 한꺼번에 쓴다(docs/deploy.md 5장).
   LoaderReservedConcurrency:
     Type: String
     AllowedValues: ["1", "off"]
@@ -60,6 +60,11 @@ Parameters:
     NoEcho: true
     Default: ""
     Description: 서울 열린데이터 인증키(.env의 SEOUL_OPEN_API_KEY). 비어 있으면 수집 Lambda는 아무것도 부르지 않는다.
+  ExistingDataBucket:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: 스택을 지운 뒤 남은(Retain) 데이터 버킷 이름. 주면 버킷을 만들지 않고 그 버킷을 쓰며 S3 알림은 손으로 붙인다(docs/deploy.md 4장). 비우면 <스택 이름>-data-<계정 ID>를 만든다. 그래서 스택 이름은 소문자·숫자·하이픈 45자 이내여야 한다(버킷 이름 63자).
   AlarmEmail:
     Type: String
     Default: ""
@@ -78,6 +83,7 @@ Conditions:
   SchedulesOn: !Equals [!Ref EnableSchedules, "true"]
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
   UseEnvCheck: !Equals [!Ref EnableEnvCheck, "true"]
+  CreateDataBucket: !Equals [!Ref ExistingDataBucket, ""]
 
 Rules:
   # 키 없이 스케줄만 켜면 수집 Lambda가 매달 아무것도 받지 않고 "건너뜀"으로 끝난다. 배포에서 막는다.
@@ -187,13 +193,29 @@ Resources:
   # --- 수집·적재 (docs/plan.md 3장). 원본은 raw/<출처>/<수집일>/(원본 파일 + manifest.json),
   # 로컬 배치 결과는 derived/에 둔다(derived 적재기는 쓰는 단계에서 붙인다).
   # 원본은 재적재의 기준이라 스택을 지워도 남기고(Retain), 덮어쓴 원본도 버전으로 되살린다.
+  # 스택을 지워도 남은 버킷이 이름을 쥐고 있으므로, 다시 만들 때는 ExistingDataBucket으로 그 버킷을 쓴다.
   DataBucket:
     Type: AWS::S3::Bucket
+    Condition: CreateDataBucket
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
+    DependsOn: LoadBucketPermission # S3는 알림을 붙일 때 호출 권한이 이미 있는지 확인한다.
     Properties:
       # 이름을 정해 둬야 적재 Lambda가 순환 참조 없이 이벤트 버킷을 비교한다. 스택 이름은 소문자여야 한다.
       BucketName: !Sub ${AWS::StackName}-data-${AWS::AccountId}
+      # SAM S3 이벤트는 템플릿 안 버킷만 받아 조건부 버킷에 못 쓴다. 그래서 알림을 직접 붙인다.
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:*
+            Function: !GetAtt LoadFunction.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: raw/
+                  - Name: suffix
+                    # 슬래시까지 넣어야 old_manifest.json 같은 이름이 트리거되지 않는다.
+                    Value: /manifest.json
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -209,7 +231,8 @@ Resources:
   DataBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
-      Bucket: !Ref DataBucket
+      # 만들 때는 !Ref로 버킷 생성 뒤에 붙고, 남은 버킷이면 그 이름에 붙는다.
+      Bucket: !If [CreateDataBucket, !Ref DataBucket, !Ref ExistingDataBucket]
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -217,7 +240,9 @@ Resources:
             Effect: Deny
             Principal: "*"
             Action: "s3:*"
-            Resource: [!GetAtt DataBucket.Arn, !Sub "${DataBucket.Arn}/*"]
+            Resource:
+              - !If [CreateDataBucket, !GetAtt DataBucket.Arn, !Sub "arn:aws:s3:::${ExistingDataBucket}"]
+              - !If [CreateDataBucket, !Sub "${DataBucket.Arn}/*", !Sub "arn:aws:s3:::${ExistingDataBucket}/*"]
             Condition:
               Bool:
                 aws:SecureTransport: "false"
@@ -255,7 +280,7 @@ Resources:
           # 배치용 5분. Lambda(15분)가 먼저 끊겨도 DB 쪽 쿼리가 5분 넘게 남지 않는다.
           PGOPTIONS: "-c statement_timeout=300000"
           # !Ref DataBucket은 버킷 알림 → 함수 → 버킷 순환이 생겨 DataBucket과 같은 식으로 쓴다.
-          SARI_DATA_BUCKET: !Sub ${AWS::StackName}-data-${AWS::AccountId}
+          SARI_DATA_BUCKET: !If [CreateDataBucket, !Sub "${AWS::StackName}-data-${AWS::AccountId}", !Ref ExistingDataBucket]
       EventInvokeConfig:
         # 적재는 결정적이고 멱등이다. 같은 오류로 최대 15분을 다시 쓰지 않고 바로 큐로 보낸다.
         MaximumRetryAttempts: 0
@@ -265,20 +290,16 @@ Resources:
           OnFailure:
             Type: SQS
             Destination: !GetAtt LoadDlq.Arn
-      Events:
-        Manifest:
-          Type: S3
-          Properties:
-            Bucket: !Ref DataBucket
-            Events: s3:ObjectCreated:*
-            Filter:
-              S3Key:
-                Rules:
-                  - Name: prefix
-                    Value: raw/
-                  - Name: suffix
-                    # 슬래시까지 넣어야 old_manifest.json 같은 이름이 트리거되지 않는다.
-                    Value: /manifest.json
+
+  # 이름으로 범위를 잡아 버킷 → 권한 → 함수만 참조한다(순환 없음). 남은 버킷을 쓸 때도 그대로 쓰인다.
+  LoadBucketPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt LoadFunction.Arn
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub ["arn:aws:s3:::${Name}", {Name: !If [CreateDataBucket, !Sub "${AWS::StackName}-data-${AWS::AccountId}", !Ref ExistingDataBucket]}]
 
   # 서울 열린데이터 수집. 외부 API를 부르므로 VPC 밖이다(NAT 없음). 키가 없으면 아무것도 부르지 않는다.
   CollectFunction:
@@ -598,7 +619,7 @@ Outputs:
   VpcId:
     Value: !Ref Vpc
   DataBucketName:
-    Value: !Ref DataBucket
+    Value: !If [CreateDataBucket, !Ref DataBucket, !Ref ExistingDataBucket]
   LoadFunctionName:
     Value: !Ref LoadFunction
   LoadDlqUrl:
