@@ -178,16 +178,19 @@ def test_factor_unknown_for_every_candidate_is_null_not_100():
 
 
 def _random_case(rng):
+    # 모름(None)은 경우마다 그 항목 전체에만 넣는다. 동마다 아는 항목이 다르면 중요도를 동마다
+    # 다르게 다시 나누므로 이 속성은 아는 항목이 같은 후보끼리만 성립한다.
     n = rng.randint(1, 30)
     facts, commutes = {}, {}
+    no_amenity, no_transit = rng.random() < 0.2, rng.random() < 0.2
     for i in range(n):
         code = f"{i:02d}"
         facts[code] = _facts(
             code,
             share=rng.choice([0.2, 0.4, 0.6, rng.random()]),
             conv=rng.choice([50.0, 60.0, rng.uniform(30, 90)]),
-            amenity=rng.choice([None, 50.0, rng.uniform(0, 100)]),
-            transit=rng.choice([None, 50.0, rng.uniform(0, 100)]),
+            amenity=None if no_amenity else rng.choice([50.0, rng.uniform(0, 100)]),
+            transit=None if no_transit else rng.choice([50.0, rng.uniform(0, 100)]),
         )
         commutes[code] = _commute(rng.choice([20.0, rng.uniform(5, 60)]))
     weights = {f: rng.randint(0, 100) for f in FACTORS}
@@ -253,6 +256,7 @@ def test_reason_text_marks_fallback_and_far_station():
     assert "관악구 a의" not in text
     assert "구 전체 월세 중앙값은 55만원" in text
     assert "구 전체 월세 계약 중 50%가 예산 안" in text
+    assert "버스 이용 시 달라질 수 있습니다" in text
 
 
 def test_reason_text_names_seoul_scope_for_seoul_fallback():
@@ -265,4 +269,3 @@ def test_reason_text_names_seoul_scope_for_seoul_fallback():
     assert "서울 전체 월세 중앙값은 55만원" in text
     assert "서울 전체 월세 계약 중 30%가 예산 안" in text
     assert "관악구 a의" not in text
-    assert "버스 이용 시 달라질 수 있습니다" in text
