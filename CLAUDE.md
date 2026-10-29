@@ -37,7 +37,7 @@
 
 ## 명령어
 
-CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --locked`·ruff check·ruff format --check·`uv run pyright sari`·pytest(PostGIS 서비스로 DB 테스트 포함, `--cov-fail-under=80`)·requirements.txt 일치, 프런트 `npm ci`·lint·test·build, 인프라 `sam validate --lint`·`sam build`·API 패키지 크기(240MB 미만). 아래 목록 중 `npm run coverage`(임계값 없음)·개발 서버·`sam deploy`는 CI가 돌리지 않는다. 배포는 `docs/deploy.md`.
+CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --locked --group model`·ruff check·ruff format --check·`uv run pyright sari`·pytest(PostGIS 서비스로 DB 테스트 포함, `--cov-fail-under=80`)·requirements.txt 일치, 프런트 `npm ci`·lint·`npm run coverage`(vitest 임계값 80%)·build·`npm run check:bundle`, 인프라 `sam validate --lint`·`sam build`·API 패키지 크기(240MB 미만). 아래 목록 중 개발 서버·`sam deploy`는 CI가 돌리지 않는다. 배포는 `docs/deploy.md`.
 
 - 백엔드(`backend/`): `uv sync --group model`(CI와 같다. 빼면 `sari.model` 테스트가 import 오류) · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
 - DB(로컬): `docker compose up -d db` · `uv run python -m sari.db.migrate` · 행정동 `uv run python -m sari.data.adm_dong fetch|load <스냅샷 폴더>|export-map`, 행정동↔법정동 `uv run python -m sari.data.kikmix fetch|load <스냅샷 폴더>`(adm_dong 다음에). DB 테스트는 `TEST_DATABASE_URL`이 있어야 돈다(`.env.example`). 마이그레이션 파일은 `backend/sari/db/migrations/YYYYMMDDHHMM_설명.sql`(적용기가 모든 파일을 한 트랜잭션에서 돌리므로 `CREATE INDEX CONCURRENTLY`는 쓸 수 없고, `ALTER TYPE ... ADD VALUE`로 더한 값은 같은 실행 안에서 쓸 수 없다)
