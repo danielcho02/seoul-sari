@@ -470,13 +470,13 @@ def test_cli_fails_on_coverage_gaps_unless_allowed(tmp_path, capsys):
     out = tmp_path / "graph.json"
     assert build.main([*dirs, "--out", str(out), *SMALL]) == 1
     assert not out.exists()
-    assert json.loads(capsys.readouterr().out)["uncovered_lines"] == {"2호선": [["2601", "시청"]]}
+    assert json.loads(capsys.readouterr().out)["uncovered_lines"] == {"2": [["2601", "시청"]]}
 
     assert build.main([*dirs, "--out", str(out), *SMALL, "--allow-gaps"]) == 0
     assert out.exists()
     err = capsys.readouterr().err
     assert "--allow-gaps" in err
-    assert "간선이 없는 노선" in err and "2호선" in err
+    assert "- 간선이 없는 노선: 1개 ['2']" in err
 
 
 def test_cli_rejects_missing_source(tmp_path):
