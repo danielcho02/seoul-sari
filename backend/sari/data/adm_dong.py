@@ -8,7 +8,6 @@ uv run python -m sari.data.adm_dong export-map           # 프런트용 단순�
 import argparse
 import json
 import logging
-import os
 import re
 import urllib.request
 from dataclasses import dataclass
@@ -18,8 +17,9 @@ from typing import Any
 
 import psycopg
 
-from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot, write_snapshot
+from sari.db.env import database_url
+from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ _SGG = re.compile(r"^11\d{3}$")
 
 
 class LoadHeldError(RuntimeError):
-    """행 수가 직전 적재보다 급감해 교체하지 않았다."""
+    """행 수가 직전 적재보다 급감해 교체하지 않았다(kikmix 등 건수가 변하는 적재기용)."""
 
 
 @dataclass(frozen=True)
@@ -127,17 +127,28 @@ FROM (SELECT ST_GeomFromGeoJSON(t) AS g FROM unnest(%s::text[]) AS t) s
 """
 
 
+# 서울 전체를 넉넉히 감싸는 경위도 범위. ST_SetSRID(4326)는 입력 CRS를 덮어쓰므로
+# 투영좌표(미터)가 들어와도 "유효한" 폴리곤이 된다. 범위로 잡는다.
+SEOUL_EXTENT = (126.7, 37.4, 127.3, 37.75)  # 경도 최소, 위도 최소, 경도 최대, 위도 최대
+
+
 def _check_loaded(conn: psycopg.Connection, expected_rows: int) -> None:
-    rows, invalid, outside = conn.execute(
+    rows, invalid, outside, in_seoul = fetch_one(
+        conn,
         "SELECT count(*), count(*) FILTER (WHERE NOT ST_IsValid(geom)),"
-        " count(*) FILTER (WHERE NOT ST_Intersects(geom, rep_point)) FROM adm_dong"
-    ).fetchone()
+        " count(*) FILTER (WHERE NOT ST_Intersects(geom, rep_point)),"
+        " ST_CoveredBy(ST_Extent(geom)::geometry, ST_MakeEnvelope(%s, %s, %s, %s))"
+        " FROM adm_dong",
+        SEOUL_EXTENT,
+    )
     if rows != expected_rows:
         raise ValueError(f"적재 후 행 수 {rows}가 {expected_rows}와 다르다")
     if invalid:
         raise ValueError(f"보정 후에도 유효하지 않은 경계 {invalid}개")
     if outside:
         raise ValueError(f"대표점이 경계 밖에 있는 행정동 {outside}개(옮긴 대표점을 다시 확인)")
+    if not in_seoul:
+        raise ValueError(f"경계가 서울 범위 {SEOUL_EXTENT} 밖에 있다(입력 좌표계가 WGS84인지 확인)")
 
 
 def load_adm_dong(
@@ -161,17 +172,9 @@ def load_adm_dong(
 
     snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
     with conn.transaction():
-        previous = conn.execute(
-            "SELECT row_count FROM load_unit WHERE source = %s AND unit = %s",
-            (SOURCE, BASE_DATE),
-        ).fetchone()
-        before = previous[0] if previous else 0
-        plan = plan_unit_replacements({BASE_DATE: before}, {BASE_DATE: len(rows)})
-        if plan.held:
-            raise LoadHeldError(f"{SOURCE} {BASE_DATE}: 행 수 {before} → {len(rows)}")
-
+        # 행 수 급감 가드는 두지 않는다: 위의 "정확히 427개" 검사가 유일하고 더 강한 방어다.
         geometries = [r.geometry for r in rows]
-        repaired, empty = conn.execute(_GEOMETRY_CHECK, (geometries,)).fetchone()
+        repaired, empty = fetch_one(conn, _GEOMETRY_CHECK, (geometries,))
         if empty:
             raise ValueError(f"보정하면 빈 경계가 되는 행정동 {empty}개")
 
@@ -190,7 +193,7 @@ def load_adm_dong(
                 [(*_row_values(r), BASE_DATE, r.geometry) for r in rows],
             )
         _check_loaded(conn, len(rows))
-        checksum = conn.execute(_CHECKSUM).fetchone()[0]
+        (checksum,) = fetch_one(conn, _CHECKSUM)
         conn.execute(
             "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
             " VALUES (%s, %s, %s, %s, %s)"
@@ -203,8 +206,17 @@ def load_adm_dong(
     return result
 
 
-def export_map(conn: psycopg.Connection, tolerance: float = MAP_TOLERANCE_DEG) -> dict[str, Any]:
-    return conn.execute(
+def export_map(
+    conn: psycopg.Connection,
+    tolerance: float = MAP_TOLERANCE_DEG,
+    expected_dongs: int = EXPECTED_DONGS,
+) -> dict[str, Any]:
+    # 적재 전에 내보내면 "features": null 지도가 조용히 써진다.
+    (count,) = fetch_one(conn, "SELECT count(*) FROM adm_dong")
+    if count != expected_dongs:
+        raise ValueError(f"행정동 수 {count}가 기대값 {expected_dongs}와 다르다")
+    (collection,) = fetch_one(
+        conn,
         """
         SELECT json_build_object(
           'type', 'FeatureCollection',
@@ -219,7 +231,8 @@ def export_map(conn: psycopg.Connection, tolerance: float = MAP_TOLERANCE_DEG) -
         FROM adm_dong
         """,
         (ATTRIBUTION, BASE_DATE, tolerance),
-    ).fetchone()[0]
+    )
+    return collection
 
 
 def fetch(root: Path, today: date) -> Path:
@@ -252,7 +265,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "fetch":
         logger.info("snapshot written: %s", fetch(args.root, date.today()))
         return
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
+    with psycopg.connect(database_url()) as conn:
         if args.cmd == "load":
             load_adm_dong(conn, args.snapshot)
         else:

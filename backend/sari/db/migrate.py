@@ -1,7 +1,10 @@
 """SQL 마이그레이션 적용기.
 
-로컬·CI: `uv run python -m sari.db.migrate` (DATABASE_URL 또는 PG* 환경변수).
+로컬·CI: `uv run python -m sari.db.migrate` (DATABASE_URL, 또는 Lambda처럼 PGHOST 등 PG* 환경변수).
 AWS: VPC 안 Lambda(handler)로 실행한다. RDS는 밖에서 접속할 수 없다.
+
+모든 미적용 파일과 로그인 사용자 설정을 한 트랜잭션에서 돌린다. 그래서 트랜잭션 안에서
+못 쓰는 문(`CREATE INDEX CONCURRENTLY`, `ALTER TYPE ... ADD VALUE` 등)은 마이그레이션에 쓸 수 없다.
 """
 
 import hashlib
@@ -12,6 +15,8 @@ from typing import Any
 
 import psycopg
 from psycopg import sql
+
+from sari.db.env import database_url
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +30,18 @@ LOGIN_ROLES = {
 }
 
 
-def apply_migrations(conn: psycopg.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
-    """미적용 파일을 이름순으로 한 트랜잭션에서 적용한다. 하나라도 실패하면 모두 되돌린다."""
+def apply_migrations(
+    conn: psycopg.Connection,
+    migrations_dir: Path = MIGRATIONS_DIR,
+    allow_unordered: bool = False,
+) -> list[str]:
+    """미적용 파일을 이름순으로 한 트랜잭션에서 적용한다. 하나라도 실패하면 모두 되돌린다.
+
+    전진 전용이다(되돌림 파일이 없다). 되돌릴 때는 새 마이그레이션을 쓴다(docs/deploy.md).
+    """
+    files = sorted(migrations_dir.glob("*.sql"))
+    if not files:
+        raise RuntimeError(f"마이그레이션 파일이 없다: {migrations_dir}")
     with conn.transaction():
         # 동시에 두 번 실행되면 두 번째는 첫 번째가 끝날 때까지 기다린다(테이블 생성 전부터).
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
@@ -35,8 +50,20 @@ def apply_migrations(conn: psycopg.Connection, migrations_dir: Path = MIGRATIONS
             " sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
         )
         done = dict(conn.execute("SELECT name, sha256 FROM schema_migrations").fetchall())
+        missing = sorted(done.keys() - {p.name for p in files})
+        if missing:
+            raise RuntimeError(f"적용한 마이그레이션 파일이 사라졌다: {', '.join(missing)}")
+        # 병렬 PR이 늦게 합쳐지면 이미 적용한 최신 파일보다 앞 순서 파일이 생긴다.
+        # 환경마다 적용 순서가 달라지므로 기본은 거부하고, 개발 DB에서만 명시적으로 허용한다.
+        newest = max(done, default="")
+        unordered = [p.name for p in files if p.name not in done and p.name < newest]
+        if unordered and not allow_unordered:
+            raise RuntimeError(
+                f"이미 적용한 {newest}보다 앞 순서 마이그레이션: {', '.join(unordered)}"
+                " (개발 DB면 SARI_ALLOW_UNORDERED_MIGRATIONS=1)"
+            )
         applied = []
-        for path in sorted(migrations_dir.glob("*.sql")):
+        for path in files:
             text = path.read_text(encoding="utf-8")
             digest = hashlib.sha256(text.encode()).hexdigest()
             if path.name in done:
@@ -60,8 +87,15 @@ def ensure_login_role(conn: psycopg.Connection, name: str, group: str, password:
 
 
 def run() -> dict[str, Any]:
-    with psycopg.connect(os.environ.get("DATABASE_URL", "")) as conn:
-        applied = apply_migrations(conn)
+    # 변수가 없으면(로컬) 로그인 사용자를 만들지 않는다. 있는데 비어 있으면 배포 설정 오류다.
+    empty = [env for _, env in LOGIN_ROLES.values() if os.environ.get(env) == ""]
+    if empty:
+        raise ValueError(f"비밀번호 환경변수가 비어 있다: {', '.join(empty)}")
+    allow_unordered = os.environ.get("SARI_ALLOW_UNORDERED_MIGRATIONS") == "1"
+    with psycopg.connect(database_url()) as conn, conn.transaction():
+        # 바깥 트랜잭션이 advisory lock을 끝까지 쥔다.
+        # 사용자 설정이 실패하면 마이그레이션도 되돌린다.
+        applied = apply_migrations(conn, allow_unordered=allow_unordered)
         roles = []
         for name, (group, env_var) in LOGIN_ROLES.items():
             password = os.environ.get(env_var)
@@ -74,6 +108,10 @@ def run() -> dict[str, Any]:
 
 
 def handler(event: dict, context: object) -> dict[str, Any]:
+    # 배포 환경에서는 두 로그인 사용자가 반드시 있어야 한다. 조용히 건너뛰지 않는다.
+    missing = [env for _, env in LOGIN_ROLES.values() if not os.environ.get(env)]
+    if missing:
+        raise ValueError(f"비밀번호 환경변수가 없거나 비어 있다: {', '.join(missing)}")
     return run()
 
 
