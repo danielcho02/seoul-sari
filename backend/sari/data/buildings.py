@@ -618,9 +618,10 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
 
     건물을 다시 쓰면 CASCADE로 역 도보·점수가 지워지므로, 점수 단계가 못 돌 입력(묶음 크기,
     그래프 파일, adm_dong 모든 동의 dong_score)은 아무것도 쓰기 전에 확인한다.
-    보류(LoadHeldError)가 있어도 다음 단계를 마저 하고 (다시 쓴 아파트의 점수가 비지 않게) 끝에 실패로 올린다. 다른 오류는 바로 멈춘다. 보류가 없어도
-    아파트 좌표 매칭률이 APT_MATCH_TARGET 밑이거나(--allow-low-match면 허용) 점수가 빠진 건물이
-    있으면 SystemExit(종료 코드 1)다.
+    보류(LoadHeldError)가 있어도 다음 단계를 마저 하고(다시 쓴 아파트의 점수가 비지 않게) 끝에
+    실패로 올린다. 다른 오류는 바로 멈춘다. 보류가 없어도 아파트 좌표 매칭률이
+    APT_MATCH_TARGET 밑이거나(--allow-low-match면 허용) 점수가 빠진 건물이 있으면
+    SystemExit(종료 코드 1)다.
     """
     _check_chunk_size(args.chunk_size)
     graph, graph_sha256 = load_graph(args.graph), file_sha256(args.graph)
