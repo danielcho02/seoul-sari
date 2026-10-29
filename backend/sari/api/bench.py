@@ -148,7 +148,9 @@ def seed(conn: psycopg.Connection, rows: int, rng: random.Random) -> list[tuple[
     start, end = stats_period(AS_OF, EXCLUDE_RECENT_MONTHS, WINDOW_MONTHS)
     conn.execute(
         "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-        " SELECT %s, to_char(m, 'YYYY-MM'), 0, '', 'bench'"
+        " SELECT %s, to_char(m, 'YYYY-MM'),"
+        " (SELECT count(*) FROM rent_contract WHERE contract_month = to_char(m, 'YYYY-MM')),"
+        " '', 'bench'"
         " FROM generate_series(%s::date, %s::date, interval '1 month') m",
         (SOURCE, start, end),
     )

@@ -38,7 +38,7 @@
 | 매핑표에 없는 법정동의 기간 안 월세 계약 수를 로그와 `LoadResult.unmapped`로 보고하고, 1%(설정값)를 넘으면 롤백 | DB 리뷰 4, H2 | `test_unmapped_beop_contracts_are_counted_below_threshold`, `test_unmapped_share_over_threshold_rolls_back` |
 | p25·p50·p75가 손 계산과 같다(`percentile_cont`) | 중앙값·분위수 | `test_percentiles_match_hand_computation` |
 | 통계 기간: 수집월과 전달을 빼고 12개월 | 최근 2개월 제외 | `test_stats_window_excludes_recent_two_months_and_old_rows` |
-| 통계 기간 12개월 중 `load_unit`(seoul-rent)에 없는 계약월이 하나라도 있으면 롤백하고 `RentLoadError(missing_months)`. 서울 대체값이 빈칸을 채워 커버리지 검사만으로는 3개월 적재도 통과했다 | 데이터 규칙 4(12개월 롤링), santa 리뷰 | `test_stats_window_with_unloaded_months_rolls_back`(12개월 중 3개월만 적재). 다른 DB 테스트는 픽스처가 통계 기간의 나머지 달을 앞선 적재로 넣어 둔다(`PRIOR_MONTHS`) |
+| 통계 기간 12개월 중 `load_unit`(seoul-rent)에 없거나 행 수가 0인 계약월이 하나라도 있으면 롤백하고 `RentLoadError(missing_months)`. 서울 대체값이 빈칸을 채워 커버리지 검사만으로는 3개월 적재도 통과했다 | 데이터 규칙 4(12개월 롤링), santa 리뷰 | `test_stats_window_with_unloaded_months_rolls_back`(12개월 중 3개월만 적재), `test_loaded_month_with_zero_rows_counts_as_missing`. 다른 DB 테스트는 픽스처가 통계 기간의 나머지 달을 앞선 적재로 넣어 둔다(`PRIOR_MONTHS`) |
 | 같은 스냅샷 재적재 시 행 수·체크섬·통계가 같다 | 멱등 | `test_reload_same_snapshot_is_idempotent` |
 | 계약월 행 수가 그 달 최고 기록(`load_unit.max_row_count`)의 절반 밑이면 교체하지 않는다. 조금씩 줄어드는 적재로 기준이 내려가지 않는다 | 급감 가드, H3 | `test_month_that_drops_by_more_than_half_is_held_and_raises_after_commit`, `test_repeated_small_drops_cannot_ratchet_below_high_water_mark` |
 | 막힌 달이 있으면 나머지 달을 커밋한 뒤 `RentHeldError`(`LoadHeldError`)를 낸다. CLI·적재 Lambda 모두 실패로 끝나고(`python -m`은 종료 코드 1), 통계는 그 달의 직전 데이터를 쓴다 | DB 리뷰 5, H1 | 위 테스트, `test_held_month_keeps_previous_stats_and_cli_fails_loudly` |
