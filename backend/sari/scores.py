@@ -20,6 +20,7 @@ from typing import NewType
 
 import psycopg
 
+from sari.commute.params import DETOUR_FACTOR, WALK_SPEED_KMH
 from sari.data.adm_dong import EXPECTED_DONGS
 from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, SBIZ_SOURCE
 from sari.db.rows import fetch_one
@@ -29,9 +30,8 @@ logger = logging.getLogger(__name__)
 AMENITY_RADIUS_M = 600  # 도보 약 10분(우회계수 1.3 가정)
 STATION_RADIUS_M = 800
 BUS_RADIUS_M = 300
-# 도보 분 = 직선거리 × 우회계수 / 속도. S2 파라미터 기본값(4.5km/h, 1.3)과 같게 둔다.
-WALK_M_PER_MIN = 4500 / 60
-DETOUR = 1.3
+# 도보 분 = 직선거리 × 우회계수 / 속도. 통근 계산(S2)과 같은 파라미터를 쓴다.
+WALK_M_PER_MIN = WALK_SPEED_KMH * 1000 / 60
 
 # 교통 접근성 = 100 × Σ 가중치 × 성분(0~1). 성분은 상한에서 1로 자른다.
 WALK_FULL_MIN = 5.0  # 역까지 5분 이하면 만점
@@ -148,7 +148,7 @@ def amenity_score(counts: Mapping[str, int], reference: SortedReference) -> floa
 
 
 def walk_minutes(meters: float) -> float:
-    return meters * DETOUR / WALK_M_PER_MIN
+    return meters * DETOUR_FACTOR / WALK_M_PER_MIN
 
 
 def _clamp01(x: float) -> float:

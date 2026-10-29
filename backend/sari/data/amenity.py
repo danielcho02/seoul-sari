@@ -346,9 +346,12 @@ def _load(
 
         incoming = dict.fromkeys(target["units"], 0)
         incoming |= dict(conn.execute("SELECT unit, count(*) FROM s3_stage GROUP BY unit"))
+        # 직전 값이 아니라 최고 값과 비교한다(1000 → 501 → 251처럼 조금씩 줄어드는 적재를 막는다).
+        # greatest는 NULL을 건너뛴다(high-water 열이 생기기 전 행). rent.py와 같다.
         previous = dict(
             conn.execute(
-                "SELECT unit, row_count FROM load_unit WHERE source = %s", (source,)
+                "SELECT unit, greatest(row_count, max_row_count) FROM load_unit WHERE source = %s",
+                (source,),
             ).fetchall()
         )
         if table == "amenity":
@@ -363,11 +366,13 @@ def _load(
         checksums = dict(conn.execute(target["checksum"], params).fetchall())
         for unit in plan.replace:
             conn.execute(
-                "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
-                " VALUES (%s, %s, %s, %s, %s)"
+                "INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)"
+                " VALUES (%s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (source, unit) DO UPDATE SET row_count = EXCLUDED.row_count,"
+                " max_row_count = greatest(load_unit.max_row_count, load_unit.row_count,"
+                " EXCLUDED.row_count),"
                 " checksum = EXCLUDED.checksum, snapshot = EXCLUDED.snapshot, loaded_at = now()",
-                (source, unit, incoming[unit], checksums.get(unit, ""), snapshot),
+                (source, unit, incoming[unit], incoming[unit], checksums.get(unit, ""), snapshot),
             )
 
     result = PointLoadResult(
