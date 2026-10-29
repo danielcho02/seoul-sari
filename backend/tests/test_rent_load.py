@@ -109,10 +109,9 @@ def _count(conn, table: str) -> int:
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
 
 
-# 통계 기간의 다른 계약월은 앞선 스냅샷에서 적재했다고 둔다(COLLECTED·2026-11-19 수집 기간을 덮는다).
-PRIOR_MONTHS = [f"{y}-{m:02d}" for y, m in [(2025, 9), (2025, 10), (2025, 11), (2025, 12)]] + [
-    f"2026-{m:02d}" for m in range(1, 10)
-]
+# 통계 기간의 다른 계약월은 앞선 스냅샷에서 적재했다고 둔다(2025-09 ~ 2026-09).
+# COLLECTED와 2026-11-19 수집의 통계 기간을 모두 덮는다.
+PRIOR_MONTHS = [f"2025-{m:02d}" for m in range(9, 13)] + [f"2026-{m:02d}" for m in range(1, 10)]
 LOADED_UNITS = "load_unit WHERE snapshot <> 'prior'"  # 이번 테스트가 적재한 단위
 
 
@@ -640,3 +639,4 @@ def test_stats_window_with_unloaded_months_rolls_back(conn, tmp_path):
     assert "2026-06" not in str(exc.value)
     for table in ("rent_contract", "rent_stats", "load_unit"):
         assert _count(conn, table) == 0
+
