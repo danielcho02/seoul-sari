@@ -91,15 +91,20 @@ class Breakdown(BaseModel):
 
     cost: float
     commute: float
-    station: float
-    amenity: float
+    station: float | None = Field(
+        description="null = 이 동의 교통 점수를 모른다(백분위·가중합에서 빠진다)"
+    )
+    amenity: float | None = Field(
+        description="null = 이 동의 생활편의 점수를 모른다(백분위·가중합에서 빠진다)"
+    )
 
 
 class Rent(BaseModel):
     median_rent: float
     median_deposit: float
     median_converted_rent: float | None = Field(
-        description="월세 + 보증금 × 전월세전환율 / 12의 중앙값. 전환율이 없으면 null"
+        description="월세 중앙값 + 보증금 중앙값 × 전월세전환율 / 12(중앙값끼리 환산한 값이고 "
+        "계약별 환산 월세의 중앙값이 아니다). 전환율이 없으면 null"
     )
     budget_fit_share: float = Field(ge=0, le=1)
     n: int
@@ -165,7 +170,9 @@ class Area(BaseModel):
     rent: Rent
     commute: Commute
     nearest_station: NearestStation
-    amenity: dict[str, int]
+    amenity: dict[str, int | None] = Field(
+        description="카테고리별 시설 수. null = 그 카테고리 자료가 없어 모른다"
+    )
     reason: Reason
 
 
@@ -194,6 +201,9 @@ class AreaMeta(BaseModel):
     sources: Sources
     commute: CommuteMeta
     candidates: int = Field(description="하드 필터를 통과한 행정동 수")
+    scores_missing: int = Field(
+        description="돌려준 동 중 교통·생활편의 점수를 하나라도 모르는(breakdown null) 동의 수"
+    )
     empty_reason: EmptyReason | None = Field(description="areas가 비었을 때만 값이 있다")
 
 

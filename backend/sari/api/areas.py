@@ -153,7 +153,11 @@ def _legs(raw: list[RouteLeg], total: int) -> list[Leg]:
     )
 
 
-def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg]) -> Area:
+def _round(value: float | None) -> float | None:
+    return None if value is None else round(value, 1)
+
+
+def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], period: str) -> Area:
     f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = graph.stations[cm.nearest_station]
     converted = rent.median_converted_rent
@@ -163,11 +167,12 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg]) -> A
         adm_cd10=f.adm_cd10,
         name=f.name,
         score=round(r.score, 1),
-        breakdown=Breakdown(**{k: round(r.breakdown[k], 1) for k in FACTORS}),
+        # 비용·통근은 모든 후보에 있다(없으면 하드 필터에서 빠진다)
+        breakdown=Breakdown.model_validate({k: _round(r.breakdown[k]) for k in FACTORS}),
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
             median_deposit=round(rent.median_deposit, 1),
-            median_converted_rent=None if converted is None else round(converted, 1),
+            median_converted_rent=_round(converted),
             budget_fit_share=round(rent.budget_fit_share, 4),
             n=rent.n,
             fallback=rent.fallback,
@@ -187,7 +192,7 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg]) -> A
             far_from_station=cm.far_from_station,
         ),
         amenity=f.amenity_counts,
-        reason=Reason(text=reason_text(r, station.name), source="template"),
+        reason=Reason(text=reason_text(r, station.name, period), source="template"),
     )
 
 
@@ -227,15 +232,17 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
     ranked = rank(candidates, req.weights.model_dump())[: req.limit]
     # 경로 복원은 돌려줄 상위 N개 동만 한다(427개 전체가 아니다).
     legs = route_legs(commute.graph, batch, [r.candidate.facts.adm_cd10 for r in ranked])
+    period = f"{start:%Y-%m}~{end:%Y-%m}"
     areas = [
-        _area(i, r, commute.graph, legs[r.candidate.facts.adm_cd10])
+        _area(i, r, commute.graph, legs[r.candidate.facts.adm_cd10], period)
         for i, r in enumerate(ranked, 1)
     ]
     meta = AreaMeta(
-        rent_period=f"{start:%Y-%m}~{end:%Y-%m}",
+        rent_period=period,
         sources=_sources(src, computed.isoformat()),
         commute=_commute_meta(areas, batch.dest_far_from_station),
         candidates=len(candidates),
+        scores_missing=sum(None in r.breakdown.values() for r in ranked),
         empty_reason=empty,
     )
     return AreaEnvelope(success=True, data=AreaData(areas=areas), error=None, meta=meta)

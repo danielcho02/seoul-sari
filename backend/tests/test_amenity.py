@@ -234,6 +234,27 @@ def test_held_category_raises_after_committing_the_other_units(migrated_db, tmp_
     assert _committed_names(migrated_db) == {"s1": "편의점A", "s2": "카페B2", "s7": "식당C"}
 
 
+def test_creeping_drop_is_held_against_the_high_water_count(migrated_db, tmp_path):
+    # 1000 → 501(교체) → 251: 직전 501과 비교하면 통과하지만 최고 1000의 절반 미만이다.
+    def cafes(n):
+        return [[f"c{i}", "카페", "I21201", "127.00", "37.58"] for i in range(n)]
+
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        load_amenity(conn, _sbiz_snapshot(tmp_path, cafes(1000)))
+        load_amenity(conn, _sbiz_snapshot(tmp_path, cafes(501), date(2026, 10, 20)))
+        with pytest.raises(LoadHeldError, match="cafe 1000→251"):
+            load_amenity(conn, _sbiz_snapshot(tmp_path, cafes(251), date(2026, 10, 21)))
+        unit = conn.execute(
+            "SELECT row_count, max_row_count FROM load_unit WHERE source = %s AND unit = 'cafe'",
+            (SBIZ_SOURCE,),
+        ).fetchone()
+        count = conn.execute("SELECT count(*) FROM amenity WHERE category = 'cafe'").fetchone()[0]
+
+    assert unit == (501, 1000)
+    assert count == 501
+
+
 def test_store_moving_from_held_category_to_replaced_category(migrated_db, tmp_path):
     first = [
         ["s1", "편의점A", "G20405", "126.98", "37.58"],
