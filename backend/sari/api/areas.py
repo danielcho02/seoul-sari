@@ -2,15 +2,17 @@
 
 import json
 import logging
+import math
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
 import psycopg
 from fastapi import APIRouter, Depends
+from pydantic import TypeAdapter
 
 from sari.api.errors import AppError
 from sari.api.schemas import (
@@ -24,6 +26,7 @@ from sari.api.schemas import (
     CommuteMeta,
     ConversionRateSource,
     ErrorEnvelope,
+    Leg,
     NearestStation,
     Reason,
     Rent,
@@ -36,8 +39,10 @@ from sari.commute.build import (
     load_dong_walk,
     rep_points,
 )
-from sari.commute.calc import DongWalk, commute_minutes
+from sari.commute.calc import CommuteBatch, DongWalk, commute_minutes, route_legs
+from sari.commute.calc import Leg as RouteLeg
 from sari.commute.graph import Graph, parse_graph
+from sari.commute.sources import FRONTEND_LINE_IDS
 from sari.recommend import (
     FACTORS,
     HOUSING_TYPES,
@@ -68,9 +73,20 @@ def load_commute_data(
     graph_path: Path, walk_path: Path, points: Mapping[str, tuple[float, float]]
 ) -> CommuteData:
     """S2b 산출물. 대표점 도보 파일이 지금 그래프 파일·지금 adm_dong 대표점과 짝이 맞아야 한다
-    (어긋나면 load_dong_walk가 StaleDongWalkError를 낸다)."""
+    (어긋나면 load_dong_walk가 StaleDongWalkError를 낸다).
+
+    빌드는 프런트 id가 아닌 노선을 보고만 하지만 계약의 ride.line은 열거값이라, 그런 그래프는
+    요청마다 500을 내는 대신 여기서 막는다.
+    """
     walks = load_dong_walk(walk_path, graph_sha256=file_sha256(graph_path), rep_points=points)
-    return CommuteData(parse_graph(json.loads(graph_path.read_bytes())), walks)
+    graph = parse_graph(json.loads(graph_path.read_bytes()))
+    unknown = sorted(graph.lines.keys() - FRONTEND_LINE_IDS)
+    if unknown:
+        raise ValueError(
+            f"프런트 노선 id가 아닌 노선 {unknown}: "
+            "sources.LINE_ALIASES에 더하고 그래프를 다시 만든다"
+        )
+    return CommuteData(graph, walks)
 
 
 class CommuteStore:
@@ -113,26 +129,63 @@ CommuteDep = Annotated[CommuteStore, Depends(get_commute_store)]
 # ── 응답 조립 ──────────────────────────────────────────────
 
 
-def _area(position: int, r: Ranked, graph: Graph) -> Area:
+def split_minutes(parts: Sequence[float], total: int) -> list[int]:
+    """구간 분을 정수로 반올림하되 합이 total(화면의 통근 분)과 같게 한다(최대 나머지 방식).
+
+    각자 반올림하면 합이 1~2분 어긋나 화면의 경로 합과 총 통근 분이 달라진다.
+    """
+    floors = [math.floor(p) for p in parts]
+    short = total - sum(floors)
+    by_remainder = sorted(range(len(parts)), key=lambda i: parts[i] - floors[i], reverse=True)
+    for i in by_remainder[: max(short, 0)]:
+        floors[i] += 1
+    return floors
+
+
+_LEGS = TypeAdapter(list[Leg])
+
+
+def _legs(raw: list[RouteLeg], total: int) -> list[Leg]:
+    """S2b route_legs(실수 분)를 계약 모양으로 바꾼다. 노선 id는 계약 열거값으로 검증된다."""
+    minutes = split_minutes([leg["minutes"] for leg in raw], total)
+    return _LEGS.validate_python(
+        [{**leg, "minutes": m} for leg, m in zip(raw, minutes, strict=True)]
+    )
+
+
+def _round(value: float | None) -> float | None:
+    return None if value is None else round(value, 1)
+
+
+def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], period: str) -> Area:
     f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = graph.stations[cm.nearest_station]
     converted = rent.median_converted_rent
+    if cm.mode == "unreachable":  # hard_filter가 inf 통근을 빼므로 여기 오면 버그다
+        raise RuntimeError(f"닿지 않는 동이 결과에 들어왔다: {f.adm_cd10}")
+    minutes = round(cm.minutes)
     return Area(
         rank=position,
         adm_cd10=f.adm_cd10,
         name=f.name,
         score=round(r.score, 1),
-        breakdown=Breakdown(**{k: round(r.breakdown[k], 1) for k in FACTORS}),
+        # 비용·통근은 모든 후보에 있다(없으면 하드 필터에서 빠진다)
+        breakdown=Breakdown.model_validate({k: _round(r.breakdown[k]) for k in FACTORS}),
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
             median_deposit=round(rent.median_deposit, 1),
-            median_converted_rent=None if converted is None else round(converted, 1),
+            median_converted_rent=_round(converted),
             budget_fit_share=round(rent.budget_fit_share, 4),
             n=rent.n,
             fallback=rent.fallback,
             source="median",
         ),
-        commute=Commute(minutes=round(cm.minutes), transfers=cm.transfers, mode=cm.mode),
+        commute=Commute(
+            minutes=minutes,
+            transfers=cm.transfers,
+            mode=cm.mode,
+            legs=_legs(raw_legs, minutes),
+        ),
         nearest_station=NearestStation(
             id=station.id,
             name=station.name,
@@ -141,7 +194,7 @@ def _area(position: int, r: Ranked, graph: Graph) -> Area:
             far_from_station=cm.far_from_station,
         ),
         amenity=f.amenity_counts,
-        reason=Reason(text=reason_text(r, station.name), source="template"),
+        reason=Reason(text=reason_text(r, station.name, period), source="template"),
     )
 
 
@@ -179,27 +232,35 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
         logger.warning("통근 데이터에 없는 행정동 %d개", len(missing))
     candidates, empty = hard_filter(facts, batch.dongs, req.max_commute_min, MIN_BUDGET_SHARE)
     ranked = rank(candidates, req.weights.model_dump())[: req.limit]
-    areas = [_area(i, r, commute.graph) for i, r in enumerate(ranked, 1)]
+    # 경로 복원은 돌려줄 상위 N개 동만 한다(427개 전체가 아니다).
+    legs = route_legs(commute.graph, batch, [r.candidate.facts.adm_cd10 for r in ranked])
+    period = f"{start:%Y-%m}~{end:%Y-%m}"
+    areas = [
+        _area(i, r, commute.graph, legs[r.candidate.facts.adm_cd10], period)
+        for i, r in enumerate(ranked, 1)
+    ]
     meta = AreaMeta(
-        rent_period=f"{start:%Y-%m}~{end:%Y-%m}",
+        rent_period=period,
         sources=_sources(src, computed.isoformat()),
-        commute=_commute_meta(areas, batch.dest_far_from_station),
+        commute=_commute_meta(areas, batch),
         candidates=len(candidates),
+        scores_missing=sum(None in r.breakdown.values() for r in ranked),
         empty_reason=empty,
     )
     return AreaEnvelope(success=True, data=AreaData(areas=areas), error=None, meta=meta)
 
 
-def _commute_meta(areas: list[Area], dest_far_from_station: bool) -> CommuteMeta:
+def _commute_meta(areas: list[Area], batch: CommuteBatch) -> CommuteMeta:
     """도보만으로 계산된 결과가 지하철 값처럼 보이지 않게 meta에 드러낸다."""
     return CommuteMeta(
         mode="subway",
-        dest_far_from_station=dest_far_from_station,
+        dest_far_from_station=batch.dest_far_from_station,
         walk_only=sum(a.commute.mode == "walk_only" for a in areas),
+        unreachable=batch.unreachable,
     )
 
 
-_ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (422, 500, 503)}
+_ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (413, 422, 500, 503)}
 
 
 @router.post("/v1/recommendations/areas", response_model=AreaEnvelope, responses=_ERRORS)

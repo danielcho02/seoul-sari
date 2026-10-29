@@ -69,6 +69,16 @@
               }
             }
           },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Unprocessable Entity",
             "content": {
@@ -137,10 +147,18 @@
           },
           "amenity": {
             "additionalProperties": {
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": "object",
-            "title": "Amenity"
+            "title": "Amenity",
+            "description": "카테고리별 시설 수. null = 그 카테고리 자료가 없어 모른다"
           },
           "reason": {
             "$ref": "#/components/schemas/Reason"
@@ -222,6 +240,11 @@
             "title": "Candidates",
             "description": "하드 필터를 통과한 행정동 수"
           },
+          "scores_missing": {
+            "type": "integer",
+            "title": "Scores Missing",
+            "description": "돌려준 동 중 교통·생활편의 점수를 하나라도 모르는(breakdown null) 동의 수"
+          },
           "empty_reason": {
             "anyOf": [
               {
@@ -246,6 +269,7 @@
           "sources",
           "commute",
           "candidates",
+          "scores_missing",
           "empty_reason"
         ],
         "title": "AreaMeta"
@@ -330,12 +354,28 @@
             "title": "Commute"
           },
           "station": {
-            "type": "number",
-            "title": "Station"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Station",
+            "description": "null = 이 동의 교통 점수를 모른다(백분위·가중합에서 빠진다)"
           },
           "amenity": {
-            "type": "number",
-            "title": "Amenity"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amenity",
+            "description": "null = 이 동의 생활편의 점수를 모른다(백분위·가중합에서 빠진다)"
           }
         },
         "type": "object",
@@ -392,13 +432,40 @@
             ],
             "title": "Mode",
             "description": "subway = 지하철 경로, walk_only = 걷는 편이 가장 빨랐다"
+          },
+          "legs": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/WalkLeg"
+                },
+                {
+                  "$ref": "#/components/schemas/RideLeg"
+                },
+                {
+                  "$ref": "#/components/schemas/TransferLeg"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "mode",
+                "mapping": {
+                  "ride": "#/components/schemas/RideLeg",
+                  "transfer": "#/components/schemas/TransferLeg",
+                  "walk": "#/components/schemas/WalkLeg"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Legs",
+            "description": "경로. 정수 분의 합 = minutes(최대 나머지 반올림). walk_only면 walk 하나"
           }
         },
         "type": "object",
         "required": [
           "minutes",
           "transfers",
-          "mode"
+          "mode",
+          "legs"
         ],
         "title": "Commute"
       },
@@ -419,13 +486,19 @@
             "type": "integer",
             "title": "Walk Only",
             "description": "돌려준 동 중 걷는 편이 가장 빠른 동의 수"
+          },
+          "unreachable": {
+            "type": "integer",
+            "title": "Unreachable",
+            "description": "지하철로 닿지 않고 도보도 상한을 넘어 통근을 못 재서 뺀 행정동 수(전체 기준)"
           }
         },
         "type": "object",
         "required": [
           "mode",
           "dest_far_from_station",
-          "walk_only"
+          "walk_only",
+          "unreachable"
         ],
         "title": "CommuteMeta"
       },
@@ -637,7 +710,7 @@
               }
             ],
             "title": "Median Converted Rent",
-            "description": "월세 + 보증금 × 전월세전환율 / 12의 중앙값. 전환율이 없으면 null"
+            "description": "월세 중앙값 + 보증금 중앙값 × 전월세전환율 / 12(중앙값끼리 환산한 값이고 계약별 환산 월세의 중앙값이 아니다). 전환율이 없으면 null"
           },
           "budget_fit_share": {
             "type": "number",
@@ -678,6 +751,65 @@
         ],
         "title": "Rent"
       },
+      "RideLeg": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "ride",
+            "title": "Mode"
+          },
+          "line": {
+            "type": "string",
+            "enum": [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5",
+              "6",
+              "7",
+              "8",
+              "9",
+              "신분당",
+              "경의중앙",
+              "공항철도",
+              "수인분당",
+              "경춘",
+              "우이신설",
+              "신림"
+            ],
+            "title": "Line"
+          },
+          "from_station": {
+            "type": "string",
+            "title": "From Station"
+          },
+          "to_station": {
+            "type": "string",
+            "title": "To Station"
+          },
+          "stops": {
+            "type": "integer",
+            "title": "Stops",
+            "description": "역 사이 이동 수"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes",
+            "description": "그 노선 평균 대기(배차 절반) + 차내 시간"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "line",
+          "from_station",
+          "to_station",
+          "stops",
+          "minutes"
+        ],
+        "title": "RideLeg"
+      },
       "Sources": {
         "properties": {
           "rent": {
@@ -708,6 +840,74 @@
           "scores"
         ],
         "title": "Sources"
+      },
+      "TransferLeg": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "transfer",
+            "title": "Mode"
+          },
+          "station": {
+            "type": "string",
+            "title": "Station"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes",
+            "description": "환승 통로 도보 + 체감 페널티(새 노선 대기는 다음 ride)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "station",
+          "minutes"
+        ],
+        "title": "TransferLeg"
+      },
+      "WalkLeg": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "walk",
+            "title": "Mode"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          },
+          "to_station": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Station",
+            "description": "첫 도보면 승차역, 아니면 null"
+          },
+          "from_station": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Station",
+            "description": "마지막 도보면 하차역, 아니면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "minutes"
+        ],
+        "title": "WalkLeg"
       },
       "Weights": {
         "properties": {

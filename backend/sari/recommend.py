@@ -7,7 +7,6 @@ D5=A: 순위는 가중합이고 이유 문장은 계산된 수치만 넣은 템�
 (통근은 메모리의 그래프로 계산한다).
 """
 
-import os
 from bisect import bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -18,7 +17,8 @@ from typing import Literal
 import psycopg
 
 from sari.commute.calc import CommuteResult
-from sari.data.rent import MIN_SAMPLE
+from sari.data.rent import type_mask
+from sari.db.env import database_url
 from sari.db.rows import fetch_one
 
 Fallback = Literal["dong", "gu", "seoul"]
@@ -55,9 +55,9 @@ class AreaFacts:
     adm_cd10: str
     name: str
     rent: RentFacts | None  # 같은 조건의 월세 계약이 서울 전체에도 없으면 None
-    amenity_score: float | None  # dong_score가 없으면 None
+    amenity_score: float | None  # 모름: NULL이거나 dong_score 행이 없다
     transit_score: float | None
-    amenity_counts: dict[str, int]
+    amenity_counts: dict[str, int | None]  # null = 그 카테고리 자료가 없어 모름(S3)
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,7 @@ class Candidate:
 @dataclass(frozen=True)
 class Ranked:
     candidate: Candidate
-    breakdown: dict[str, float]
+    breakdown: dict[str, float | None]  # None = 그 항목 점수를 모른다
     score: float
 
 
@@ -134,7 +134,13 @@ def hard_filter(
     return candidates, None if candidates else empty_reason(len(budget_ok), len(commute_ok))
 
 
-def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float]]:
+def _known_percentiles(values: Sequence[float | None]) -> list[float | None]:
+    """모름(None)은 백분위에서 빼고 None으로 둔다. 모두 모르면 모두 None(100으로 부풀리지 않음)."""
+    ranks = iter(percentile_ranks([v for v in values if v is not None]))
+    return [None if v is None else next(ranks) for v in values]
+
+
+def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float | None]]:
     cost = percentile_ranks([c.rent.budget_fit_share for c in candidates])
     converted = [c.rent.median_converted_rent for c in candidates]
     known = [v for v in converted if v is not None]
@@ -142,22 +148,27 @@ def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float
         cheap = percentile_ranks([-v for v in known])
         cost = [(a + b) / 2 for a, b in zip(cost, cheap, strict=True)]
     commute = percentile_ranks([-c.commute.minutes for c in candidates])
-    # S3 점수가 없는 동은 가장 낮게 본다(전부 없으면 모두 같은 값이라 순위에 영향이 없다).
-    station = percentile_ranks([c.facts.transit_score or 0.0 for c in candidates])
-    amenity = percentile_ranks([c.facts.amenity_score or 0.0 for c in candidates])
+    station = _known_percentiles([c.facts.transit_score for c in candidates])
+    amenity = _known_percentiles([c.facts.amenity_score for c in candidates])
     return [
         {"cost": a, "commute": b, "station": s, "amenity": m}
         for a, b, s, m in zip(cost, commute, station, amenity, strict=True)
     ]
 
 
+def _weighted(b: Mapping[str, float | None], weights: Mapping[str, float]) -> float:
+    """아는 항목만으로 중요도를 다시 정규화한 가중합. 아는 항목 중요도가 모두 0이면 0점."""
+    known = {f: v for f in FACTORS if (v := b[f]) is not None}
+    total = sum(weights[f] for f in known)
+    return sum(weights[f] * v for f, v in known.items()) / total if total > 0 else 0.0
+
+
 def rank(candidates: Sequence[Candidate], weights: Mapping[str, float]) -> list[Ranked]:
-    """중요도를 합 1로 정규화한 가중합으로 정렬한다. 같은 점수는 행정동 코드 순."""
-    total = sum(weights[f] for f in FACTORS)
-    if total <= 0:
+    """중요도를 합 1로 정규화한 가중합으로 정렬한다(모르는 항목은 빼고). 같은 점수는 코드 순."""
+    if sum(weights[f] for f in FACTORS) <= 0:
         raise ValueError("중요도 합이 0이다")
     ranked = [
-        Ranked(c, b, sum(weights[f] * b[f] for f in FACTORS) / total)
+        Ranked(c, b, _weighted(b, weights))
         for c, b in zip(candidates, _factor_percentiles(candidates), strict=True)
     ]
     return sorted(ranked, key=lambda r: (-r.score, r.candidate.facts.adm_cd10))
@@ -168,22 +179,28 @@ def _num(value: float) -> str:
 
 
 _FALLBACK_NOTE = {
-    "gu": "이 동은 거래 표본이 적어 시세는 구 전체 값입니다.",
-    "seoul": "이 동과 구는 거래 표본이 적어 시세는 서울 전체 값입니다.",
+    "gu": "이 동은 거래 표본이 적어 시세와 예산 안 비율은 구 전체 값입니다.",
+    "seoul": "이 동과 구는 거래 표본이 적어 시세와 예산 안 비율은 서울 전체 값입니다.",
 }
+_SCOPE = {"gu": "구 전체", "seoul": "서울 전체"}
 
 
-def reason_text(r: Ranked, station_name: str) -> str:
-    """계산된 수치만으로 만든 문장. 수치 밖의 판단(좋다·싸다 등)은 넣지 않는다."""
+def reason_text(r: Ranked, station_name: str, period: str) -> str:
+    """계산된 수치만으로 만든 문장. 수치 밖의 판단(좋다·싸다 등)은 넣지 않는다.
+
+    period는 월세 통계 기간(YYYY-MM~YYYY-MM)이다. 대체된 동은 수치의 범위(구·서울 전체)를 밝힌다.
+    """
     f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = station_name if station_name.endswith("역") else f"{station_name}역"
     if cm.mode == "subway":
         trip = f"목적지까지 지하철로 {round(cm.minutes)}분(환승 {cm.transfers}회) 걸립니다."
     else:  # 열차를 타지 않는 편이 가장 빨랐다
         trip = f"목적지까지 걸어서 {round(cm.minutes)}분 걸립니다."
+    scope = _SCOPE.get(rent.fallback)
     parts = [
-        f"{f.name}의 월세 중앙값은 {_num(rent.median_rent)}만원"
-        f"(보증금 {_num(rent.median_deposit)}만원)이고, 최근 12개월 월세 계약 중 "
+        f"{scope or f.name + '의'} 월세 중앙값은 {_num(rent.median_rent)}만원"
+        f"(보증금 {_num(rent.median_deposit)}만원)이고, {period} "
+        f"{scope + ' ' if scope else ''}월세 계약 중 "
         f"{round(rent.budget_fit_share * 100)}%가 예산 안입니다.",
         f"{station}까지 걸어서 {round(cm.nearest_walk_min)}분, {trip}",
     ]
@@ -204,9 +221,8 @@ def connect_read_only() -> Iterator[psycopg.Connection]:
     shortcut: 요청마다 연결한다(Lambda 동시 1요청). 지연이 문제면 전역 연결 재사용으로 바꾼다.
     DATABASE_URL에 options가 있어도 여기 statement_timeout 옵션이 그것을 대신한다.
     """
-    dsn = os.environ.get("DATABASE_URL", "")
     with psycopg.connect(
-        dsn,
+        database_url(),
         connect_timeout=CONNECT_TIMEOUT_S,
         options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
     ) as conn:
@@ -225,49 +241,40 @@ SELECT (SELECT min(period_start) FROM rent_stats), (SELECT max(period_end) FROM 
        (SELECT month FROM r), (SELECT rate_pct FROM r)
 """
 
-# S1b rent_stats와 같은 규칙(월세 계약, 통계 기간, 동 → 구 → 서울 대체, 표본 MIN_SAMPLE)을
-# 요청의 면적 구간·주거유형 조합으로 그 자리에서 다시 센다. 여러 동에 걸친 법정동의 거래는
-# 각 동에 모두 들어간다(rent_stats의 shared_beop와 같다).
-# shortcut: 계약을 매번 훑는다. 느리면 plan S4 위험 항목대로 인덱스 → 2차원 히스토그램으로 바꾼다.
+# 중앙값·표본 수·대체 수준은 S1b가 적재 때 미리 계산한 rent_stats(주거유형 부분집합 type_mask ×
+# 면적 구간, 동 → 구 → 서울 대체, 표본 MIN_SAMPLE)에서 읽는다. 요청마다 세는 것은 예산 안 계약
+# 수뿐이고, 커버링 부분 인덱스(rent_contract_wolse_budget_idx)만 읽는다. 분모는 rent_stats의 n과
+# 같은 모집단(같은 대체 수준·기간·유형·구간)이다. 여러 동에 걸친 법정동의 거래는 각 동에 모두
+# 들어간다(rent_stats의 shared_beop와 같다).
 _FACTS = """
-WITH w AS (
-  SELECT beop_cd10, rent_man, deposit_man,
-         (deposit_man <= %(max_deposit)s AND rent_man <= %(max_rent)s)::int AS fit,
-         rent_man + deposit_man * %(rate)s::float8 / 1200 AS conv
+WITH fit AS (
+  SELECT beop_cd10, count(*) AS k
   FROM rent_contract
-  WHERE rent_kind = 'wolse' AND contract_date BETWEEN %(start)s AND %(end)s
-    AND area_band = %(band)s AND housing_type = ANY(%(types)s)
+  WHERE rent_kind = 'wolse' AND area_band = %(band)s AND housing_type = ANY(%(types)s)
+    AND contract_date BETWEEN %(start)s AND %(end)s
+    AND deposit_man <= %(max_deposit)s AND rent_man <= %(max_rent)s
+  GROUP BY beop_cd10
 ),
-agg AS (
-  SELECT 1 AS pri, m.adm_cd10::text AS key, count(*) AS n, avg(fit) AS share,
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY rent_man) AS rent,
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY deposit_man) AS dep,
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY conv) AS conv
-  FROM w JOIN adm_beop_map m USING (beop_cd10) GROUP BY m.adm_cd10
-  UNION ALL
-  SELECT 2, left(beop_cd10, 5), count(*), avg(fit),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY rent_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY deposit_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY conv)
-  FROM w GROUP BY left(beop_cd10, 5)
-  UNION ALL
-  SELECT 3, '11', count(*), avg(fit),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY rent_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY deposit_man),
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY conv)
-  FROM w
-)
-SELECT DISTINCT ON (d.adm_cd10) d.adm_cd10, d.gu_name || ' ' || d.dong_name,
-       a.pri, a.n, a.share, a.rent, a.dep, a.conv,
-       s.amenity_score, s.transit_score, s.amenity_counts
+dong_fit AS (
+  SELECT m.adm_cd10, sum(f.k) AS k FROM fit f JOIN adm_beop_map m USING (beop_cd10)
+  GROUP BY m.adm_cd10
+),
+gu_fit AS (SELECT left(beop_cd10, 5) AS gu, sum(k) AS k FROM fit GROUP BY 1),
+seoul_fit AS (SELECT coalesce(sum(k), 0) AS k FROM fit)
+SELECT d.adm_cd10, d.gu_name || ' ' || d.dong_name, s.fallback, s.n,
+       coalesce(CASE s.fallback WHEN 'dong' THEN df.k WHEN 'gu' THEN gf.k ELSE sf.k END, 0)
+         ::float8 / s.n,
+       s.rent_p50, s.deposit_p50,
+       ds.amenity_score, ds.transit_score, ds.amenity_counts
 FROM adm_dong d
-LEFT JOIN agg a ON a.n > 0 AND (a.n >= %(min_n)s OR a.pri = 3) AND (
-  (a.pri = 1 AND a.key = d.adm_cd10) OR (a.pri = 2 AND a.key = left(d.adm_cd10, 5)) OR a.pri = 3)
-LEFT JOIN dong_score s ON s.adm_cd10 = d.adm_cd10
-ORDER BY d.adm_cd10, a.pri
+LEFT JOIN rent_stats s
+  ON s.adm_cd10 = d.adm_cd10 AND s.type_mask = %(mask)s AND s.area_band = %(band)s
+LEFT JOIN dong_fit df ON df.adm_cd10 = d.adm_cd10
+LEFT JOIN gu_fit gf ON gf.gu = left(d.adm_cd10, 5)
+CROSS JOIN seoul_fit sf
+LEFT JOIN dong_score ds ON ds.adm_cd10 = d.adm_cd10
+ORDER BY d.adm_cd10
 """
-
-_LEVELS: dict[int, Fallback] = {1: "dong", 2: "gu", 3: "seoul"}
 
 
 def fetch_area_facts(
@@ -294,26 +301,22 @@ def fetch_area_facts(
         {
             "max_deposit": max_deposit,
             "max_rent": max_rent,
-            "rate": meta.rate_pct,
             "start": start,
             "end": end,
             "band": area_band,
             "types": list(housing_types),
-            "min_n": MIN_SAMPLE,
+            "mask": type_mask(housing_types),
         },
     ).fetchall()
     facts = {}
-    for code, name, pri, n, share, rent, dep, conv, amenity, transit, counts in rows:
-        facts[code] = AreaFacts(
-            code,
-            name,
-            None
-            if pri is None
-            else RentFacts(
-                n, float(share), rent, dep, None if conv is None else float(conv), _LEVELS[pri]
-            ),
-            amenity,
-            transit,
-            dict(counts or {}),
-        )
+    for code, name, fallback, n, share, rent, dep, amenity, transit, counts in rows:
+        rent_facts = None
+        if fallback is not None:
+            rent_p50, dep_p50 = float(rent), float(dep)
+            rate = meta.rate_pct
+            # 중앙값끼리 환산한 값(월세 중앙값 + 보증금 중앙값 × 전환율 / 12). 계약별 환산값의
+            # 중앙값이 아니다(rent_stats에는 중앙값만 미리 계산돼 있다).
+            converted = None if rate is None else rent_p50 + dep_p50 * rate / 1200
+            rent_facts = RentFacts(n, float(share), rent_p50, dep_p50, converted, fallback)
+        facts[code] = AreaFacts(code, name, rent_facts, amenity, transit, dict(counts or {}))
     return facts, meta

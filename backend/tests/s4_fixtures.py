@@ -12,7 +12,7 @@ import psycopg
 
 from sari.commute.calc import DongWalk, dong_station_walk
 from sari.commute.graph import Graph, parse_graph
-from sari.data.rent import refresh_rent_stats
+from sari.data.rent import SOURCE, refresh_rent_stats
 
 AS_OF = date(2026, 10, 19)  # 통계 기간 2025-09-01 ~ 2026-08-31
 
@@ -247,5 +247,12 @@ def seed(conn: psycopg.Connection) -> None:
             " VALUES (DATE '2026-07-01', %s, %s, 'test')",
             list(CONVERSION.items()),
         )
+    # S1b: 통계 기간 12개월이 모두 적재(load_unit)돼 있어야 rent_stats를 만든다.
+    conn.execute(
+        "INSERT INTO load_unit (source, unit, row_count, checksum, snapshot)"
+        " SELECT %s, to_char(m, 'YYYY-MM'), 0, '', 'test'"
+        " FROM generate_series(DATE '2025-09-01', DATE '2026-08-01', interval '1 month') m",
+        (SOURCE,),
+    )
     refresh_rent_stats(conn, AS_OF, expected_dongs=len(DONGS))
     conn.commit()

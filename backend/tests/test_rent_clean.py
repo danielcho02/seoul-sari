@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from sari.data.rent_clean import clean_rows
+from sari.data.rent_clean import clean_rows, natural_key
 
 
 def raw_row(**overrides: str) -> dict:
@@ -188,3 +188,17 @@ def test_dedupe_ignores_non_business_fields_like_receipt_year():
 
     assert len(rows) == 1
     assert report.duplicate == 1
+
+
+def test_dedupe_key_uses_parsed_values_not_raw_text():
+    # 같은 계약이 표기만 달리 재신고되면(콤마·소수점 0·날짜 구분자·층 "3.0") 한 번만 남긴다.
+    same = raw_row(GRFE="1,000", RENT_AREA="23.140", CTRT_DAY="2026-05-12", FLR="3.0")
+    raws = [raw_row(), same, raw_row(GRFE="1001"), raw_row(FLR="B1"), raw_row(FLR="B2")]
+
+    rows, report = clean_rows(raws, START, END)
+
+    assert len(rows) == 4  # 원본, 보증금 다른 계약, 못 읽는 층 2개(원문으로 구분)
+    assert report.duplicate == 1
+    # S6a는 원본 행에서 natural_key를 다시 만들어 DB 키와 맞춘다. 형식 오류 행에서도 터지지 않는다.
+    assert natural_key(same) == natural_key(raw_row()) == rows[0].natural_key
+    assert len(natural_key(raw_row(BLDG_USG="상가"))) == 64
