@@ -1880,6 +1880,10 @@ img.media {
   letter-spacing: -0.02em;
 }
 
+.detail-sample {
+  margin: 6px 16px 0;
+}
+
 .detail-score {
   font-size: 14px;
   font-weight: 600;

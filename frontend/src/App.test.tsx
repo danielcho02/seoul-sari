@@ -514,7 +514,7 @@ describe('request states', () => {
     const { user } = setup()
     await search(user, { ...P1, deposit: '0', rent: '10', commute: '10' })
     await waitFor(() => expect(status()).toHaveTextContent('예산과 통근을 함께 맞는 동네가 없어요'))
-    await user.click(within(screen.getByRole('group', { name: '조건 넓히기' })).getByRole('button', { name: '조건 바꾸기' }))
+    await user.click(await within(screen.getByRole('group', { name: '조건 넓히기' })).findByRole('button', { name: '조건 바꾸기' }))
     expect(screen.getByRole('dialog', { name: '조건' })).toBeInTheDocument()
   })
 
@@ -550,7 +550,7 @@ describe('request states', () => {
 
   it('counts the chips once per landed result, not on every edit in the sheet', async () => {
     const recommend = vi.fn(createMockRecommend(0))
-    const countCandidates = vi.fn(async () => 7)
+    const countCandidates = vi.fn<AreaClient['countCandidates']>(async () => 7)
     const { user } = setup(recommend, { countCandidates })
     await search(user, { ...P1, commute: '10' })
     await waitFor(() => expect(countCandidates).toHaveBeenCalled())
@@ -621,16 +621,15 @@ describe('request states', () => {
     expect(await within(relax).findByRole('button', { name: '조건 바꾸기' })).toBeInTheDocument()
   })
 
-  it('logs a failure inside the relaxation step and keeps the chips hidden', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const countCandidates = vi.fn(() => {
+  it('treats a failure inside the relaxation step as no chips and offers 조건 바꾸기', async () => {
+    const countCandidates = vi.fn<AreaClient['countCandidates']>(() => {
       throw new Error('동기 오류')
-    }) as unknown as AreaClient['countCandidates']
+    })
     const { user } = setup(undefined, { countCandidates })
     await search(user, { ...P1, commute: '10' })
-    await waitFor(() => expect(error).toHaveBeenCalled())
-    expect(screen.getByRole('group', { name: '조건 넓히기' })).not.toHaveTextContent('→')
-    error.mockRestore()
+    const relax = await screen.findByRole('group', { name: '조건 넓히기' })
+    expect(await within(relax).findByRole('button', { name: '조건 바꾸기' })).toBeInTheDocument()
+    expect(relax).not.toHaveTextContent('→')
   })
 
   it('shows the same suggestions under a short list (1–2 areas)', async () => {

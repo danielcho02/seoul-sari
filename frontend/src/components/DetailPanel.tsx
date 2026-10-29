@@ -97,6 +97,13 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
         </span>
       </h2>
 
+      {/* 예시 데이터면 아래 시세·표본 수도 지어낸 값이다. 모바일 지도 보기에서는 헤더 꼬리표가 가려지므로 제목 바로 밑에 둔다. */}
+      {isSample && (
+        <p className="detail-sample">
+          <span className="tag tag-warn">예시 데이터</span>
+        </p>
+      )}
+
       {/* 지도 경로의 글 대체: 도보 → 노선 배지와 역 → 환승 → 도보, 합계 */}
       <RouteStrip commute={a.commute} />
 
@@ -152,8 +159,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
       {/* 데이터 품질은 접지 않고 늘 보인다. */}
       <p className="quality">
-        {/* 예시 데이터면 표본 수도 지어낸 값이다. 지도 보기에서 헤더 꼬리표가 가려져도 여기서 보인다. */}
-        {isSample && <span className="tag tag-warn">예시 데이터</span>} 표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
+        표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
       </p>
 
       <details className="basis">
