@@ -743,9 +743,13 @@ def test_reset_high_water_lets_a_smaller_load_replace_and_restarts_the_record(wo
     assert result.held == []
     assert result.candidates == CANDIDATES
     units = world.conn.execute(
-        "SELECT unit, row_count, max_row_count FROM load_unit WHERE source = 'building' ORDER BY 1"
-    ).fetchall()
-    assert units == [("아파트", 6, 6), ("연립다세대", 3, 3), ("오피스텔", 1, 1)]
+        "SELECT unit, row_count, max_row_count FROM load_unit WHERE source = 'building'"
+    ).fetchall()  # 한글 정렬은 DB 콜레이션마다 달라 순서 없이 비교한다
+    assert {u: (n, high) for u, n, high in units} == {
+        "아파트": (6, 6),
+        "연립다세대": (3, 3),
+        "오피스텔": (1, 1),
+    }
 
 
 def test_cli_load_passes_reset_high_water(cli_world):
