@@ -5,8 +5,11 @@ import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
 import guRaw from '../public/data/gu_20260701.geojson?raw'
 import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
+import { fromEnvelope } from './api/envelope'
+import { createHttpClient } from './api/httpClient'
 import { createMockRecommend, mockClient, recommendNow, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
-import type { AreaClient, AreaRequest, RecommendAreas } from './api/types'
+import type { AreaClient, AreaRequest, AreaResponse, RecommendAreas } from './api/types'
+import { SERVER_FIELD_ERROR } from './lib/form'
 import { projectDongs, type DongCollection } from './lib/geo'
 import { focusBox, routeFocusBox } from './lib/mapFocus'
 
@@ -377,7 +380,7 @@ describe('results interaction', () => {
   it('says when the destination has no station nearby and every route is on foot', async () => {
     const far: RecommendAreas = async (req) => {
       const res = recommendNow(req)
-      return res.success ? { ...res, meta: { ...res.meta, commute: { ...res.meta.commute, dest_far_from_station: true } } } : res
+      return fromEnvelope(200, res.success ? { ...res, meta: { ...res.meta, commute: { ...res.meta.commute, dest_far_from_station: true } } } : res)
     }
     const { user } = setup(far)
     await search(user, P1)
@@ -387,10 +390,10 @@ describe('results interaction', () => {
   it('shows unknown scores and amenity counts as a dash', async () => {
     const unknown: RecommendAreas = async (req) => {
       const res = recommendNow(req)
-      if (!res.success) return res
+      if (!res.success) return fromEnvelope(422, res)
       const [first, ...rest] = res.data.areas
       const area = { ...first, breakdown: { ...first.breakdown, station: null }, amenity: { ...first.amenity, cafe: null } }
-      return { ...res, data: { areas: [area, ...rest] } }
+      return fromEnvelope(200, { ...res, data: { areas: [area, ...rest] } })
     }
     const { user } = setup(unknown)
     await search(user, P1)
@@ -475,13 +478,13 @@ describe('request states', () => {
   })
 
   it('shows the envelope error in one line and retries the same request', async () => {
-    const failing = vi.fn<RecommendAreas>(async () => VALIDATION_ERROR_FIXTURE)
+    const failing = vi.fn<RecommendAreas>(async () => fromEnvelope(422, VALIDATION_ERROR_FIXTURE))
     const { user } = setup(failing)
     await search(user, P1)
     const alert = await within(stage()).findByRole('alert')
     expect(alert).toHaveTextContent(VALIDATION_ERROR_FIXTURE.error.message)
     expect(alert).toHaveTextContent('목적지')
-    await user.click(within(alert).getByRole('button', { name: '다시 시도' }))
+    await user.click(within(stage()).getByRole('button', { name: '다시 시도' }))
     expect(failing).toHaveBeenCalledTimes(2)
     expect(failing.mock.calls[1][0]).toEqual(failing.mock.calls[0][0])
   })
@@ -491,7 +494,10 @@ describe('request states', () => {
       throw new TypeError('Failed to fetch')
     })
     await search(user, P1)
-    expect(await within(stage()).findByRole('alert')).toHaveTextContent('Failed to fetch')
+    const alert = await within(stage()).findByRole('alert')
+    expect(alert).toHaveTextContent('연결하지 못했어요')
+    // 예외 메시지(브라우저마다 다르고 URL이 섞일 수 있다)는 화면에 옮기지 않는다.
+    expect(alert).not.toHaveTextContent('Failed to fetch')
   })
 
   it('names the binding constraint and offers one-tap relaxations with candidate counts', async () => {
@@ -665,5 +671,215 @@ describe('keyboard flow', () => {
     expect(within(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).getByRole('heading', { name: /낙성대동/ })).toHaveFocus()
     await user.keyboard('{Escape}')
     await waitFor(() => expect(first).toHaveFocus())
+  })
+})
+
+// S5b: 실제 API 클라이언트(createHttpClient)로 화면 전체를 돌린다. API 응답은 fetch 스텁이 계약 모양으로 돌려준다.
+describe('live API client', () => {
+  const AREAS = '/v1/recommendations/areas'
+  type ApiFetch = (url: string, init: RequestInit) => Promise<Response>
+
+  // 페르소나 응답은 목업 계산(계약 검사를 통과한 본문)을 그대로 JSON으로 돌려준다.
+  const answer: ApiFetch = async (_url, init) => {
+    const body = recommendNow(JSON.parse(init.body as string) as AreaRequest)
+    return Response.json(body, { status: body.success ? 200 : 422 })
+  }
+  const errorBody = (code: string, message: string, fields: string[] = []): AreaResponse =>
+    ({ success: false, data: null, error: { code, message, fields }, meta: null }) as AreaResponse
+  const hanging: ApiFetch = (_url, init) =>
+    new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal!.reason)))
+
+  function live(...impls: ApiFetch[]) {
+    // 차례대로 하나씩 쓰고, 다 쓰면 정상 응답을 돌려준다.
+    const apiFetch = vi.fn<ApiFetch>((url, init) => (impls.shift() ?? answer)(url, init))
+    const user = userEvent.setup()
+    // 시간 초과를 보는 경우(hanging)만 짧게 둔다. 나머지는 실제 제한 시간이라 느린 CI에서도 정상 응답이 시간 초과로 바뀌지 않는다.
+    const timeoutMs = impls.includes(hanging) ? 50 : undefined
+    render(<App client={createHttpClient({ fetch: apiFetch, timeoutMs })} />)
+    const bodies = () => apiFetch.mock.calls.filter(([url]) => url === AREAS).map(([, init]) => JSON.parse(init.body as string) as AreaRequest)
+    return { user, apiFetch, bodies }
+  }
+
+  // 부록 B 페르소나의 요청 본문(계약 AreaRequest).
+  const common = { mode: 'subway', housing_types: ['apartment', 'officetel', 'rowhouse', 'detached'], limit: 10 }
+  it.each([
+    ['P1', P1, { destination: { lat: 37.4812, lng: 126.9527 }, budget: { max_deposit: 1000, max_rent: 60 }, max_commute_min: 40, weights: { cost: 40, commute: 35, station: 15, amenity: 10 }, area_band: 'le33' }],
+    ['P2', P2, { destination: { lat: 37.4979, lng: 127.0276 }, budget: { max_deposit: 3000, max_rent: 80 }, max_commute_min: 45, weights: { cost: 20, commute: 50, station: 20, amenity: 10 }, area_band: '33to60' }],
+    ['P3', P3, { destination: { lat: 37.571, lng: 126.9768 }, budget: { max_deposit: 2000, max_rent: 70 }, max_commute_min: 50, weights: { cost: 25, commute: 25, station: 25, amenity: 25 }, area_band: 'le33' }],
+  ])('sends the %s request body the contract expects and renders the answer as real data', async (_, persona, expected) => {
+    const { user, apiFetch, bodies } = live()
+    await search(user, persona)
+    expect(await railItems()).not.toHaveLength(0)
+    expect(bodies()[0]).toEqual({ ...expected, ...common })
+    const [, init] = apiFetch.mock.calls.find(([url]) => url === AREAS)!
+    expect(init.method).toBe('POST')
+    // 실제 데이터면 예시 배너를 숨기고 실거래 문구를 보인다.
+    expect(screen.queryByRole('note', { name: '예시 데이터' })).not.toBeInTheDocument()
+    expect(screen.getByText('과거 실거래 기반 추정 시세(관리비 별도)')).toBeInTheDocument()
+  })
+
+  it.each<[string, ApiFetch, RegExp]>([
+    ['500', async () => Response.json(errorBody('INTERNAL_ERROR', '잠시 후 다시 시도해 주세요.'), { status: 500 }), /서버 오류.*잠시 후 다시 시도해 주세요/],
+    ['503', async () => Response.json(errorBody('DB_UNAVAILABLE', '잠시 후 다시 시도해 주세요.'), { status: 503, headers: { 'Retry-After': '30' } }), /서버 오류/],
+    ['422', async () => Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['budget.max_rent']), { status: 422 }), /입력값을 확인해 주세요.*월세/],
+    ['timeout', hanging, /응답이 늦/],
+    ['network', async () => { throw new TypeError('Failed to fetch') }, /연결하지 못했어요/],
+    ['non-envelope 502', async () => new Response('<html>Bad Gateway</html>', { status: 502 }), /서버 오류/],
+  ])('shows an error screen for %s, keeps the app usable and recovers on retry', async (_, failure, text) => {
+    const { user, bodies } = live(failure)
+    await search(user, P1)
+    const alert = await within(stage()).findByRole('alert')
+    expect(alert).toHaveTextContent(text)
+    expect(stage()).toHaveClass('is-error')
+    expect(stage().querySelector('.rail-skeleton')).toBeNull()
+
+    // 앱이 멈추지 않았다: 조건 시트가 열리고 닫힌다.
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기: / }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '조건' })).not.toBeInTheDocument())
+
+    await within(stage()).findByRole('alert')
+    await user.click(within(stage()).getByRole('button', { name: '다시 시도' }))
+    // 다시 시도 버튼이 사라져도 초점이 페이지 맨 위로 떨어지지 않는다.
+    expect(screen.getByRole('heading', { name: /^추천 동네/ })).toHaveFocus()
+    expect(await railItems()).not.toHaveLength(0)
+    expect(within(stage()).queryByRole('alert')).not.toBeInTheDocument()
+    expect(bodies()[1]).toEqual(bodies()[0])
+  })
+
+  it('announces loading politely, moves focus to the results, then to the error message', async () => {
+    const { user } = live(hanging)
+    await search(user, P1)
+    expect(status()).toHaveTextContent('계산 중…')
+    expect(status()).toHaveAttribute('aria-live', 'polite')
+    // 입력 화면의 제출 버튼이 사라지므로 결과 제목으로 초점을 옮긴다.
+    expect(screen.getByRole('heading', { name: /^추천 동네/ })).toHaveFocus()
+    const alert = await within(stage()).findByRole('alert')
+    // 경고는 문장만 담고(버튼 이름이 섞이지 않게), 초점이 그 문장으로 가서 제목 읽기가 경고를 끊지 않는다.
+    expect(alert).toHaveTextContent(/^응답 지연 /)
+    expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
+    await waitFor(() => expect(alert).toHaveFocus())
+    // 오류가 뜨면 상태 줄은 비워 같은 문장을 두 번 읽지 않는다.
+    expect(status()).toHaveTextContent('')
+  })
+
+  it('puts a 422 field error on the field it names, in the condition sheet and back on the input screen', async () => {
+    const { user } = live(async () =>
+      Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['budget.max_rent', 'limit']), { status: 422 }),
+    )
+    await search(user, P1)
+    const alert = await within(stage()).findByRole('alert')
+    expect(alert).toHaveTextContent('월세, 결과 수')
+
+    await user.click(within(stage()).getByRole('button', { name: '조건 고치기' }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
+    expect(rent).toHaveAttribute('aria-invalid', 'true')
+    expect(rent).toHaveAccessibleDescription(SERVER_FIELD_ERROR.maxRent)
+    expect(within(sheet).getByRole('textbox', { name: '최대 보증금 (만원)' })).not.toHaveAttribute('aria-invalid')
+    // 시트가 열리면 문제가 된 칸에 초점을 준다.
+    expect(rent).toHaveFocus()
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByRole('button', { name: '조건 입력으로' }))
+    const inputRent = await screen.findByRole('textbox', { name: '최대 월세 (만원)' })
+    expect(inputRent).toHaveAttribute('aria-invalid', 'true')
+    // 고치면 그 칸의 오류가 사라진다.
+    await user.type(inputRent, '0')
+    expect(inputRent).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('focuses the weight slider for a 422 on the weights', async () => {
+    const { user } = live(async () => Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['weights']), { status: 422 }))
+    await search(user, P1)
+    await within(stage()).findByRole('alert')
+    await user.click(within(stage()).getByRole('button', { name: '조건 고치기' }))
+    const slider = within(screen.getByRole('dialog', { name: '조건' })).getByRole('slider', { name: '주거비' })
+    expect(slider).toHaveAttribute('aria-invalid', 'true')
+    expect(slider).toHaveAccessibleDescription(SERVER_FIELD_ERROR.weights)
+    expect(slider).toHaveFocus()
+  })
+
+  it('offers 조건 고치기 only when the 422 names a field the form can change, and names the rest in words', async () => {
+    const { user } = live(async () => Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['limit', 'body']), { status: 422 }))
+    await search(user, P1)
+    const alert = await within(stage()).findByRole('alert')
+    expect(alert).toHaveTextContent('결과 수, 요청 본문')
+    expect(within(stage()).queryByRole('button', { name: '조건 고치기' })).not.toBeInTheDocument()
+    expect(within(stage()).getByRole('button', { name: '다시 시도' })).toBeInTheDocument()
+  })
+
+  it('returns focus to the results heading when the sheet closes after its opener went away', async () => {
+    const { user } = live(async () => Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['budget.max_rent']), { status: 422 }))
+    await search(user, P1)
+    await within(stage()).findByRole('alert')
+    await user.click(within(stage()).getByRole('button', { name: '조건 고치기' }))
+    const rent = within(screen.getByRole('dialog', { name: '조건' })).getByRole('textbox', { name: '최대 월세 (만원)' })
+    await user.clear(rent)
+    await user.type(rent, '65')
+    // 고친 조건으로 다시 찾으면 오류 줄(시트를 연 버튼)이 사라진다.
+    expect(await railItems()).not.toHaveLength(0)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '조건' })).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: /^추천 동네/ })).toHaveFocus()
+  })
+
+  it('clears a server field error once a corrected request succeeds', async () => {
+    const { user } = live(async () => Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['budget']), { status: 422 }))
+    await search(user, P1)
+    await within(stage()).findByRole('alert')
+    await user.click(within(stage()).getByRole('button', { name: '조건 고치기' }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    const deposit = within(sheet).getByRole('textbox', { name: '최대 보증금 (만원)' })
+    const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
+    expect(deposit).toHaveAttribute('aria-invalid', 'true')
+    // 월세만 고쳐도 다시 찾은 요청이 성공하면 보증금 칸의 서버 오류도 사라진다.
+    await user.clear(rent)
+    await user.type(rent, '70')
+    expect(await railItems()).not.toHaveLength(0)
+    expect(deposit).not.toHaveAttribute('aria-invalid')
+    expect(sheet).not.toHaveTextContent('서버가')
+  })
+
+  it('does not bring back a fixed field error when the input screen remounts', async () => {
+    const { user } = live(async () => Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['budget.max_rent']), { status: 422 }))
+    await search(user, P1)
+    await within(stage()).findByRole('alert')
+    await user.click(screen.getByRole('button', { name: '조건 입력으로' }))
+    const rent = await screen.findByRole('textbox', { name: '최대 월세 (만원)' })
+    await user.clear(rent)
+    await user.type(rent, '65')
+    expect(rent).not.toHaveAttribute('aria-invalid')
+    // 입력 화면이 다시 그려져도(앞으로 → 뒤로) 고친 칸에 옛 오류가 돌아오지 않는다.
+    act(() => {
+      window.history.pushState({ seoulSari: 'results' }, '')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { seoulSari: 'results' } }))
+    })
+    act(() => {
+      window.history.back()
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { seoulSari: 'input' } }))
+    })
+    expect(await screen.findByRole('textbox', { name: '최대 월세 (만원)' })).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('keeps the field error on the open sheet when an edit there comes back 422', async () => {
+    const { user } = live(answer, async () =>
+      Response.json(errorBody('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['max_commute_min']), { status: 422 }),
+    )
+    await search(user, P1)
+    await railItems()
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기: / }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    const commute = within(sheet).getByRole('textbox', { name: '최대 통근시간 (분)' })
+    await user.clear(commute)
+    await user.type(commute, '45')
+    await waitFor(() => expect(commute).toHaveAttribute('aria-invalid', 'true'))
+    expect(commute).toHaveAccessibleDescription(SERVER_FIELD_ERROR.maxCommute)
+  })
+
+  it('names the empty-result reason from the API', async () => {
+    const { user } = live()
+    await search(user, { ...P1, commute: '10' })
+    await waitFor(() => expect(status()).toHaveTextContent('통근시간 안 동네가 없어요'))
   })
 })
