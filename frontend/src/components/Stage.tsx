@@ -1,5 +1,5 @@
 import type { Ref } from 'react'
-import type { ApiError, Area, EmptyReason } from '../api/types'
+import type { ApiError, ApiErrorKind, Area, EmptyReason } from '../api/types'
 import type { RecommendationState } from '../hooks/useRecommendation'
 import type { FocusLevel, MapFocus } from '../lib/mapFocus'
 import { SORT_LABELS, type SortKey } from '../lib/rank'
@@ -10,6 +10,7 @@ import { Icon } from './Icon'
 import ResultRail from './ResultRail'
 import type { MapDestination } from './SeoulMap'
 
+// S4 meta.empty_reason → 화면 문구.
 const EMPTY_TEXT: Record<EmptyReason, string> = {
   NO_AREA_IN_BUDGET: '예산에 맞는 동네가 없어요',
   NO_AREA_IN_COMMUTE: '통근시간 안 동네가 없어요',
@@ -25,6 +26,14 @@ const API_FIELD_LABELS: Record<string, string> = {
   weights: '중요도',
   area_band: '면적',
   mode: '교통',
+}
+
+// 오류 줄 앞의 짧은 이름. 무엇이 실패했는지 먼저 말하고, 뒤에 API·클라이언트 문장이 온다.
+const ERROR_LABEL: Record<ApiErrorKind, (status: number | null) => string> = {
+  validation: () => '조건 확인',
+  server: (status) => (status ? `서버 오류(${status})` : '서버 오류'),
+  timeout: () => '응답 지연',
+  network: () => '연결 실패',
 }
 
 export type ResultView = 'list' | 'map'
@@ -104,7 +113,8 @@ export default function Stage({ headingRef, ...p }: Props) {
         <h2 id="results-title" ref={headingRef} tabIndex={-1}>
           추천 동네{areas.length > 0 && <> <span className="num">{areas.length}곳</span></>}
         </h2>
-        <p role="status" className="stage-status">
+        {/* 상태(계산 중·결과 수·빈 결과 사유)는 정중히, 오류는 아래 경고 줄이 끼어들어 읽는다. */}
+        <p role="status" aria-live="polite" className="stage-status">
           {statusText(state, areas.length)}
         </p>
         {areas.length > 1 && (
@@ -133,7 +143,7 @@ export default function Stage({ headingRef, ...p }: Props) {
         onClear={p.onClearZoom}
       />
 
-      {state.status === 'error' && <ErrorLine error={state.error} onRetry={p.onRetry} />}
+      {state.status === 'error' && <ErrorLine error={state.error} onRetry={p.onRetry} onEdit={p.onEditConditions} />}
       {state.status === 'loading' && <RailSkeleton />}
       {success && areas.length > 0 && (
         <ResultRail areas={sorted} selectedId={selected?.adm_cd10 ?? null} onSelect={p.onSelect} onHover={p.onRailHover} />
@@ -188,20 +198,32 @@ function Suggestions({ title, suggestions, onApply, onEdit }: { title: string | 
   )
 }
 
-function ErrorLine({ error, onRetry }: { error: ApiError; onRetry: () => void }) {
-  const fields = error.fields.map((f) => API_FIELD_LABELS[f] ?? f)
+// 오류 한 줄과 다시 시도. 422면 칸 이름을 붙이고 조건 시트로 가는 버튼을 앞에 둔다(시트에서 그 칸에 오류가 보인다).
+function ErrorLine({ error, onRetry, onEdit }: { error: ApiError; onRetry: () => void; onEdit: () => void }) {
+  const fields = [...new Set(error.fields.map(apiFieldLabel))]
   return (
-    <div role="alert" className="stage-alert">
+    <div role="alert" aria-live="assertive" className="stage-alert">
       <p>
-        {error.message}
+        <strong>{ERROR_LABEL[error.kind](error.status)}</strong> {error.message}
         {fields.length > 0 && <span className="muted"> · {fields.join(', ')}</span>}
       </p>
-      <button type="button" className="button-secondary" onClick={onRetry}>
-        다시 시도
-      </button>
+      <div className="stage-alert-actions">
+        {error.kind === 'validation' && (
+          <button type="button" className="button-secondary" aria-haspopup="dialog" onClick={onEdit}>
+            조건 고치기
+          </button>
+        )}
+        <button type="button" className="button-secondary" onClick={onRetry}>
+          다시 시도
+        </button>
+      </div>
     </div>
   )
 }
+
+// 'destination.lat' → '목적지'. 모르는 경로는 그대로 둔다(계약에 새 필드가 생겨도 무엇인지는 보이게).
+const apiFieldLabel = (path: string) =>
+  API_FIELD_LABELS[path] ?? API_FIELD_LABELS[path.split('.')[0]] ?? path
 
 // 결과 줄과 같은 모양(순위·썸네일·이름·가격)의 회색 뼈대. 자리가 그대로라 결과가 와도 화면이 튀지 않는다.
 function RailSkeleton() {

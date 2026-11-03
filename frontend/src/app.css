@@ -1683,6 +1683,12 @@ fieldset {
   font-weight: 600;
 }
 
+.stage-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* 사진 자리 */
 .media {
   display: block;
@@ -2421,6 +2427,11 @@ img.media {
     position: static;
     transform: none;
     width: auto;
+  }
+
+  /* 좁은 화면에서는 문장 아래로 버튼을 내린다. */
+  .stage-alert {
+    flex-wrap: wrap;
   }
 
 

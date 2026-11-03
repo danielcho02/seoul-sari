@@ -5,7 +5,7 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 interface Options {
   // 모달(모바일 필터 시트)이면 Tab을 안에 가둔다.
   trap?: boolean
-  // 열릴 때 초점을 줄 요소. 없으면 첫 번째 초점 가능한 요소.
+  // 열릴 때 초점을 줄 요소. 없으면 잘못된 칸(aria-invalid), 그것도 없으면 첫 번째 초점 가능한 요소.
   initialFocus?: RefObject<HTMLElement | null>
   // 주면 Esc를 닫기 대신 이 함수가 처리한다(상세 패널: 위치 줄에서는 서울 전체로 돌아가기).
   onEscape?: (e: KeyboardEvent) => void
@@ -24,7 +24,9 @@ export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTM
     const root = ref.current
     if (!open || !root) return
     const opener = document.activeElement as HTMLElement | null
-    const first = initialFocus?.current ?? root.querySelector<HTMLElement>(FOCUSABLE)
+    // 서버가 거절한 칸을 들고 열린 조건 시트는 그 칸부터 고치게 한다.
+    const first =
+      initialFocus?.current ?? root.querySelector<HTMLElement>('[aria-invalid="true"]') ?? root.querySelector<HTMLElement>(FOCUSABLE)
     // 패널 머리(사진·닫기 버튼)가 스크롤로 밀려 올라가지 않게 한다.
     first?.focus({ preventScroll: true })
 

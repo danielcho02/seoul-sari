@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
+import { apiBaseUrl } from '../api/config'
 
 // 배포본은 빌드 때 API URL을 받는다. 비어 있으면 같은 출처(로컬 Vite 프록시)로 부른다.
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+const API_BASE = apiBaseUrl()
 const HEALTH_TIMEOUT_MS = 10_000
 
 type Health =

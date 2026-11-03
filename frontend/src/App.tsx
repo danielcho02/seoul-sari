@@ -10,7 +10,7 @@ import Sheet from './components/Sheet'
 import type { MapDestination } from './components/SeoulMap'
 import Stage, { type ResultView } from './components/Stage'
 import { useRecommendation, type RecommendationState } from './hooks/useRecommendation'
-import { INITIAL_FORM, toRequest, validateForm, type FormValues } from './lib/form'
+import { fieldErrorsFromApi, INITIAL_FORM, toRequest, validateForm, type FieldErrors, type FormValues } from './lib/form'
 import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
 import { sortAreas, type SortKey } from './lib/rank'
@@ -30,7 +30,7 @@ const RERUN_MS = 300
 const PARTIAL_MAX = 2
 
 interface Props {
-  // S5b에서 실제 API 클라이언트를 넘긴다(추천과 후보 수를 함께). 기본값은 목업이다.
+  // main.tsx가 VITE_API_MODE로 고른 클라이언트(api/config.ts pickClient)를 넘긴다. 기본값은 목업이다.
   client?: AreaClient
 }
 
@@ -74,6 +74,11 @@ export default function App({ client = mockClient }: Props) {
   const areas = useMemo(() => (state.status === 'success' ? state.areas : []), [state])
   const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
+  // 422로 거절된 칸. 조건 시트와 입력 화면이 그 칸에 오류를 띄운다. 다시 찾으면(loading) 사라진다.
+  const serverErrors = useMemo<FieldErrors | undefined>(
+    () => (state.status === 'error' && state.error.kind === 'validation' ? fieldErrorsFromApi(state.error.fields) : undefined),
+    [state],
+  )
   // 조건 넓히기 칩은 클라이언트에 후보 수를 물어 채운다. 결과가 올 때마다 한 번, 그 결과를 낸 조건(sentValues)에서 넓혀 센다.
   // 칩은 그 칩을 센 결과와 같을 때만 보이고, null은 아직 세는 중이다. 실패한 칩은 보이지 않는다.
   const sentValues = useRef<FormValues>(INITIAL_FORM)
@@ -214,7 +219,14 @@ export default function App({ client = mockClient }: Props) {
       </header>
 
       {screen === 'input' ? (
-        <InputScreen values={values} onChange={setValues} onSubmit={start} busy={state.status === 'loading'} reloadNote={reloadNote} />
+        <InputScreen
+          values={values}
+          onChange={setValues}
+          onSubmit={start}
+          busy={state.status === 'loading'}
+          reloadNote={reloadNote}
+          serverErrors={serverErrors}
+        />
       ) : (
         <Stage
           state={state}
@@ -276,6 +288,7 @@ export default function App({ client = mockClient }: Props) {
             busy={state.status === 'loading'}
             mode="sheet"
             submitLabel="결과 보기"
+            serverErrors={serverErrors}
           />
         </Sheet>
       )}

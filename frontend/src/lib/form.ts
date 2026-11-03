@@ -77,3 +77,32 @@ export function toRequest(values: FormValues): AreaRequest {
     limit: 10,
   }
 }
+
+// 422 응답의 fields(입력 경로)를 그 값을 만든 칸에 돌려준다. 폼이 고칠 수 없는 경로(limit·mode·housing_types·body 등)는
+// 빼고, 오류 줄에만 이름이 남는다. 문구는 고정이고 입력값을 되풀이하지 않는다.
+export const SERVER_FIELD_ERROR: Record<FieldName, string> = {
+  destination: '서버가 이 목적지를 받지 않았어요. 서울 안의 장소를 다시 고르세요.',
+  maxDeposit: '서버가 이 보증금을 받지 않았어요. 값을 확인하세요.',
+  maxRent: '서버가 이 월세를 받지 않았어요. 값을 확인하세요.',
+  maxCommute: '서버가 이 통근시간을 받지 않았어요. 값을 확인하세요.',
+  weights: '서버가 이 중요도를 받지 않았어요. 다시 조절하세요.',
+}
+
+const API_FIELD_PATHS: readonly [path: string, fields: readonly FieldName[]][] = [
+  ['destination', ['destination']],
+  ['budget.max_deposit', ['maxDeposit']],
+  ['budget.max_rent', ['maxRent']],
+  ['budget', ['maxDeposit', 'maxRent']],
+  ['max_commute_min', ['maxCommute']],
+  ['weights', ['weights']],
+]
+
+export function fieldErrorsFromApi(paths: readonly string[]): FieldErrors {
+  const errors: FieldErrors = {}
+  for (const path of paths) {
+    // 'destination.lat'처럼 하위 경로도 그 칸이다. 가장 긴(먼저 둔) 접두사가 이긴다.
+    const hit = API_FIELD_PATHS.find(([prefix]) => path === prefix || path.startsWith(`${prefix}.`))
+    for (const field of hit?.[1] ?? []) errors[field] = SERVER_FIELD_ERROR[field]
+  }
+  return errors
+}

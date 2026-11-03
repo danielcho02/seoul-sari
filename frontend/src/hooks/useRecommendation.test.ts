@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { createMockRecommend } from '../api/mockClient'
-import type { AreaRequest, RecommendAreas } from '../api/types'
+import type { ApiError, AreaRequest, RecommendAreas } from '../api/types'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
 import { useRecommendation } from './useRecommendation'
 
@@ -48,7 +48,7 @@ describe('useRecommendation', () => {
   })
 
   it('passes a failed result through as an error state', async () => {
-    const error = { kind: 'server', code: 'INTERNAL_ERROR', status: 500, message: '잠시 후 다시 시도해 주세요.', fields: [] } as const
+    const error: ApiError = { kind: 'server', code: 'INTERNAL_ERROR', status: 500, message: '잠시 후 다시 시도해 주세요.', fields: [] }
     const { result } = renderHook(() => useRecommendation(async () => ({ ok: false, error })))
     act(() => result.current.submit(REQ))
     await waitFor(() => expect(result.current.state).toEqual({ status: 'error', error }))
