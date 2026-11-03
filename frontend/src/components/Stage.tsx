@@ -1,6 +1,7 @@
 import type { Ref } from 'react'
 import type { ApiError, ApiErrorKind, Area, EmptyReason } from '../api/types'
 import type { RecommendationState } from '../hooks/useRecommendation'
+import { fieldErrorsFromApi } from '../lib/form'
 import type { FocusLevel, MapFocus } from '../lib/mapFocus'
 import { SORT_LABELS, type SortKey } from '../lib/rank'
 import type { Suggestion } from '../lib/relax'
@@ -26,6 +27,9 @@ const API_FIELD_LABELS: Record<string, string> = {
   weights: '중요도',
   area_band: '면적',
   mode: '교통',
+  housing_types: '주거유형',
+  limit: '결과 수',
+  body: '요청 본문',
 }
 
 // 오류 줄 앞의 짧은 이름. 무엇이 실패했는지 먼저 말하고, 뒤에 API·클라이언트 문장이 온다.
@@ -54,6 +58,7 @@ interface Props {
   isSample: boolean
   view: ResultView
   headingRef: Ref<HTMLHeadingElement>
+  errorRef: Ref<HTMLParagraphElement>
   onBack: () => void
   onEditConditions: () => void
   onOpenGuide: () => void
@@ -82,7 +87,7 @@ function statusText(state: RecommendationState, shown: number): string {
 
 // 결과 화면. 조건 요약 줄 → 지도(무대) + 순위 목록 → 상세 패널.
 // DOM 순서(요약 줄 → 제목 → 정렬 → 지도 핀 → 목록 → 상세)가 키보드 순서다. 위치는 CSS가 정한다.
-export default function Stage({ headingRef, ...p }: Props) {
+export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { state, areas, sorted, selected } = p
   const success = state.status === 'success'
   const empty = success && !areas.length
@@ -143,7 +148,7 @@ export default function Stage({ headingRef, ...p }: Props) {
         onClear={p.onClearZoom}
       />
 
-      {state.status === 'error' && <ErrorLine error={state.error} onRetry={p.onRetry} onEdit={p.onEditConditions} />}
+      {state.status === 'error' && <ErrorLine error={state.error} messageRef={errorRef} onRetry={p.onRetry} onEdit={p.onEditConditions} />}
       {state.status === 'loading' && <RailSkeleton />}
       {success && areas.length > 0 && (
         <ResultRail areas={sorted} selectedId={selected?.adm_cd10 ?? null} onSelect={p.onSelect} onHover={p.onRailHover} />
@@ -198,17 +203,26 @@ function Suggestions({ title, suggestions, onApply, onEdit }: { title: string | 
   )
 }
 
-// 오류 한 줄과 다시 시도. 422면 칸 이름을 붙이고 조건 시트로 가는 버튼을 앞에 둔다(시트에서 그 칸에 오류가 보인다).
-function ErrorLine({ error, onRetry, onEdit }: { error: ApiError; onRetry: () => void; onEdit: () => void }) {
+// 오류 한 줄과 다시 시도. 경고(role=alert)는 문장에만 두고 버튼은 그 옆에 둔다(버튼 이름이 경고에 섞여 읽히지 않게).
+// App이 오류가 오면 이 문장으로 초점을 옮긴다. 422가 폼에서 고칠 수 있는 칸을 가리키면 조건 시트로 가는 버튼을 앞에 둔다.
+interface ErrorLineProps {
+  error: ApiError
+  messageRef: Ref<HTMLParagraphElement>
+  onRetry: () => void
+  onEdit: () => void
+}
+
+function ErrorLine({ error, messageRef, onRetry, onEdit }: ErrorLineProps) {
   const fields = [...new Set(error.fields.map(apiFieldLabel))]
+  const editable = error.kind === 'validation' && Object.keys(fieldErrorsFromApi(error.fields)).length > 0
   return (
-    <div role="alert" aria-live="assertive" className="stage-alert">
-      <p>
+    <div className="stage-alert">
+      <p role="alert" ref={messageRef} tabIndex={-1}>
         <strong>{ERROR_LABEL[error.kind](error.status)}</strong> {error.message}
         {fields.length > 0 && <span className="muted"> · {fields.join(', ')}</span>}
       </p>
       <div className="stage-alert-actions">
-        {error.kind === 'validation' && (
+        {editable && (
           <button type="button" className="button-secondary" aria-haspopup="dialog" onClick={onEdit}>
             조건 고치기
           </button>

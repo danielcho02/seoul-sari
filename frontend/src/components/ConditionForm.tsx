@@ -36,21 +36,17 @@ const sr = (text: string) => <span className="sr-only">{text}</span>
 export default function ConditionForm({ values, onChange, onSubmit, busy, mode = 'steps', submitLabel = '동네 찾기', serverErrors }: Props) {
   const id = useId()
   const form = useRef<HTMLFormElement>(null)
-  // 서버가 거절한 칸이 있으면 그 칸의 오류를 띄우고, 그 단계에서 그 칸에 초점을 주며 연다.
+  // 클라이언트 검사 오류(errors)와 API가 422로 거절한 칸(serverErrors, App이 그 값을 고치면 뺀다)을 따로 두고 합쳐 보인다.
+  // 서버 쪽은 App의 상태에서 바로 내려오므로, 다시 찾아 성공하거나 칸을 고치면 따로 지우지 않아도 사라진다.
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const shown: FieldErrors = Object.fromEntries(FIELD_ORDER.map((f) => [f, errors[f] ?? serverErrors?.[f]]))
+  // 입력 화면(steps)은 서버가 거절한 첫 칸의 단계를 열고 그 칸에 초점을 준다. 시트는 useDialog가 aria-invalid 칸에 준다.
   const firstServerField = FIELD_ORDER.find((f) => serverErrors?.[f])
-  const [errors, setErrors] = useState<FieldErrors>(() => serverErrors ?? {})
-  const [step, setStep] = useState(() => (firstServerField ? stepOf(firstServerField) : 0))
-  const [customOpen, setCustomOpen] = useState(() => !!serverErrors?.weights)
+  const [step, setStep] = useState(() => (mode === 'steps' && firstServerField ? stepOf(firstServerField) : 0))
+  const [customOpen, setCustomOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
-  // 시트가 열린 채 고친 조건이 422로 돌아오면 그때 받은 칸 오류를 더한다(초점은 사용자가 있던 칸에 둔다).
-  const [seenServerErrors, setSeenServerErrors] = useState(serverErrors)
-  if (serverErrors !== seenServerErrors) {
-    setSeenServerErrors(serverErrors)
-    if (serverErrors) setErrors((e) => ({ ...e, ...serverErrors }))
-    if (serverErrors?.weights) setCustomOpen(true)
-  }
   // 단계가 바뀐 뒤 그 단계(또는 오류 칸)로 초점을 옮긴다. 모바일에서 숨은 단계는 바뀐 다음에야 초점을 받을 수 있다.
-  const focusNext = useRef<string | null>(firstServerField ?? null)
+  const focusNext = useRef<string | null>(mode === 'steps' ? (firstServerField ?? null) : null)
   const destinationRef = useRef<HTMLInputElement | HTMLSelectElement>(null)
   const depositRef = useRef<HTMLInputElement>(null)
   const rentRef = useRef<HTMLInputElement>(null)
@@ -58,7 +54,7 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
   const weightsRef = useRef<HTMLInputElement>(null)
   const shares = normalizeWeights(values.weights)
   const preset = presetOf(values.weights)
-  const showSliders = customOpen || !preset
+  const showSliders = customOpen || !preset || !!shown.weights
   const steps = mode === 'steps'
   const last = STEPS.length - 1
 
@@ -129,18 +125,18 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
 
       {section(
         0,
-        <DestinationField value={values.destination} onChange={(d) => set('destination', d)} error={errors.destination} ref={destinationRef} />,
+        <DestinationField value={values.destination} onChange={(d) => set('destination', d)} error={shown.destination} ref={destinationRef} />,
       )}
       {section(
         1,
         <div className="field-row">
-          <NumberField label={<>{sr('최대')} 보증금 {sr('(만원)')}</>} unit="만원" value={values.maxDeposit} error={errors.maxDeposit} ref={depositRef} onChange={(v) => set('maxDeposit', v)} />
-          <NumberField label={<>{sr('최대')} 월세 {sr('(만원)')}</>} unit="만원" value={values.maxRent} error={errors.maxRent} ref={rentRef} onChange={(v) => set('maxRent', v)} />
+          <NumberField label={<>{sr('최대')} 보증금 {sr('(만원)')}</>} unit="만원" value={values.maxDeposit} error={shown.maxDeposit} ref={depositRef} onChange={(v) => set('maxDeposit', v)} />
+          <NumberField label={<>{sr('최대')} 월세 {sr('(만원)')}</>} unit="만원" value={values.maxRent} error={shown.maxRent} ref={rentRef} onChange={(v) => set('maxRent', v)} />
         </div>,
       )}
       {section(
         2,
-        <NumberField label={<>최대 {sr('통근시간')} {sr('(분)')}</>} unit="분" value={values.maxCommute} error={errors.maxCommute} ref={commuteRef} onChange={(v) => set('maxCommute', v)} />,
+        <NumberField label={<>최대 {sr('통근시간')} {sr('(분)')}</>} unit="분" value={values.maxCommute} error={shown.maxCommute} ref={commuteRef} onChange={(v) => set('maxCommute', v)} />,
       )}
       {section(
         3,
@@ -168,7 +164,7 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
             id={`${id}-weights`}
             className="weights"
             hidden={!showSliders}
-            aria-describedby={errors.weights ? weightsError : undefined}
+            aria-describedby={shown.weights ? weightsError : undefined}
           >
             <legend>중요도</legend>
             <span className="weight-total">합계 {shares ? 100 : 0}</span>
@@ -191,6 +187,8 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
                     step={5}
                     value={values.weights[k]}
                     aria-valuetext={`반영 ${share}%`}
+                    aria-invalid={shown.weights ? true : undefined}
+                    aria-describedby={shown.weights ? weightsError : undefined}
                     onChange={(e) => set('weights', { ...values.weights, [k]: Number(e.target.value) })}
                   />
                   <output htmlFor={`${id}-w-${k}`} aria-hidden="true">
@@ -199,9 +197,9 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
                 </div>
               )
             })}
-            {errors.weights && (
+            {shown.weights && (
               <p id={weightsError} className="field-error" role="alert">
-                {errors.weights}
+                {shown.weights}
               </p>
             )}
           </fieldset>

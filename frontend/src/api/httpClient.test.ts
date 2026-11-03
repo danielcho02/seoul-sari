@@ -94,6 +94,9 @@ describe('createHttpClient — results', () => {
     ['an empty 500 (dev proxy with the backend down)', 500, ''],
     ['a 200 that is not an envelope', 200, '{"areas":[]}'],
     ['an envelope with an unknown error code', 500, JSON.stringify(errorEnvelope('NOPE', 'x'))],
+    ['a success envelope whose meta has no candidate count', 200, '{"success":true,"data":{"areas":[]},"error":null,"meta":{}}'],
+    ['a success envelope with a non-object area', 200, '{"success":true,"data":{"areas":[1]},"error":null,"meta":{"candidates":1}}'],
+    ['a success envelope on a 5xx status', 502, JSON.stringify(recommendNow(P1))],
   ])('treats %s as a server error that does not echo the body', async (_, status, text) => {
     const { api } = client(() => Promise.resolve(new Response(text, { status })))
     const res = await api.recommend(P1)
@@ -151,6 +154,26 @@ describe('createHttpClient — timeout and cancel', () => {
     const pending = api.recommend(P1)
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
     expect(await pending).toMatchObject({ ok: false, error: { kind: 'timeout' } })
+  })
+
+  it('stays a timeout when fetch answers after the deadline', async () => {
+    vi.useFakeTimers()
+    let answer!: (res: Response) => void
+    const { api } = client(() => new Promise((resolve) => (answer = resolve)))
+    const pending = api.recommend(P1)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    answer(Response.json(recommendNow(P1)))
+    expect(await pending).toMatchObject({ ok: false, error: { kind: 'timeout' } })
+  })
+
+  it('rejects with AbortError when the caller cancels while the body is being read', async () => {
+    const stalled = new ReadableStream({ start: () => {} })
+    const { api } = client(() => Promise.resolve(new Response(stalled, { status: 200 })))
+    const controller = new AbortController()
+    const pending = api.recommend(P1, controller.signal)
+    await new Promise((r) => setTimeout(r, 0))
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   })
 
   it('honours a custom timeout', async () => {
