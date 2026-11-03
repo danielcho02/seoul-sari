@@ -1,15 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as envelopeModule from './envelope'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
 import { createHttpClient, REQUEST_TIMEOUT_MS } from './httpClient'
 import { recommendNow, VALIDATION_ERROR_FIXTURE } from './mockClient'
 import type { AreaRequest, AreaResponse } from './types'
 
 // 실제 API 클라이언트(S5b). fetch는 vi.fn 스텁이다(MSW는 의존성에 없다).
+// 봉투 해석 중 예외(코드 버그)를 흉내 내려고 fromEnvelope만 바꿔 끼울 수 있게 한다. 기본은 실제 구현이다.
+vi.mock('./envelope', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./envelope')>()
+  return { ...actual, fromEnvelope: vi.fn(actual.fromEnvelope) }
+})
+
 const P1 = toRequest({ ...INITIAL_FORM, destination: PRESET_DESTINATIONS[0] })
 const AREAS = '/v1/recommendations/areas'
 
 const envelope = (status: number, body: unknown, headers: Record<string, string> = {}) => () =>
   Promise.resolve(Response.json(body, { status, headers }))
+
+const envelope200 = () => Promise.resolve(Response.json(recommendNow(P1)))
 
 const errorEnvelope = (code: string, message: string, fields: string[] = []) => ({
   success: false,
@@ -109,6 +118,17 @@ describe('createHttpClient — results', () => {
   it('says the API is busy on a 429 throttle', async () => {
     const { api } = client(() => Promise.resolve(new Response('{"message":"Too Many Requests"}', { status: 429 })))
     expect(await api.recommend(P1)).toMatchObject({ ok: false, error: { message: expect.stringContaining('요청이 많아') } })
+  })
+
+  it('reports a bug while reading the envelope as a bad response, not as a lost connection', async () => {
+    vi.mocked(envelopeModule.fromEnvelope).mockImplementationOnce(() => {
+      throw new TypeError('Cannot read properties of undefined')
+    })
+    const { api } = client(envelope200)
+    expect(await api.recommend(P1)).toEqual({
+      ok: false,
+      error: { kind: 'server', code: 'BAD_RESPONSE', status: 200, message: envelopeModule.CLIENT_MESSAGES.badResponse, fields: [] },
+    })
   })
 
   it('turns a rejected fetch (offline, DNS, CORS) into a network error', async () => {

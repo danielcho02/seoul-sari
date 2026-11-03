@@ -7,9 +7,9 @@
 | 범위 | 내용 |
 |---|---|
 | 계약 타입 | `docs/api/openapi.json` → `npm run gen:api` → `src/api/openapi.snapshot.json`(사본)·`src/api/schema.gen.ts`(openapi-typescript 7.13.0, devDependency). `types.ts`는 생성 타입에 이름만 붙인다. 화면이 순회하는 `LINE_IDS`·`ERROR_CODES`는 생성된 유니언과 같은지 컴파일 때 확인한다(`any`도 막음). 생성 타입은 번들에 없다(빌드 산출물에서 `openapi` 문자열 0건) |
-| 실제 클라이언트 | `src/api/httpClient.ts` `createHttpClient`. `POST /v1/recommendations/areas`, `REQUEST_TIMEOUT_MS = 16_000`(API Lambda 제한 15초보다 조금 길게), AbortController로 호출자 취소와 시간 제한을 묶고 본문 읽기까지 제한한다. 후보 수(`countCandidates`)는 `limit: 1`로 부른다(`meta.candidates`는 limit와 무관, `areas.py:233`) |
+| 실제 클라이언트 | `src/api/httpClient.ts` `createHttpClient`. 응답 받기·본문 읽기에서 난 예외만 `network`·`timeout`이고, 봉투 해석 중 예외는 `server`/`BAD_RESPONSE`다. `POST /v1/recommendations/areas`, `REQUEST_TIMEOUT_MS = 16_000`(API Lambda 제한 15초보다 조금 길게), AbortController로 호출자 취소와 시간 제한을 묶고 본문 읽기까지 제한한다. 후보 수(`countCandidates`)는 `limit: 1`로 부른다(`meta.candidates`는 limit와 무관, `areas.py:233`) |
 | 결과 타입 | `AreaResult = {ok:true, areas, meta} \| {ok:false, error: ApiError}`. `ApiError.kind`: `validation`(422, 필드 경로) · `server`(그 밖의 HTTP 오류·봉투가 아닌 응답·429) · `timeout` · `network`. 응답 본문·예외 메시지는 화면에 옮기지 않는다. 목업도 같은 `fromEnvelope`를 지난다 |
-| 클라이언트 선택 | `src/api/config.ts`. `VITE_API_MODE=live` → 실제, `mock` → 목업, 비어 있으면 `VITE_API_BASE_URL`이 있을 때만 실제. 아무것도 없으면 목업이라 README 목업 실행법이 그대로 돌고, `docs/deploy.md`처럼 API 주소만 주고 빌드해도 목업이 배포되지 않는다 |
+| 클라이언트 선택 | `src/api/config.ts`. `VITE_API_MODE=live` → 실제, `mock` → 목업, 비어 있으면 `VITE_API_BASE_URL`이 있을 때만 실제. 그 밖의 값(오타)은 `vite.config.ts`가 개발 서버·빌드 시작 때 멈춘다(`src/api/mode.ts`). 아무것도 없으면 목업이라 README 목업 실행법이 그대로 돌고, `docs/deploy.md`처럼 API 주소만 주고 빌드해도 목업이 배포되지 않는다 |
 | dev 프록시 | `vite.config.ts`: `/health`에 더해 `/v1`도 8000으로 |
 | 화면 | 오류 줄 = 짧은 이름(조건 확인·서버 오류(코드)·응답 지연·연결 실패) + 문장 + 칸 이름, "다시 시도". 422가 폼 칸을 가리키면 "조건 고치기"(조건 시트)와 그 칸의 `aria-invalid`·설명 문장. 빈 결과 사유는 S5a 문구 그대로(`EMPTY_TEXT`) |
 | 접근성 | 상태 줄 `role=status aria-live=polite`, 오류 문장만 `role=alert`(버튼은 옆). 결과 화면에 들어오면·다시 시도하면 결과 제목, 오류가 오면 오류 문장으로 초점. 시트는 잘못된 칸에 초점을 주며 열리고, 연 버튼이 사라졌으면 결과 제목으로 돌려준다 |
@@ -24,6 +24,8 @@
 | 리뷰 | react·typescript·a11y 리뷰(아래) | — |
 | RED 2 | (작업 트리, 커밋 전 실행) | 리뷰 지적 테스트 8개 실패: 봉투 3개(meta 후보 수 없음·숫자 area·5xx의 성공 봉투), URL만 준 빌드, 초점 3개(오류 문장·가중치 슬라이더·사라진 연 버튼), 고칠 칸 없는 422의 "조건 고치기" |
 | GREEN 2 | `524cfc3` fix(frontend): address S5b review findings and field-row alignment | 369개 통과. 서버 오류가 성공 뒤·다시 그린 뒤 사라지는 테스트 2개는 고친 뒤에 썼다(react 리뷰어가 옛 코드에서 실패하는 탐침으로 먼저 확인). 360px 정렬은 Playwright로 잼(아래) |
+| RED 3 | (작업 트리, 커밋 전 실행) | PR #54 리뷰 1라운드 LOW 2건. `npx vitest run src/api`: 봉투 해석 중 예외가 `network`로 나와 1개 실패, `config.test.ts`는 `mode` 모듈이 없어 수집 오류 |
+| GREEN 3 | 리뷰 1라운드 커밋 | 372개 통과. `VITE_API_MODE=lvie npm run build`가 "알 수 없는 값"으로 멈추고, `live`·빈 값은 빌드된다 |
 
 ## 수락 기준 ↔ 테스트
 
