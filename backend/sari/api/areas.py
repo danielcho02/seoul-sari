@@ -67,6 +67,9 @@ router = APIRouter()
 class CommuteData:
     graph: Graph
     dongs: dict[str, DongWalk]
+    # 그래프 파일 sha256. S6b는 building_station_walk.graph_sha256이 이 값과 같은 건물만 건물
+    # 기준으로 계산한다(None이면 모든 건물이 동 기준).
+    graph_sha256: str | None = None
 
 
 def load_commute_data(
@@ -78,7 +81,8 @@ def load_commute_data(
     빌드는 프런트 id가 아닌 노선을 보고만 하지만 계약의 ride.line은 열거값이라, 그런 그래프는
     요청마다 500을 내는 대신 여기서 막는다.
     """
-    walks = load_dong_walk(walk_path, graph_sha256=file_sha256(graph_path), rep_points=points)
+    sha = file_sha256(graph_path)
+    walks = load_dong_walk(walk_path, graph_sha256=sha, rep_points=points)
     graph = parse_graph(json.loads(graph_path.read_bytes()))
     unknown = sorted(graph.lines.keys() - FRONTEND_LINE_IDS)
     if unknown:
@@ -86,7 +90,7 @@ def load_commute_data(
             f"프런트 노선 id가 아닌 노선 {unknown}: "
             "sources.LINE_ALIASES에 더하고 그래프를 다시 만든다"
         )
-    return CommuteData(graph, walks)
+    return CommuteData(graph, walks, sha)
 
 
 class CommuteStore:
@@ -198,7 +202,7 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
     )
 
 
-def _sources(src: SourceMeta, rent_computed: str) -> Sources:
+def build_sources(src: SourceMeta, rent_computed: str) -> Sources:
     return Sources(
         rent=rent_computed,
         conversion_rate=ConversionRateSource(
@@ -241,7 +245,7 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
     ]
     meta = AreaMeta(
         rent_period=period,
-        sources=_sources(src, computed.isoformat()),
+        sources=build_sources(src, computed.isoformat()),
         commute=_commute_meta(areas, batch),
         candidates=len(candidates),
         scores_missing=sum(None in r.breakdown.values() for r in ranked),

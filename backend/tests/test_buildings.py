@@ -191,6 +191,20 @@ def test_stats_percentiles_match_hand_computation(world):
     assert [(b[0], b[1], float(b[2])) for b in bands] == [("le33", 4, 95)]
 
 
+def test_stats_keep_the_median_exclusive_area_for_the_s6b_response(world):
+    # S6b 응답의 전용면적(area_m2). R1은 23㎡ 넷, A2 le33은 25㎡ 넷(45·84㎡는 구간 밖).
+    _load(world)
+    got = dict(
+        world.conn.execute(
+            "SELECT building_key, area_m2_p50 FROM building_stats"
+            " WHERE building_key = ANY(%s) AND area_band = 'le33'",
+            ([R1, A2],),
+        ).fetchall()
+    )
+
+    assert {k: float(v) for k, v in got.items()} == {R1: 23.0, A2: 25.0}
+
+
 def test_display_name_falls_back_to_dong_jibun_and_type(world):
     _load(world)
     names = {key: row[1] for key, row in _buildings(world.conn).items()}

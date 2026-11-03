@@ -113,6 +113,10 @@ Resources:
         "POST /v1/recommendations/areas":
           ThrottlingBurstLimit: 4
           ThrottlingRateLimit: 2
+        # S6b 건물 추천도 같은 무거운 경로(대상 동 최대 10개의 건물·통계를 읽고 통근을 계산)다.
+        "POST /v1/recommendations/buildings":
+          ThrottlingBurstLimit: 4
+          ThrottlingRateLimit: 2
         "GET /health/db":
           ThrottlingBurstLimit: 2
           ThrottlingRateLimit: 1
@@ -154,6 +158,12 @@ Resources:
           Properties:
             ApiId: !Ref HttpApi
             Path: /v1/recommendations/areas
+            Method: POST
+        Buildings:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/recommendations/buildings
             Method: POST
         Health:
           Type: HttpApi
