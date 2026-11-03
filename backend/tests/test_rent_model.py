@@ -22,6 +22,7 @@ from sari.model.dataset import (
     building_match,
     load_contracts,
     load_rates,
+    require_rates,
     split,
     split_periods,
 )
@@ -153,8 +154,11 @@ def test_frame_converts_rent_with_last_known_rate_by_area_band():
 
 
 def test_frame_rejects_months_without_a_known_rate():
+    f = build_frame(contracts({}), {(date(2026, 6, 1), "le30"): 6.0})
+
+    assert f["rate_pct"].isna().all()  # 쓰지 않을 수도 있는 행이라 표를 만들 때는 두고
     with pytest.raises(ValueError, match="전환율"):
-        build_frame(contracts({}), {(date(2026, 6, 1), "le30"): 6.0})
+        require_rates(f)  # 쓰는 창(학습~시험 끝)에서 실패한다
 
 
 def test_frame_rejects_non_wolse_rows():
@@ -683,7 +687,7 @@ def test_training_uses_at_most_the_last_24_months(tmp_path):
 def test_frame_rejects_a_conversion_rate_older_than_three_months():
     # M4: 전환율 수집이 멈춘 채 오래된 값을 계속 이어 쓰지 않는다
     with pytest.raises(ValueError, match="전환율"):
-        build_frame(contracts({}), {(date(2026, 1, 1), "le30"): 6.0})  # 2026-05 계약, 4개월 전
+        require_rates(build_frame(contracts({}), {(date(2026, 1, 1), "le30"): 6.0}))  # 4개월 전
 
     f = build_frame(contracts({}), {(date(2026, 2, 1), "le30"): 6.0})  # 3개월 전까지는 쓴다
     assert f.loc[0, "rate_pct"] == 6.0
@@ -771,3 +775,59 @@ def test_cli_train_shows_test_metrics(tmp_path, caplog):
     line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("trained"))
     summary = json.loads(line.removeprefix("trained: "))
     assert set(summary["test"]) == {"mae", "mape"} and summary["n_test"] > 0
+
+
+def test_old_rows_outside_the_window_need_no_conversion_rate(syn):
+    # 리뷰 후속: 24개월 창 밖의 옛 계약은 쓰지 않으므로 그 달의 전환율이 없어도 된다
+    old = syn.contracts.iloc[:5].assign(contract_date=date(2020, 1, 15))
+    f = build_frame(pd.concat([old, syn.contracts], ignore_index=True), syn.rates, syn.buildings)
+
+    assert evaluate(f, AS_OF, ModelConfig(max_iter=50), rates=syn.rates).decision == MODEL
+
+
+def test_reexport_after_a_new_commit_is_a_no_op(syn, frame, tmp_path, monkeypatch):
+    # 리뷰 후속: 코드 SHA만 다르면 같은 내용으로 보고 덮어쓰기 가드에 걸리지 않는다
+    config = ModelConfig(max_iter=50)
+    folder = export(frame, AS_OF, tmp_path, config, rates=syn.rates)
+    before = (folder / "evaluation.json").read_bytes()
+    monkeypatch.setattr(rent_model, "code_version", lambda: {"git_sha": "f" * 40, "dirty": True})
+
+    assert export(frame, AS_OF, tmp_path, config, rates=syn.rates) == folder
+    assert (folder / "evaluation.json").read_bytes() == before
+
+
+def test_rounded_zero_predictions_are_flagged(tmp_path, monkeypatch):
+    # 반올림해 0.0으로 보이는 행도 extrapolated다
+    monkeypatch.setattr(rent_model, "DEPOSIT_STEPS", (500, 1000, 100_000))
+    s = _baseline_world()
+    preds, report = _export_files(build_frame(s.contracts, s.rates, s.buildings), s.rates, tmp_path)
+
+    assert (preds["extrapolated"] == (preds["rent_pred_man"] <= 0)).all()
+    assert report["extrapolated_rows"] == int(preds["extrapolated"].sum())
+
+
+def test_baseline_needs_every_rate_band_in_the_table():
+    rates = {(date(2026, 5, 1), "le30"): 6.0}
+    train = build_frame(contracts({}), rates)
+
+    with pytest.raises(ValueError, match="30to60"):
+        fit_baseline(train, MAY_END, min_n=1, rates=rates)
+
+
+def test_cli_train_test_metrics_use_the_decision_population(caplog):
+    caplog.set_level("INFO")
+    main(["train", "--as-of", "2026-10-19", "--synthetic", "7"])
+    main(["evaluate", "--as-of", "2026-10-19", "--synthetic", "7"])
+
+    trained = json.loads(_log(caplog, "trained: "))
+    evaluated = json.loads(_log(caplog, "evaluation: "))
+    assert trained["n_test"] == evaluated["n_gate"]
+    assert trained["test"]["mae"] == pytest.approx(evaluated["model"]["mae"])
+
+
+def _log(caplog, prefix: str) -> str:
+    return next(
+        r.getMessage().removeprefix(prefix)
+        for r in caplog.records
+        if r.getMessage().startswith(prefix)
+    )

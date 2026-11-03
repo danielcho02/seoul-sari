@@ -34,6 +34,7 @@ MAX_RATE_CARRY_MONTHS = 3
 MIN_BUILDING_MATCH = 0.01
 
 Rates = Mapping[tuple[date, str], float]
+RATE_BANDS = ("le30", "30to60", "gt60")  # R-ONE 규모 구간
 
 _CONTRACTS = (
     "SELECT beop_cd10, housing_type, jibun_main, jibun_sub, floor, build_year, area_m2::float8,"
@@ -101,8 +102,9 @@ def _rate_table(rates: Rates) -> pd.DataFrame:
 
 def _attach_rates(frame: pd.DataFrame, rates: Rates) -> pd.DataFrame:
     """계약월 이전의 마지막 전환율을 붙인다(S1b: 수집이 실패하면 마지막 값). 마지막 값은
-    MAX_RATE_CARRY_MONTHS개월 전까지만 쓴다. 없거나 더 오래됐으면 실패한다.
-    쓴 전환율의 달은 rate_month_idx 열에 남긴다(보고서용)."""
+    MAX_RATE_CARRY_MONTHS개월 전까지만 쓰고, 없거나 더 오래됐으면 rate_pct를 비운다.
+    쓰는 창(학습~시험 끝)의 빈 값은 require_rates가 실패시킨다. 창 밖의 옛 계약까지 막지 않게
+    여기서는 실패하지 않는다. 쓴 전환율의 달은 rate_month_idx 열에 남긴다(보고서용)."""
     merged = pd.merge_asof(
         frame,
         _rate_table(rates),
@@ -110,14 +112,18 @@ def _attach_rates(frame: pd.DataFrame, rates: Rates) -> pd.DataFrame:
         by="rate_band",
         tolerance=MAX_RATE_CARRY_MONTHS,
     )
-    missing = merged["rate_pct"].isna()
+    return merged.astype({"rate_month_idx": "float64"})
+
+
+def require_rates(frame: pd.DataFrame) -> None:
+    """쓰려는 행에 전환율이 모두 붙었는지 확인한다. 빈 값이 있으면 실패한다."""
+    missing = frame["rate_pct"].isna()
     if bool(missing.any()):
-        months = sorted(merged.loc[missing, "contract_date"].dt.strftime("%Y-%m").unique())
+        months = sorted(frame.loc[missing, "contract_date"].dt.strftime("%Y-%m").unique())
         raise ValueError(
             f"전환율이 없거나 {MAX_RATE_CARRY_MONTHS}개월보다 오래된 달의 계약이 있다:"
             f" {months[:5]}. conversion_rate를 확인한다"
         )
-    return merged.astype({"rate_month_idx": "int64"})
 
 
 def rates_as_of(rates: Rates, end: date) -> dict[str, tuple[int, float]]:
@@ -134,10 +140,13 @@ def rates_as_of(rates: Rates, end: date) -> dict[str, tuple[int, float]]:
     }
     oldest = month_idx(end) - MAX_RATE_CARRY_MONTHS
     stale = {b: month_label(m) for b, (m, _) in out.items() if m < oldest}
-    if not out or stale:
+    absent = sorted(set(RATE_BANDS) - set(out))
+    if absent:
+        raise ValueError(f"전환율 표에 규모 구간이 없다: {absent}. conversion_rate를 확인한다")
+    if stale:
         raise ValueError(
             f"{month_label(month_idx(end))} 기준 전환율이 없거나 {MAX_RATE_CARRY_MONTHS}개월보다"
-            f" 오래됐다: {stale or '없음'}. conversion_rate를 확인한다"
+            f" 오래됐다: {stale}. conversion_rate를 확인한다"
         )
     return out
 

@@ -262,6 +262,8 @@ def load_apartments(
     snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
+        # 건물 적재(sari.data.buildings, 같은 키 'building')와 겹치지 않게 검사 전에 기다린다.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('building'))")
         if not buildings_follow and fetch_one(conn, _HAS_APT_BUILDINGS)[0]:
             raise AptLoadError(
                 "stale_buildings",
