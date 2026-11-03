@@ -143,7 +143,7 @@ def hard_filter(
     return candidates, None if candidates else empty_reason(len(budget_ok), len(commute_ok))
 
 
-def _known_percentiles(values: Sequence[float | None]) -> list[float | None]:
+def known_percentiles(values: Sequence[float | None]) -> list[float | None]:
     """모름(None)은 백분위에서 빼고 None으로 둔다. 모두 모르면 모두 None(100으로 부풀리지 않음)."""
     ranks = iter(percentile_ranks([v for v in values if v is not None]))
     return [None if v is None else next(ranks) for v in values]
@@ -157,8 +157,8 @@ def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float
         cheap = percentile_ranks([-v for v in known])
         cost = [(a + b) / 2 for a, b in zip(cost, cheap, strict=True)]
     commute = percentile_ranks([-c.commute.minutes for c in candidates])
-    station = _known_percentiles([c.facts.transit_score for c in candidates])
-    amenity = _known_percentiles([c.facts.amenity_score for c in candidates])
+    station = known_percentiles([c.facts.transit_score for c in candidates])
+    amenity = known_percentiles([c.facts.amenity_score for c in candidates])
     return [
         {"cost": a, "commute": b, "station": s, "amenity": m}
         for a, b, s, m in zip(cost, commute, station, amenity, strict=True)
@@ -171,22 +171,24 @@ def rank(candidates: Sequence[Candidate], weights: Mapping[str, float]) -> list[
     모르는 점수는 UNKNOWN_PERCENTILE로 넣는다. 분모를 동마다 다시 나누면 모르는 동이 중요도에
     따라 1위와 꼴찌를 오간다(santa 2차 리뷰).
     """
-    total = sum(weights[f] for f in FACTORS)
-    if total <= 0:
-        raise ValueError("중요도 합이 0이다")
-
-    def score(b: Mapping[str, float | None]) -> float:
-        used = {f: UNKNOWN_PERCENTILE if (v := b[f]) is None else v for f in FACTORS}
-        return sum(weights[f] * used[f] for f in FACTORS) / total
-
     ranked = [
-        Ranked(c, b, score(b))
+        Ranked(c, b, weighted_score(b, weights))
         for c, b in zip(candidates, _factor_percentiles(candidates), strict=True)
     ]
     return sorted(ranked, key=lambda r: (-r.score, r.candidate.facts.adm_cd10))
 
 
-def _num(value: float) -> str:
+def weighted_score(breakdown: Mapping[str, float | None], weights: Mapping[str, float]) -> float:
+    """Σ 중요도 × 백분위 / Σ 중요도(네 항목 전체 합). 모르는 항목(None)은 UNKNOWN_PERCENTILE."""
+    total = sum(weights[f] for f in FACTORS)
+    if total <= 0:
+        raise ValueError("중요도 합이 0이다")
+    used = {f: UNKNOWN_PERCENTILE if (v := breakdown[f]) is None else v for f in FACTORS}
+    return sum(weights[f] * used[f] for f in FACTORS) / total
+
+
+def fmt_num(value: float) -> str:
+    """문장용 숫자: 소수 한 자리, 천 단위 쉼표, 끝 0 없음."""
     return f"{round(value, 1):,g}"
 
 
@@ -211,8 +213,8 @@ def reason_text(r: Ranked, station_name: str, period: str) -> str:
         trip = f"목적지까지 걸어서 {round(cm.minutes)}분 걸립니다."
     scope = _SCOPE.get(rent.fallback)
     parts = [
-        f"{scope or f.name + '의'} 월세 중앙값은 {_num(rent.median_rent)}만원"
-        f"(보증금 {_num(rent.median_deposit)}만원)이고, {period} "
+        f"{scope or f.name + '의'} 월세 중앙값은 {fmt_num(rent.median_rent)}만원"
+        f"(보증금 {fmt_num(rent.median_deposit)}만원)이고, {period} "
         f"{scope + ' ' if scope else ''}월세 계약 중 "
         f"{round(rent.budget_fit_share * 100)}%가 예산 안입니다.",
         f"{station}까지 걸어서 {round(cm.nearest_walk_min)}분, {trip}",
@@ -298,6 +300,21 @@ ORDER BY d.adm_cd10
 """
 
 
+def fetch_source_meta(conn: psycopg.Connection, area_band: str) -> SourceMeta:
+    """월세 통계 기간·계산일, 점수 계산일, 면적 구간에 맞는 서울 전환율(S4·S6b 공용)."""
+    start, end, rent_computed, scores_computed, rate_month, rate = fetch_one(
+        conn, _META, {"size_band": SIZE_BAND[area_band]}
+    )
+    return SourceMeta(
+        start,
+        end,
+        rent_computed,
+        scores_computed,
+        rate_month,
+        None if rate is None else float(rate),
+    )
+
+
 def fetch_area_facts(
     conn: psycopg.Connection,
     area_band: str,
@@ -306,17 +323,8 @@ def fetch_area_facts(
     max_rent: int,
 ) -> tuple[dict[str, AreaFacts], SourceMeta]:
     """행정동마다 예산 안 비율·중앙값(대체 포함)·S3 점수와 출처 기준일을 읽는다."""
-    start, end, rent_computed, scores_computed, rate_month, rate = fetch_one(
-        conn, _META, {"size_band": SIZE_BAND[area_band]}
-    )
-    meta = SourceMeta(
-        start,
-        end,
-        rent_computed,
-        scores_computed,
-        rate_month,
-        None if rate is None else float(rate),
-    )
+    meta = fetch_source_meta(conn, area_band)
+    start, end = meta.period_start, meta.period_end
     rows = conn.execute(
         _FACTS,
         {
