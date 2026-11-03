@@ -744,7 +744,7 @@ S4·S5·S6b·S7b가 같이 쓰는 초안이다. S4부터는 커밋된 `docs/api/
 }
 ```
 
-`POST /v1/recommendations/buildings`(2026-11-03 S6b 구현에 맞춤): 위 입력 + `"adm_cd10s": ["…"]`(1~10개, 겹치거나 `adm_dong`에 없는 코드는 422, `fields`에 `adm_cd10s.<위치>`), `"min_build_year": 2010`(선택, 값이 있으면 건축연도를 모르는 건물도 뺀다). 선호 면적은 `area_band`, `limit`은 동마다 돌려줄 건물 수다.
+`POST /v1/recommendations/buildings`(2026-11-03 S6b 구현에 맞춤): 위 입력 + `"adm_cd10s": ["…"]`(1~10개. 개수가 틀리거나 겹치면 422 `fields: ["adm_cd10s"]`, 형식이 틀리거나 `adm_dong`에 없는 코드는 422 `fields: ["adm_cd10s.<위치>"]`), `"min_build_year": 2010`(선택, 값이 있으면 건축연도를 모르는 건물도 뺀다). 선호 면적은 `area_band`, `limit`은 동마다 돌려줄 건물 수다.
 
 ```json
 {
@@ -792,7 +792,7 @@ S4·S5·S6b·S7b가 같이 쓰는 초안이다. S4부터는 커밋된 `docs/api/
 - `commute.basis`·`station.basis`: 좌표가 저장된 건물(D1: OA-15818 아파트)은 `building_station_walk`로 새로 계산한 `building`, 나머지는 동 대표점 값인 `dong`이다. 화면은 `dong`을 "동 기준"으로 밝힌다. `location`은 저장된 좌표뿐이고, 없으면 프런트가 `address`로 브라우저에서 지오코딩해 표시만 한다(규칙 1).
 - `recent.small_sample`(표본 10건 미만)이면 같은 동의 `rent`(같은 유형·면적 구간의 S1b 동 시세)와 나란히 보여 준다.
 - `expected.source`: S7a 내보내기가 있으면 `model`·`baseline`(보증금 단계별), 없으면 `recent_median`(최근 중앙값 한 단계). `meta.sources.rent_model`이 어느 내보내기를 썼는지 밝힌다.
-- `score`·`breakdown`은 같은 요청의 모든 후보 건물 안 백분위의 가중합이다(S4와 같은 방식).
+- `score`·`breakdown`은 같은 요청의 모든 후보 건물 안 백분위의 가중합이다(S4와 같은 방식). 여러 대상 동에 걸친 건물(공유 법정동)은 동마다 나오지만 백분위에서는 같은 값을 한 번만 센다. `meta.candidates`는 동별 `candidates`의 합이다.
 
 `POST /v1/explanations`: 입력 `{"items": [{"id": "…", "facts": {"adm_cd10": "1111051500", "station_id": "…", "median_rent": 55, "commute_min": 34, "walk_min": 6, "budget_fit_share": 0.42}}]}`(항목 최대 10개), 출력 `{"items": [{"id": "…", "text": "…", "source": "llm" | "template"}]}`. `facts`에는 범위가 정해진 숫자와 알려진 코드 값만 들어간다.
 

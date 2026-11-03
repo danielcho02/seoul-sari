@@ -17,6 +17,7 @@
 않는다(데이터 규칙 1: 지도 핀은 프런트가 브라우저에서 그때그때).
 """
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,8 +34,7 @@ from sari.data.jibun import Jibun
 from sari.recommend import (
     UNKNOWN_PERCENTILE,
     Fallback,
-    known_percentiles,
-    percentile_ranks,
+    fmt_num,
     weighted_score,
 )
 
@@ -215,27 +215,41 @@ def converted_rent(stats: BandStats, rate_pct: float | None) -> float:
     return stats.rent_p50 + stats.deposit_p50 * rate_pct / 1200
 
 
+def pooled_percentiles(keys: Sequence[str], values: Sequence[float | None]) -> list[float | None]:
+    """중간 순위 백분위(sari.recommend.percentile_ranks와 같은 식)를 (건물 키, 값) 중복 없이 센다.
+
+    공유 법정동 건물은 후보 동마다 한 번씩 나온다. 같은 건물·같은 값(주거비, 건물 기준 점수)을
+    두 번 세면 다른 건물의 백분위가 밀린다(리뷰 MEDIUM). 동 기준 값이 동마다 다르면 둘 다 센다.
+    모르는 값(None)은 빼고 None으로 둔다.
+    """
+    pool = sorted({(k, v) for k, v in zip(keys, values, strict=True) if v is not None})
+    ref = sorted(v for _, v in pool)
+    return [
+        None if v is None else 100.0 * (bisect_left(ref, v) + bisect_right(ref, v)) / 2 / len(ref)
+        for v in values
+    ]
+
+
 def rank_buildings(
     candidates: Sequence[Candidate], weights: Mapping[str, float], rate_pct: float | None
 ) -> list[RankedBuilding]:
     """모든 대상 동의 후보 건물 안 백분위를 가중합한다. 같은 점수는 건물 키 순."""
     if not candidates:
         return []
-    cost = percentile_ranks([-converted_rent(c.stats, rate_pct) for c in candidates])
-    commute = percentile_ranks([-c.commute.minutes for c in candidates])
-    station = known_percentiles([None if c.scores is None else c.scores.transit_score
-                                 for c in candidates])  # fmt: skip
-    amenity = known_percentiles([None if c.scores is None else c.scores.amenity_score
-                                 for c in candidates])  # fmt: skip
+    keys = [c.row.key for c in candidates]
+    cost = pooled_percentiles(keys, [-converted_rent(c.stats, rate_pct) for c in candidates])
+    commute = pooled_percentiles(keys, [-c.commute.minutes for c in candidates])
+    station = pooled_percentiles(
+        keys, [None if c.scores is None else c.scores.transit_score for c in candidates]
+    )
+    amenity = pooled_percentiles(
+        keys, [None if c.scores is None else c.scores.amenity_score for c in candidates]
+    )
     ranked = []
     for c, a, b, s, m in zip(candidates, cost, commute, station, amenity, strict=True):
         breakdown: dict[str, float | None] = {"cost": a, "commute": b, "station": s, "amenity": m}
         ranked.append(RankedBuilding(c, breakdown, weighted_score(breakdown, weights)))
     return sorted(ranked, key=lambda r: (-r.score, r.candidate.row.key))
-
-
-def _num(value: float) -> str:
-    return f"{round(value, 1):,g}"
 
 
 _SCOPE = {"dong": "동", "gu": "구", "seoul": "서울"}
@@ -255,24 +269,25 @@ def reason_text(
     s, cm = c.stats, c.commute
     station = station_name if station_name.endswith("역") else f"{station_name}역"
     parts = [
-        f"최근 12개월 월세 신규 계약 {s.n}건의 중앙값은 월세 {_num(s.rent_p50)}만원"
-        f"(보증금 {_num(s.deposit_p50)}만원)입니다."
+        f"최근 12개월 월세 신규 계약 {s.n}건의 중앙값은 월세 {fmt_num(s.rent_p50)}만원"
+        f"(보증금 {fmt_num(s.deposit_p50)}만원)입니다."
     ]
     if s.n < SMALL_SAMPLE:
         if dong_rent is None:
             parts.append(f"표본이 {s.n}건뿐이라 중앙값이 흔들릴 수 있습니다.")
         else:
             scope = _SCOPE[dong_rent.fallback]
+            rent, deposit = fmt_num(dong_rent.median_rent), fmt_num(dong_rent.median_deposit)
             parts.append(
-                f"표본이 {s.n}건뿐이라 {scope} 시세(월세 중앙값 {_num(dong_rent.median_rent)}만원,"
-                f" 보증금 {_num(dong_rent.median_deposit)}만원, {dong_rent.n}건)와 함께 보세요."
+                f"표본이 {s.n}건뿐이라 {scope} 시세(월세 중앙값 {rent}만원,"
+                f" 보증금 {deposit}만원, {dong_rent.n}건)와 함께 보세요."
             )
     source, steps = expected
     affordable = [(d, rent) for d, rent in steps if d <= max_deposit]
     if source in _EXPECTED_NAME and affordable:
         deposit, rent = affordable[-1]
         parts.append(
-            f"보증금 {_num(deposit)}만원이면 예상 월세는 {_num(rent)}만원입니다"
+            f"보증금 {fmt_num(deposit)}만원이면 예상 월세는 {fmt_num(rent)}만원입니다"
             f"({_EXPECTED_NAME[source]})."
         )
     if cm.mode == "subway":
@@ -280,8 +295,12 @@ def reason_text(
     else:
         trip = f"목적지까지 걸어서 {round(cm.minutes)}분 걸립니다."
     parts.append(f"{station}까지 걸어서 {round(cm.nearest_walk_min)}분, {trip}")
-    if c.basis == "dong":
+    if c.basis == "dong" and c.row.point is None:
         parts.append("이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.")
+    elif c.basis == "dong":  # 좌표는 있지만 도보가 없거나 지금 지하철 그래프로 계산되지 않았다
+        parts.append(
+            "역 거리와 통근시간은 동 대표점 기준입니다(건물 도보 자료를 다시 계산하는 중)."
+        )
     if cm.far_from_station:
         parts.append(
             f"가장 가까운 역이 {MAX_WALK_KM:g}km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다."
@@ -317,8 +336,8 @@ LEFT JOIN LATERAL (
          array_agg(x.walk_min ORDER BY x.rank) AS mins,
          min(x.straight_km) AS km,
          coalesce(bool_and(x.graph_sha256 = %(sha)s), false) AS fresh
-  FROM building_station_walk x WHERE x.building_key = b.building_key
-) w ON b.geom IS NOT NULL
+  FROM building_station_walk x WHERE b.geom IS NOT NULL AND x.building_key = b.building_key
+) w ON true
 LEFT JOIN building_score sc ON sc.building_key = b.building_key
 WHERE bd.adm_cd10 = ANY(%(dongs)s) AND b.housing_type = ANY(%(types)s)
 ORDER BY bd.adm_cd10, b.building_key
@@ -340,7 +359,7 @@ def _float(value: Decimal | float | None) -> float | None:
     return None if value is None else float(value)
 
 
-def _counts(raw: dict[str, int | None] | None) -> dict[str, int | None]:
+def amenity_counts(raw: dict[str, int | None] | None) -> dict[str, int | None]:
     """점수 행이 없으면 6개 카테고리 모두 null(S4와 같다)."""
     return {c: None for c in CATEGORIES} if raw is None else dict(raw)
 
@@ -359,7 +378,9 @@ def fetch_dong_rows(
         dong_rent = None
         if fallback is not None:
             dong_rent = DongRent(float(rent), float(dep), n, fallback)
-        scores = Scores(_float(amenity), _float(transit), _counts(counts)) if has_score else None
+        scores = (
+            Scores(_float(amenity), _float(transit), amenity_counts(counts)) if has_score else None
+        )
         out[code] = DongRow(code, name, dong_rent, scores)
     return out
 
@@ -389,7 +410,9 @@ def fetch_building_rows(
         usable = point is not None and ids and fresh and all(i in known_stations for i in ids)
         if usable and point is not None:
             walk = DongWalk(point[0], point[1], tuple(zip(ids, mins, strict=True)), float(km))
-        scores = Scores(_float(amenity), _float(transit), _counts(counts)) if has_score else None
+        scores = (
+            Scores(_float(amenity), _float(transit), amenity_counts(counts)) if has_score else None
+        )
         out[adm].append(
             BuildingRow(
                 adm_cd10=adm,
@@ -404,7 +427,7 @@ def fetch_building_rows(
                 point=point,
                 stats=stats,
                 walk=walk,
-                stale_walk=point is not None and bool(ids) and walk is None,
+                stale_walk=point is not None and walk is None,
                 scores=scores,
             )
         )

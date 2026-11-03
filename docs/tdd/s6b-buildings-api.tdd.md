@@ -57,7 +57,7 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 | 예전 그래프 도보 → 동 기준 + 경고 로그, 그래프 sha가 없으면 모두 동 기준 | 정합성 | `test_stale_building_walks_fall_back_to_the_dong_and_are_logged`, `test_no_graph_sha_means_every_building_is_dong_basis` |
 | `building_score`가 없으면 생활편의는 동 기준 | D1 | `test_building_without_a_score_row_takes_dong_amenity` |
 | 공유 법정동 건물은 후보 동마다 그 동 값으로 나온다 | S6a `shared_beop` | `test_shared_beop_building_appears_in_each_candidate_dong` |
-| 후보 5개 미만 동에 이유 코드(첫 미달 단계), 퍼널은 줄기만 한다 | 수락 기준 1 | `test_shortage_reason_is_the_first_stage_below_the_minimum`(7가지), `test_dong_with_fewer_than_five_candidates_gets_a_reason`(5가지) |
+| 후보 5개 미만 동에 이유 코드(첫 미달 단계), 퍼널은 줄기만 한다 | 수락 기준 1 | `test_shortage_reason_is_the_first_stage_below_the_minimum`(7가지), `test_dong_with_fewer_than_five_candidates_gets_a_reason`(6가지, `FEW_IN_AREA_BAND` 포함) |
 | 표본이 작으면 표본 수와 동 시세를 함께 낸다 | 위험 항목 | `test_small_sample_buildings_show_the_count_next_to_the_dong_rent` |
 | 최근 실거래 수준·전용면적·건축연도가 `building_stats` 그대로다 | PRD 5.3 | `test_recent_values_come_from_building_stats`, `test_stats_keep_the_median_exclusive_area_for_the_s6b_response`(S6a 적재기) |
 | S7a가 없으면 `recent_median`, 있으면 `model`·단계 5개(보증금이 오르면 월세가 내림)·`meta.sources.rent_model`, 다른 구간·산 지번에는 붙지 않음 | 요구 1 | `test_without_an_s7a_export_*`, `test_s7a_export_is_used_when_present`, `test_s7a_prediction_for_another_band_is_not_used`, `test_s7a_prediction_is_not_attached_to_a_san_lot` |
@@ -71,6 +71,13 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 | 대상 동 조회가 `(adm_cd10, building_key)` 인덱스만 읽는다 | S6a MEDIUM 7 | `test_building_query_reads_target_dongs_from_the_covering_index` |
 | 요청 중 외부 연결 없음(카카오·VWorld·data.go.kr) | 규칙 1·7 | `test_request_makes_no_outbound_network_call` |
 | 로그에 목적지가 없고 지연시간·결과 수만 남는다 | 규칙 1 | `test_logs_never_contain_destination` |
+| 예산 경계(중앙값 = 상한)는 통과, 1만원 밑이면 빠진다 | 리뷰(Python) MEDIUM 5 | `test_budget_boundary_is_inclusive` |
+| 통근 경계는 반올림 전 값으로 건다(⌈분⌉ 통과, ⌊분⌋ 탈락) | 리뷰(Python) MEDIUM 5 | `test_commute_boundary_uses_the_unrounded_minutes` |
+| 하드 필터 검사의 면적 구간은 응답 복사가 아니라 DB `building_stats`로 확인 | 리뷰(Python) MEDIUM 5 | `_check_hard_filters` |
+| 통근 데이터에 없는 동은 경고 로그, 동 기준 건물은 빠지고 좌표 건물만 남는다 | 리뷰(Python) MEDIUM 5 | `test_dong_missing_from_commute_data_is_logged` |
+| 공유 법정동 건물은 백분위에서 한 번만 센다(같은 건물 = 같은 주거비 백분위, 서로 다른 건물 평균 50) | 리뷰(Python) MEDIUM 4·DB LOW 5 | `test_shared_building_is_counted_once_in_the_cost_percentile` |
+| 좌표가 있는데 동 기준이 된 건물에 "좌표가 없어"라고 쓰지 않는다 | 리뷰(Python) HIGH 1 | `test_stale_building_walks_fall_back_to_the_dong_and_are_logged` |
+| 깨진 예측 파일은 300초 동안 다시 읽지 않고, 32MB를 넘으면 읽기 전에 거부, `csv.Error`도 대체값 | 리뷰(보안) MEDIUM 1·LOW 2, Python HIGH 2·MEDIUM 3 | `test_prediction_load_failure_is_remembered_until_the_retry_interval`, `test_oversized_prediction_file_is_refused_before_reading`, `test_csv_module_error_falls_back_instead_of_500` |
 | 계약: 라우트·봉투 오류·`basis`·`expected.source`·`maxItems 10`, 커밋된 openapi.json = 코드 | 계약 | `test_contract_has_the_buildings_route_with_enveloped_errors`, `test_committed_openapi_matches_code`(S4) |
 | 따뜻한 상태 p95 ≤ 1초 | 수락 기준 5 | `test_buildings_bench_times_the_full_request_path_on_a_small_db`(늘), `test_buildings_p95_within_budget_at_seoul_scale`(`SARI_BENCH=1`) |
 
@@ -80,20 +87,38 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 
 | 측정(50회) | p50 | p95 | 최대 |
 |---|---:|---:|---:|
-| 전체 요청(Mangum 핸들러, 요청마다 DB 접속 포함) | 83.6ms | 140.2ms | 142.8ms |
-| 건물 SQL만(접속 포함) | 63.8ms | 89.6ms | 100.0ms |
+| 전체 요청(Mangum 핸들러, 요청마다 DB 접속 포함) | 89.9ms | 138.9ms | 149.9ms |
+| 건물 SQL만(접속 포함) | 70.4ms | 101.6ms | 118.6ms |
 
-상태 200이 50/50, 요청당 돌려준 건물 평균 65.5개. 배포본(us-east-1 Lambda 512MB ↔ RDS t3.micro)은 사람이 다시 잰다.
+상태 200이 50/50, 요청당 돌려준 건물 평균 65.5개. 리뷰 반영 전(같은 조건) 측정은 전체 p95 140.2ms, 건물 SQL p95 89.6ms였다(차이는 측정 잡음 범위). 배포본(us-east-1 Lambda 512MB ↔ RDS t3.micro)은 사람이 다시 잰다.
 
 ## 7. RED → GREEN 기록
 
 1. 마이그레이션·적재기: `test_stats_keep_the_median_exclusive_area_for_the_s6b_response` RED(`TypeError: float() argument must be … not 'NoneType'` — 열은 생겼지만 적재기가 채우지 않음) → `_INSERT_STATS`에 `percentile_cont(0.5) … area_m2` → `tests/test_buildings.py` 42 passed.
 2. API: `tests/test_buildings_api.py`를 먼저 쓰고 돌림 → 수집 오류(`sari.api.buildings`·`sari.recommend_buildings`·`sari.api.predictions` 없음). 구현 뒤 71 passed. 첫 통과라 응답을 직접 열어 건물/동 기준 통근, 표본 문구의 동·구 시세, 사직동 `FEW_BUILDINGS`를 눈으로 확인했다.
-3. 리뷰 반영: 8장.
+3. 보안 리뷰 반영(`c407755`): 새 테스트 3개 RED(`csv.Error`가 그대로 올라옴, `PredictionStore(clock=…)` 없음, 크기 상한 없음) → 실패 기억·크기 상한·`csv.Error` 처리 → 80 passed.
+4. Python·DB 리뷰 반영: 새 테스트·단언을 먼저 넣어 3개 RED(동 기준 문장에 "좌표가 없어", 통근 데이터 없는 동 경고 없음, 공유 건물 이중 계산으로 주거비 백분위 평균 ≠ 50) → 고친 뒤 `tests/test_buildings_api.py` 85 passed, 전체 872 passed·3 skipped, 커버리지 97%. 리뷰어가 본 "순서에 따른 실패"는 `tests/test_buildings.py tests/test_buildings_api.py`를 같이 돌려 재현되지 않았다(127 passed, 리뷰 중 파일이 바뀐 때의 실행으로 본다).
 
 ## 8. 리뷰
 
-(리뷰 반영 뒤 채운다)
+Python·DB·보안 리뷰를 따로 받았다(각각 코드만 주고 내 결론은 주지 않았다). CRITICAL은 없었다.
+
+| 리뷰 | 등급 | 내용 | 처리 |
+|---|---|---|---|
+| Python | HIGH 1 | 좌표가 있지만 도보가 예전 그래프인 건물의 이유 문장이 "저장된 좌표가 없어"라고 거짓을 말한다 | 고침: 좌표 유무로 문장을 나눔("역 거리와 통근시간은 동 대표점 기준입니다(건물 도보 자료를 다시 계산하는 중).") |
+| Python·보안 | HIGH 2·LOW 2 | 깨진 예측 CSV의 `csv.Error`가 `ValueError`가 아니라 모든 요청이 500 | 고침 |
+| 보안·Python | MEDIUM 1·3 | 예측 파일 실패를 기억하지 않아 요청마다 큰 파일을 다시 파싱(37MB → 1.9초, 약 245MB) | 고침: 실패를 300초 기억, 32MB 상한, 로그에는 예외 종류만 |
+| Python·DB | MEDIUM 4·LOW 5 | 공유 법정동 건물이 두 동에 나오면 백분위에서 두 번 센다 | 고침: (건물 키, 값) 중복 없이 센다(`pooled_percentiles`). 부록 A에 적음 |
+| Python | MEDIUM 5 | 면적 구간 단언이 항상 참, 경계·`FEW_IN_AREA_BAND` 끝-끝·통근 데이터 없는 동 테스트 없음 | 고침(테스트 추가, 통근 데이터 없는 동 경고 로그) |
+| DB | MEDIUM 1 | 커버링 인덱스는 가시성 맵이 채워져야 힙을 건너뛰고, 테스트는 플래너 설정을 끄고 본다 | 문서화: 적재 역할은 소유자가 아니라 VACUUM을 못 하므로 PG13+ 삽입 기준 autovacuum에 맡긴다(마이그레이션 주석). 테스트는 S4 `test_budget_query_*`와 같은 방식(요청 사항)을 유지 |
+| DB | MEDIUM 2 | 좌표 없는 건물에도 LATERAL 도보 조회가 돈다 | 고침: `b.geom IS NOT NULL`을 LATERAL 안으로 |
+| DB | LOW 3 | 마이그레이션 잠금 대기 상한 없음 | 고침: 새 파일 두 개에 `SET LOCAL lock_timeout = '5s'`(끝에서 되돌림) |
+| DB | LOW 4 | `sam deploy`가 마이그레이션보다 먼저면 그 사이 건물 요청이 503(`area_m2_p50` 없음) | 기록: 배포 때 마이그레이션을 먼저 돌린다(10장) |
+| DB | LOW 6 | `statement_timeout` 5초는 문장마다라 최악 4문장이면 Lambda 15초에 가깝다 | 기록(실측은 ms 단위). S4와 같은 설정 |
+| Python | LOW 6 | 겹친 동은 `adm_cd10s`만, 부록 A는 위치 경로라고 적음 | 고침: 부록 A 문구를 동작에 맞춤 |
+| Python | LOW 7·8 | 중복 도우미, `batch.dongs`에 동·건물이 섞인 이름, 좌표는 있는데 도보가 없는 건물이 경고 없이 동 기준 | 고침: `round_or_none`·`fmt_num`·`amenity_counts` 하나씩, 이름·주석, 경고 대상에 포함 |
+| Python | LOW 9 | 예측 CSV의 `beop_cd10`·`housing_type`을 키와 대조하지 않음 | 남김(추측성) |
+| 보안 | LOW 4 | 모르는 JSON 키 이름이 422 `fields`로 돌아온다 | 남김: S4부터 있던 공용 동작(`errors._field`), 값은 돌려주지 않는다 |
 
 ## 9. 확인한 것과 못 한 것
 
@@ -108,3 +133,5 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 - S7a 키에 산 여부를 넣으면(`rent_contract`에 `LOTNO_SE`) 산 지번 건물에도 예측을 붙인다.
 - 예산 필터는 건물 통계의 중앙값 기준이다. 실데이터에서 후보가 너무 적으면 25분위 기준이나 S7a 보증금 단계별 예상 월세 기준을 검토한다(설정값 `MIN_CANDIDATES`·`SMALL_SAMPLE`도).
 - 이미 적재된 `building_stats`의 `area_m2_p50`은 다음 건물 적재 전까지 null이다.
+- 배포 순서: 이 PR을 배포할 때는 마이그레이션 Lambda를 먼저 돌린다(새 열이 없으면 건물 요청이 503). `docs/deploy.md` 순서 정리는 별도로.
+- 모르는 JSON 키 이름이 422 `fields`에 그대로 돌아오는 S4 공용 동작(보안 LOW 4)은 S4·S6b 공통으로 따로 고친다.
