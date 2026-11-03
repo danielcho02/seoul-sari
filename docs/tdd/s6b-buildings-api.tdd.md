@@ -131,7 +131,7 @@ Python·DB·보안 리뷰를 따로 받았다(각각 코드만 주고 내 결론
 | X2 (HIGH) 예측 CSV 7열 고정 | 고침: 열 이름으로 읽고 `extrapolated` 단계를 건너뜀, `rent_model_status` 추가 |
 | X3 (HIGH) 마이그레이션 순서 | 고침: `202611031300`·`202611031310`으로 이름 변경(#51의 `202611031200` 뒤) |
 | X1 (CRITICAL) `building_station_walk.graph_sha256` 삭제(#51) | #51 머지 뒤 main으로 rebase해서 고친다(지금 main에는 `building_score.graph_sha256`이 없어 먼저 바꾸면 깨진다) |
-| X4 (HIGH) `schema.gen.ts`(#54) | #54 머지 뒤 `npm run gen:api` |
+| X4 (HIGH) `schema.gen.ts`(#54) | 고침: #54 머지 뒤 main으로 rebase, `npm run gen:api`. 재생성 전 `codegen.test.ts` "keeps schema.gen.ts in step" 실패를 재현했고 재생성 뒤 프런트 372 passed |
 | X5 (LOW) 건물 통계 체크섬(#51)에 `area_m2_p50` | #51 머지 뒤 |
 
 ## 9. 확인한 것과 못 한 것
