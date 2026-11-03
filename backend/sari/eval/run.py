@@ -32,7 +32,7 @@ from sari.api.areas import CommuteData, load_commute_data
 from sari.api.schemas import MAX_DEPOSIT_MAN, MAX_RENT_MAN
 from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, file_sha256, rep_points
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
-from sari.commute.graph import Graph
+from sari.commute.graph import Graph, Station
 from sari.eval import protocol
 from sari.eval.baselines import (
     cheapest_near_gu,
@@ -357,16 +357,21 @@ def participant_model_minutes(
 ) -> dict[str, float | None]:
     """참가자 집(구·행정동 이름) 대표점 → 평소 가는 역의 통근 모델 분. 닿지 않으면 None.
 
-    이름이 2026-07-01 기준 행정동에 없거나 역 이름이 하나로 풀리지 않으면 멈춘다
-    (조용히 빼지 않는다).
+    구·행정동 이름이 2026-07-01 기준 행정동에 없으면 멈춘다(오타는 원자료를 고친다). 역 이름이
+    통근 그래프의 역 하나로 풀리지 않으면(서울 밖, 같은 이름 여럿, 없는 역) None이고 보고서의
+    "모델이 값을 내지 못한 참가자"로 센다. 오류·경고에 역 칸의 글을 옮겨 적지 않는다.
     """
     reported = [p for p in people if p.commute_minutes is not None]
     codes = {(gu, dong): code for gu, dong, code in conn.execute(_DONG_NAMES)}
     unknown = sorted(p.id for p in reported if (p.home_gu, p.home_dong) not in codes)
     if unknown:
         raise ValueError(f"구·행정동 이름이 adm_dong(2026-07-01 기준)에 없는 참가자: {unknown}")
-    names = sorted({p.commute_station for p in reported if p.commute_station})
-    stations = dict(zip(names, resolve_destinations(data.graph, names), strict=True))
+    stations: dict[str, Station | None] = {}
+    for name in {p.commute_station or "" for p in reported}:
+        try:
+            stations[name] = resolve_destinations(data.graph, [name])[0]
+        except ValueError:  # 서울 밖(판교 등)·같은 이름 여럿·없는 역: 모델 값 없음으로 센다
+            stations[name] = None
     out: dict[str, float | None] = {}
     for p in reported:
         code = codes[(p.home_gu, p.home_dong)]
@@ -374,7 +379,7 @@ def participant_model_minutes(
         walk = data.dongs.get(code)
         result = (
             None
-            if walk is None
+            if walk is None or station is None
             else commute_minutes(data.graph, station.lat, station.lng, {code: walk}).dongs.get(code)
         )
         out[p.id] = result.minutes if result is not None and math.isfinite(result.minutes) else None
@@ -399,7 +404,10 @@ def _model_minutes(people: Sequence[Participant]) -> dict[str, float | None]:
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
         data = load_commute_data(graph_path, walk_path, rep_points(conn))
-        return participant_model_minutes(conn, data, people)
+        try:
+            return participant_model_minutes(conn, data, people)
+        except ValueError as err:
+            raise SystemExit(str(err)) from None
 
 
 def _report_main(argv: Sequence[str]) -> int:
@@ -412,13 +420,18 @@ def _report_main(argv: Sequence[str]) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    sim: Path | None = args.sim
+    inputs = [args.participants, None if sim is None else sim / "summary.json"]
+    if any(i is not None and args.out.resolve() == i.resolve() for i in inputs):
+        raise SystemExit(f"--out이 입력 파일과 같다({args.out}, 입력을 덮어쓰지 않는다)")
     synthetic = args.synthetic is not None
     if synthetic:
         if args.participants is not None:
             parser.error("--synthetic은 합성 참가자만 쓴다(--participants와 함께 쓰지 않는다)")
         summary, analysis = synthetic_summary(args.synthetic), synthetic_analysis(args.synthetic)
     else:
-        summary = json.loads((args.sim / "summary.json").read_text(encoding="utf-8"))
+        assert sim is not None  # noqa: S101 - 상호 배타 그룹(required)이 보장한다
+        summary = json.loads((sim / "summary.json").read_text(encoding="utf-8"))
         analysis = None
         if args.participants is not None:
             people = _load_checked(args.participants)
@@ -466,6 +479,7 @@ def _template_main(argv: Sequence[str]) -> int:
     out = parser.parse_args(argv).out
     if out.exists():
         raise SystemExit(f"{out}이 이미 있다(원자료를 덮어쓰지 않는다)")
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(_csv_text(COLUMNS, []), encoding="utf-8-sig", newline="")
     print(f"빈 참가자 원자료 → {out}")
     return 0

@@ -424,16 +424,17 @@ def test_participant_model_minutes_use_the_engine_commute_model(seeded_dsn):
     }
 
 
-def test_participant_model_minutes_stop_on_unknown_dongs_or_stations(seeded_dsn):
+def test_participant_model_minutes_stop_on_unknown_dongs_and_skip_unknown_stations(seeded_dsn):
     with psycopg.connect(seeded_dsn) as conn:
         with pytest.raises(ValueError, match="P01"):
             run.participant_model_minutes(
                 conn, COMMUTE, [_person("P01", "강남구", "청룡동", "강남")]
             )
-        with pytest.raises(ValueError, match="없는 역"):
-            run.participant_model_minutes(
-                conn, COMMUTE, [_person("P02", "관악구", "청룡동", "잠실")]
-            )
+        # 서울 밖(판교 등)·없는 역은 실행을 멈추지 않고 "모델 값 없음"으로 센다
+        got = run.participant_model_minutes(
+            conn, COMMUTE, [_person("P02", "관악구", "청룡동", "판교")]
+        )
+        assert got == {"P02": None}
 
 
 def test_participant_model_minutes_are_none_when_unreachable(seeded_dsn, monkeypatch):
@@ -470,3 +471,18 @@ def test_cli_report_computes_commute_error_statistics_from_the_model(cli, tmp_pa
     # 참가자별 모델 값은 어떤 출력 파일에도 남지 않는다(보고서·차트에는 집계값만)
     charts = (tmp_path / "report.charts.json").read_text(encoding="utf-8")
     assert "P01" not in section and "P01" not in charts
+
+
+def test_cli_report_stops_cleanly_on_an_unknown_home_dong(cli, tmp_path):
+    from sari.eval.participants import COLUMNS, participant_rows
+
+    sim = tmp_path / "sim"
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(sim)]) == 0
+    csv_path = tmp_path / "participants.csv"
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(COLUMNS)
+        writer.writerows(participant_rows([_person("P01", "강남구", "청룡동", "강남")]))
+
+    with pytest.raises(SystemExit, match="P01"):
+        run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", "r.md"])

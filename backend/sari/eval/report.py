@@ -13,7 +13,7 @@ from typing import Any
 
 from sari.eval.baselines import BASELINES, LABELS
 from sari.eval.charts import CONDITION_LABELS
-from sari.eval.participant_kpi import MIN_PARTICIPANTS
+from sari.eval.participant_kpi import MIN_GROUP, MIN_PARTICIPANTS
 from sari.eval.participants import ORDERS
 
 BANNER = "합성 데이터 예시 — 실제 결과 아님"
@@ -174,8 +174,8 @@ def _run_info(summary: Mapping[str, Any]) -> list[str]:
         f"- 페르소나 {summary['n_personas']}명 · 부트스트랩 {s['n_boot']}회(시드 {s['boot_seed']})",
         f"- KPI 1 전환율(R-ONE 고정) {s['rate_pct']} · 기준월 {s['rate_month']}"
         f" · 민감도(법정 상한) {s['legal_cap_pct']}%",
-        f"- 엔진 중요도 {s['weights']} · 예산 비율 하한 {s['min_budget_share']}"
-        f" · 기준선 ④ 속도 {s['commute_proxy_kmh']}km/h",
+        f"- 엔진 중요도 {s['weights']} · 예산 비율 하한 {s.get('min_budget_share', '?')}"
+        f" · 기준선 ④ 속도 {s.get('commute_proxy_kmh', '?')}km/h",
         "- 데이터: " + (", ".join(f"{k} `{v}`" for k, v in data.items()) or "기록 없음"),
     ]
 
@@ -295,7 +295,7 @@ def _participants(summary: Mapping[str, Any], analysis: Mapping[str, Any] | None
         for c, label in CONDITION_LABELS.items()
     ]
     return head + [
-        f"참가자 {analysis['n']}명이다. 5~8명이라 구간이 넓고 설명적 결과로 보고한다."
+        f"참가자 {analysis['n']}명이다. 참가자가 적어 구간이 넓고 설명적 결과로 보고한다."
         " 도구 A = 기존 방식(부동산 앱 + 지도 앱), B = 우리 서비스.",
         "",
         "### 3.1 과제·도구 짝과 순서 상쇄",
@@ -356,12 +356,14 @@ def _commute(analysis: Mapping[str, Any] | None) -> list[str]:
     if check["n_reported"] == 0:
         return head + ["통근을 적은 참가자가 없다."]
 
-    def num(v: float | None, fmt: Num) -> str:
-        return "값 없음" if v is None else fmt(v)
+    def num(g: Mapping[str, Any], key: str, fmt: Num) -> str:
+        if g[key] is not None:
+            return fmt(g[key])
+        return f"{MIN_GROUP}명 미만" if g["n"] else "값 없음"
 
     names = {"all": "전체", "subway_only": "버스 안 씀", "bus": "버스 씀(모델은 지하철+도보만)"}
     rows = [
-        [label, str(g["n"]), num(g["bias"], _signed1), num(g["mae"], _plain1)]
+        [label, str(g["n"]), num(g, "bias", _signed1), num(g, "mae", _plain1)]
         for key, label in names.items()
         for g in [check[key]]
     ]
@@ -369,7 +371,8 @@ def _commute(analysis: Mapping[str, Any] | None) -> list[str]:
         *_table(["참가자", "n", "치우침(분)", "평균절대오차(분)"], rows),
         "",
         f"- 통근을 적은 참가자 {check['n_reported']}명 가운데 모델이 값을 내지 못한 참가자"
-        f" {check['n_no_model']}명은 오차 통계에서 뺐다.",
+        f" {check['n_no_model']}명은 오차 통계에서 뺐다. {MIN_GROUP}명 미만인 묶음은"
+        " 한 사람의 값이 드러나지 않게 통계를 싣지 않는다.",
     ]
 
 

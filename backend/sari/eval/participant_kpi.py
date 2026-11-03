@@ -15,11 +15,12 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sari.eval.kpi import bootstrap_ci
+from sari.eval.kpi import CONDITIONS, bootstrap_ci
 from sari.eval.participants import ORDERS, Participant, expected_order
 
-CONDITIONS = ("deposit", "rent", "commute", "area")
 MIN_PARTICIPANTS = 5  # D6: 팀 밖 5명 이상
+# 통근 오차 묶음이 이보다 작으면 통계를 비운다(한두 명의 평균은 그 사람의 값이 된다)
+MIN_GROUP = 3
 
 
 def sus_score(responses: Sequence[int]) -> float:
@@ -43,12 +44,16 @@ def stat(values: Sequence[float], n_boot: int, seed: int) -> dict[str, Any]:
     return {"n": len(values), "mean": _mean(values), "ci": None if ci is None else list(ci)}
 
 
-def _errors(people: Sequence[Participant], model: Mapping[str, float | None]) -> dict[str, Any]:
+def _errors(
+    people: Sequence[Participant], model: Mapping[str, float | None], min_group: int
+) -> dict[str, Any]:
     errors = [
         (p.commute_bus, m - p.commute_minutes)
         for p in people
         if p.commute_minutes is not None and (m := model.get(p.id)) is not None
     ]
+    if len(errors) < min_group:
+        return {"n": len(errors), "bias": None, "mae": None}
     return {
         "n": len(errors),
         "bias": _mean([e for _, e in errors]),
@@ -57,9 +62,13 @@ def _errors(people: Sequence[Participant], model: Mapping[str, float | None]) ->
 
 
 def commute_check(
-    people: Sequence[Participant], model_minutes: Mapping[str, float | None]
+    people: Sequence[Participant],
+    model_minutes: Mapping[str, float | None],
+    min_group: int = MIN_GROUP,
 ) -> dict[str, Any]:
     """오차 = 통근 모델(집 행정동 대표점 → 역) − 자기 보고(분). 집계값만 돌려준다.
+
+    묶음(전체·버스 안 씀·버스 씀)의 짝이 min_group보다 적으면 수만 싣고 통계는 None이다.
 
     model_minutes에 없거나 None인 참가자(모델로 닿지 않음)는 n_no_model로 센다.
     """
@@ -68,9 +77,11 @@ def commute_check(
     return {
         "n_reported": len(reported),
         "n_no_model": no_model,
-        "all": _errors(reported, model_minutes),
-        "subway_only": _errors([p for p in reported if not p.commute_bus], model_minutes),
-        "bus": _errors([p for p in reported if p.commute_bus], model_minutes),
+        "all": _errors(reported, model_minutes, min_group),
+        "subway_only": _errors(
+            [p for p in reported if not p.commute_bus], model_minutes, min_group
+        ),
+        "bus": _errors([p for p in reported if p.commute_bus], model_minutes, min_group),
     }
 
 
