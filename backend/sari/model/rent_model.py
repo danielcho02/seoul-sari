@@ -44,6 +44,7 @@ from sari.model.dataset import (
     month_label,
     rate_band,
     rates_as_of,
+    require_rates,
     split,
     split_periods,
 )
@@ -260,6 +261,7 @@ def evaluate(
     window = _train_window(frame, periods)
     _require_every_month(window, periods.test_end)
     train, test = split(window, periods)
+    require_rates(pd.concat([train, test]))
     gate = test.loc[test["building_key"].notna()]
     if len(gate) < MIN_TEST_ROWS:
         raise ValueError(f"결정에 쓸 시험 건수 {len(gate)}가 {MIN_TEST_ROWS}보다 적다")
@@ -352,6 +354,25 @@ def _contract_rate_months(full: pd.DataFrame) -> dict[str, str]:
     return {"first": month_label(int(months.min())), "last": month_label(int(months.max()))}
 
 
+def _without_code(evaluation_json: bytes) -> dict[str, object]:
+    report = json.loads(evaluation_json)
+    report.pop("code", None)
+    return report
+
+
+def _same_content(folder: Path, files: dict[str, bytes]) -> bool:
+    """예측 파일과 보고서(코드 버전 제외)가 같은지. 이전 파일은 manifest sha256으로 확인한다."""
+    old = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))["files"]
+    if set(old) != set(files):
+        return False
+    stored = {name: (folder / name).read_bytes() for name in old}
+    if any(hashlib.sha256(data).hexdigest() != old[n] for n, data in stored.items()):
+        return False  # 폴더가 manifest와 어긋났다. 같은 내용으로 보지 않는다
+    return stored["predictions.csv"] == files["predictions.csv"] and _without_code(
+        stored["evaluation.json"]
+    ) == _without_code(files["evaluation.json"])
+
+
 def export(
     frame: pd.DataFrame,
     as_of: date,
@@ -370,6 +391,7 @@ def export(
     """
     result = evaluate(frame, as_of, config, rates=rates)
     full = _recent(frame, result.periods.test_end)
+    require_rates(full)
     grid = _grid(full, as_of)
     if grid.empty:
         raise ValueError("내보낼 건물 × 면적 구간이 없다. 최근 12개월 계약·건물 키를 확인한다")
@@ -382,10 +404,13 @@ def export(
         raw, level = baseline.predict(grid, clip=False), baseline.levels(grid)
     if not np.isfinite(raw).all():
         raise ValueError(f"예측에 유한값이 아닌 값이 {int((~np.isfinite(raw)).sum())}개 있다")
+    rent = np.round(np.clip(raw, 0, None), 1)
+    # 0 이하라 잘렸거나 반올림해 0.0으로 보이는 행. 월세 계약에서 나올 수 없는 값이다.
+    extrapolated = rent <= 0
     out = grid.assign(
-        rent_pred_man=np.round(np.clip(raw, 0, None), 1),
+        rent_pred_man=rent,
         source=result.decision,
-        extrapolated=raw <= 0,
+        extrapolated=extrapolated,
         baseline_level=level,
     )
     csv = out.loc[:, list(EXPORT_COLUMNS)].to_csv(index=False, lineterminator="\n")
@@ -401,7 +426,7 @@ def export(
             "export_baseline_months": baseline.rate_months if baseline else None,
         },
         "building_match": building_match(full),
-        "extrapolated_rows": int((raw <= 0).sum()),
+        "extrapolated_rows": int(extrapolated.sum()),
         "code": code_version(),
         "versions": {
             "sklearn": sklearn.__version__,
@@ -415,9 +440,8 @@ def export(
     }
     folder = root / "derived" / SOURCE / as_of.isoformat()
     if (folder / MANIFEST).exists():
-        old = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))["files"]
-        if old == {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}:
-            return folder
+        if _same_content(folder, files):
+            return folder  # 코드 버전만 다르면 같은 내보내기다(덮어쓰지 않는다)
         if not force:
             raise FileExistsError(f"{folder}에 다른 예측이 있다. 바꾸려면 --force")
     return write_snapshot(
@@ -460,8 +484,10 @@ def main(argv: list[str] | None = None) -> None:
         # 모델만 학습해 학습 적합도와 시험 기간 지표를 보인다(결정·내보내기는 evaluate·export).
         periods = split_periods(args.as_of)
         train, test = split(_train_window(frame, periods), periods)
+        require_rates(pd.concat([train, test]))
         model = fit_model(train, config)
         fit = metrics(train[TARGET].to_numpy(dtype="float64"), predict_model(model, train))
+        test = test.loc[test["building_key"].notna()]  # evaluate의 결정 모집단과 같다
         held_out = metrics(test[TARGET].to_numpy(dtype="float64"), predict_model(model, test))
         summary = {
             "train_end": periods.train_end,

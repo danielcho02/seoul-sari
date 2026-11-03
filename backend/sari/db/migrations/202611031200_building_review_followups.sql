@@ -20,6 +20,9 @@ WHERE graph_sha256 IS NULL;
 -- 그래도 모르는 점수는 어느 그래프 값인지 보장할 수 없다. 파생값이라 지우고 다음 점수 계산
 -- (buildings load)이 다시 만든다. 그 사이 보고서의 points_missing이 센다.
 DELETE FROM building_score WHERE graph_sha256 IS NULL;
+-- 점수 행이 없는 건물의 역 도보는 열을 지우면 어느 그래프 값인지 알 수 없다. 함께 지운다.
+DELETE FROM building_station_walk w
+WHERE NOT EXISTS (SELECT 1 FROM building_score s WHERE s.building_key = w.building_key);
 
 ALTER TABLE building_score ALTER COLUMN graph_sha256 SET NOT NULL;
 ALTER TABLE building_station_walk DROP COLUMN graph_sha256;

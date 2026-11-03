@@ -45,6 +45,7 @@ from sari.commute.graph import Graph, load_graph
 from sari.data.adm_dong import LoadHeldError
 from sari.data.amenity import CATEGORIES
 from sari.data.apartments import MAX_BAD_SHARE, load_apartments
+from sari.data.apartments import SOURCE as APT_SOURCE
 from sari.data.guard import UnitPlan, plan_unit_replacements
 from sari.data.jibun import (
     TYPE_CODES,
@@ -282,29 +283,46 @@ FROM (
   HAVING count(*) >= %(min_n)s  -- 1건의 "중앙값"은 보이지 않는다
 ) agg
 """
-# 유형별 체크섬: 건물 열과 그 건물의 통계 행. 열마다 quote_nullable(= coalesce(quote_literal(x),
-# 'NULL'))이라 concat_ws처럼 NULL을 건너뛰어 다른 행이 같은 문자열이 되지 않는다.
+# 유형별 체크섬: 건물 열과 그 건물의 통계 행·후보 동. 열마다 quote_nullable(= coalesce(
+# quote_literal(x), 'NULL'))이라 concat_ws처럼 NULL을 건너뛰어 다른 행이 같은 문자열이 되지 않는다.
+# 날짜는 to_char로 써서 세션 DateStyle과 무관하다.
 _CHECKSUMS = """
 SELECT b.housing_type, count(*),
        md5(string_agg(concat_ws('|', quote_nullable(b.building_key), quote_nullable(b.display_name),
                                 quote_nullable(b.adm_cd10), quote_nullable(b.adm_source),
                                 quote_nullable(ST_AsText(b.geom)), quote_nullable(b.match_method),
                                 quote_nullable(b.match_confidence), quote_nullable(b.match_miss),
-                                quote_nullable(st.stats)), ',' ORDER BY b.building_key))
+                                quote_nullable(st.stats), quote_nullable(bd.dongs)),
+                      ',' ORDER BY b.building_key))
 FROM building b
 LEFT JOIN LATERAL (
   SELECT string_agg(concat_ws('|', quote_nullable(s.area_band), quote_nullable(s.rent_p25),
                               quote_nullable(s.rent_p50), quote_nullable(s.rent_p75),
                               quote_nullable(s.deposit_p25), quote_nullable(s.deposit_p50),
                               quote_nullable(s.deposit_p75), quote_nullable(s.n),
-                              quote_nullable(s.latest_contract), quote_nullable(s.build_year),
-                              quote_nullable(s.period_start), quote_nullable(s.period_end)),
+                              quote_nullable(to_char(s.latest_contract, 'YYYY-MM-DD')),
+                              quote_nullable(s.build_year),
+                              quote_nullable(to_char(s.period_start, 'YYYY-MM-DD')),
+                              quote_nullable(to_char(s.period_end, 'YYYY-MM-DD'))),
                     ';' ORDER BY s.area_band) AS stats
   FROM building_stats s WHERE s.building_key = b.building_key
 ) st ON true
+LEFT JOIN LATERAL (
+  SELECT string_agg(d.adm_cd10, ';' ORDER BY d.adm_cd10) AS dongs
+  FROM building_dong d WHERE d.building_key = b.building_key
+) bd ON true
 WHERE b.housing_type = ANY(%s) GROUP BY b.housing_type
 """
 _HIGH_WATER = "SELECT unit, greatest(row_count, max_row_count) FROM load_unit WHERE source = %s"
+_APT_CHECKSUM = "SELECT checksum FROM load_unit WHERE source = 'seoul-apt' AND unit = 'all'"
+# 아파트 건물 단위의 snapshot에 적힌 단지 체크섬이 지금 단지 목록과 다르면 건물 좌표가 낡았다.
+_APARTMENTS_STALE = """
+SELECT EXISTS (
+  SELECT 1 FROM load_unit a JOIN load_unit b ON b.source = 'building' AND b.unit = '아파트'
+  WHERE a.source = 'seoul-apt' AND a.unit = 'all'
+    AND right(b.snapshot, length(a.checksum) + 1) <> ' ' || a.checksum
+)
+"""
 _UPSERT_UNIT = """
 INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)
 VALUES (%s, %s, %s, %s, %s, %s)
@@ -376,7 +394,10 @@ def _replace_types(
     conn.execute(_INSERT_BUILDINGS, {"multi_m": MULTI_COMPLEX_MAX_M})
     conn.execute(_INSERT_DONGS, {"types": plan.replace})
     conn.execute(_INSERT_STATS, {"start": period[0], "end": period[1], "min_n": min_contracts})
-    snapshot = f"rent_stats {period[0]}~{period[1]}"
+    # 아파트 좌표를 붙인 단지 목록(apartments 체크섬)을 남긴다. 단지만 바뀌고 건물 적재가
+    # 실패·보류되면 보고서가 apartments_stale로 알린다.
+    apt = conn.execute(_APT_CHECKSUM).fetchone()
+    snapshot = f"rent_stats {period[0]}~{period[1]}; {APT_SOURCE} {apt[0] if apt else '-'}"
     for htype, count, checksum in conn.execute(_CHECKSUMS, (plan.replace,)).fetchall():
         conn.execute(_UPSERT_UNIT, (SOURCE, htype, count, count, checksum, snapshot))
     return plan
@@ -608,6 +629,8 @@ class BuildingReport:
     adm_source: dict[str, int]
     complex_status: dict[str, int]  # OA-15818 단지 상태 → 수(no_jibun은 건너뛴 단지)
     points_missing: int  # 좌표가 있는데 역 도보나 점수가 없는 건물
+    # 단지 목록이 아파트 건물 적재 뒤에 바뀌었다(건물 적재가 실패·보류). 다시 load를 돌린다
+    apartments_stale: bool
 
 
 def _counts(conn: psycopg.Connection, query: LiteralString) -> dict[str, int]:
@@ -641,6 +664,7 @@ def building_report(conn: psycopg.Connection) -> BuildingReport:
         adm_source=_counts(conn, "SELECT adm_source, count(*) FROM building GROUP BY 1"),
         complex_status=_counts(conn, "SELECT status, count(*) FROM apt_complex GROUP BY 1"),
         points_missing=missing,
+        apartments_stale=bool(fetch_one(conn, _APARTMENTS_STALE)[0]),
     )
 
 
@@ -667,6 +691,8 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
         # 맞는지). 규칙을 한 곳에 두려고 같은 함수를 부른다.
         score_points(conn, [], station_points(graph))
     held: list[LoadHeldError] = []
+    # 단지를 바꾼 뒤 건물 적재가 실패하면 건물 좌표가 낡는다. 다음 load가 고칠 때까지 report의
+    # apartments_stale이 True이고, load는 그 상태로 끝나면 실패한다.
     try:
         load_apartments(conn, args.apt, max_bad_share=args.max_bad_share, buildings_follow=True)
     except LoadHeldError as e:  # 직전 단지 목록으로 계속한다
@@ -697,6 +723,8 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
             f"아파트 좌표 매칭률 {shown}이 목표 {APT_MATCH_TARGET:.0%} 밑이다"
             " (apartment_misses를 확인하고, 받아들이면 --allow-low-match)"
         )
+    if report.apartments_stale:
+        problems.append("단지 목록이 아파트 건물보다 새롭다(apartments_stale). load를 다시 돌린다")
     if report.points_missing:
         problems.append(f"좌표는 있는데 점수가 빠진 건물 points_missing={report.points_missing}")
     if problems:

@@ -884,7 +884,11 @@ def test_graph_version_migration_keeps_existing_points(empty_db, tmp_path):
     with psycopg.connect(empty_db) as c:
         apply_migrations(c, older)
         seed_dongs(c)
-        for key, main in (("1111010200108570000-apt", 857), ("1111010200108580000-apt", 858)):
+        for key, main in (
+            ("1111010200108570000-apt", 857),
+            ("1111010200108580000-apt", 858),
+            ("1111010200108590000-apt", 859),
+        ):
             c.execute(
                 "INSERT INTO building VALUES (%s, %s, false, %s, 0, '아파트', 'x', %s,"
                 " 'beop_map_unique', ST_SetSRID(ST_MakePoint(126.995, 37.575), 4326),"
@@ -894,7 +898,8 @@ def test_graph_version_migration_keeps_existing_points(empty_db, tmp_path):
         c.execute(
             "INSERT INTO building_station_walk VALUES"
             " ('1111010200108570000-apt', 1, 'S1', 3, 0.2, 'abc'),"
-            " ('1111010200108570000-apt', 2, 'S2', 5, 0.3, 'abc')"
+            " ('1111010200108570000-apt', 2, 'S2', 5, 0.3, 'abc'),"
+            " ('1111010200108590000-apt', 1, 'S1', 3, 0.2, 'abc')"  # 점수 행이 없다
         )
         c.execute(
             "INSERT INTO building_score (building_key, amenity_counts, transit_inputs,"
@@ -906,4 +911,62 @@ def test_graph_version_migration_keeps_existing_points(empty_db, tmp_path):
         assert apply_migrations(c) == [FOLLOWUP_MIGRATION]
         rows = c.execute("SELECT building_key, graph_sha256 FROM building_score").fetchall()
         assert rows == [("1111010200108570000-apt", "abc")]
+        # 버전을 알 수 없게 된 역 도보(점수 행이 없는 건물)도 지운다
         assert _count(c, "building_station_walk") == 2
+
+
+def test_report_flags_apartment_buildings_built_from_an_older_complex_list(world, tmp_path):
+    # 리뷰 후속: buildings load가 단지를 바꾼 뒤 건물 적재가 실패·보류되면 건물 좌표가 낡는다.
+    _load(world)
+    assert building_report(world.conn).apartments_stale is False
+
+    moved = [
+        r | {"XCRD": "127.0031"} if r["APT_CD"] == "A10000001" else r for r in world_complexes()
+    ]
+    world.conn.commit()
+    load_apartments(
+        world.conn, apt_snapshot(tmp_path / "moved", moved), max_bad_share=0.5,
+        buildings_follow=True,
+    )  # fmt: skip
+    assert building_report(world.conn).apartments_stale is True
+
+    _load(world)
+    assert building_report(world.conn).apartments_stale is False
+
+
+def test_cli_load_fails_while_apartment_buildings_are_stale(cli_world, monkeypatch):
+    world, graph = cli_world
+
+    def broken(*args, **kwargs):
+        raise buildings.BuildingLoadError("empty_type", "건물 적재 실패")
+
+    _cli_load(world, graph)
+    monkeypatch.setattr(buildings, "load_buildings", broken)
+    moved = [
+        r | {"XCRD": "127.0031"} if r["APT_CD"] == "A10000001" else r for r in world_complexes()
+    ]
+    world.apt = apt_snapshot(world.tmp / "moved", moved)
+    with pytest.raises(ValueError, match="건물 적재 실패"):
+        _cli_load(world, graph)
+    monkeypatch.undo()
+    monkeypatch.setenv("DATABASE_URL", world.dsn)
+
+    assert building_report(world.conn).apartments_stale is True
+
+
+def test_checksum_covers_candidate_dongs(world):
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute(
+        "DELETE FROM building_dong WHERE building_key = %s AND adm_cd10 = %s", (O1, NA)
+    )
+
+    assert _checksums(world.conn)["오피스텔"] != before["오피스텔"]
+
+
+def test_checksum_ignores_the_session_date_style(world):
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute("SET DateStyle = 'SQL, DMY'")
+
+    assert _checksums(world.conn) == before
