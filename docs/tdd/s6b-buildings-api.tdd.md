@@ -34,13 +34,13 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 ## 4. 계산
 
 1. **대상 동 확인**: 형식(`^11\d{8}$`, 1~10개, 중복 없음)은 Pydantic이, `adm_dong`에 있는지는 읽기 전용 연결에서 확인한다. 없는 코드는 같은 봉투 422(`fields: ["adm_cd10s.<위치>"]`)다.
-2. **후보 읽기**: `building_dong_adm_idx`로 대상 동의 건물 키만 읽고(Index Only Scan), 건물·요청 면적 구간 통계·도보·점수는 기본 키로 붙인다. 도보(`building_station_walk`)는 `graph_sha256`이 지금 그래프 파일과 같을 때만 쓴다.
+2. **후보 읽기**: `building_dong_adm_idx`로 대상 동의 건물 키만 읽고(Index Only Scan), 건물·요청 면적 구간 통계·도보·점수는 기본 키로 붙인다. 도보(`building_station_walk`)와 건물 점수(`building_score`)는 같은 트랜잭션에서 함께 쓰이므로 그래프 버전은 `building_score.graph_sha256` 하나다(#51). 이 값이 지금 그래프 파일과 같을 때만 둘 다 쓴다. NULL·불일치·점수 행 없음이면 둘 다 동 기준이다.
 3. **통근(D1)**: 대상 동 대표점과 "좌표 + 지금 그래프 도보"가 있는 건물을 한 번의 역방향 다익스트라(S2 `commute_minutes`)로 같이 계산한다. 건물은 `basis = building`, 나머지(오피스텔·연립다세대, 좌표 없는 아파트, 예전 그래프 도보)는 그 동 대표점 값으로 `basis = dong`이다. 예전 그래프 도보가 있으면 건물 수를 경고 로그로 남긴다.
 4. **하드 필터 퍼널**: 요청 유형(D2 세 유형) → 요청 `area_band` 통계가 있음(선호 면적) → 최근 12개월 월세 중앙값 ≤ 최대 월세이고 보증금 중앙값 ≤ 최대 보증금 → `min_build_year` 이상(값이 있으면 건축연도 모름도 뺀다) → 통근 ≤ 최대 통근(닿지 않음 제외). 단계마다 남은 수가 `funnel`이다.
 5. **모자란 동**: 후보가 `MIN_CANDIDATES = 5` 미만이면 처음으로 5 밑이 된 단계(`FEW_BUILDINGS`·`FEW_IN_AREA_BAND`·`FEW_IN_BUDGET`·`FEW_IN_BUILD_YEAR`·`FEW_IN_COMMUTE`)를 붙인다. 요청 유형이 단독다가구뿐이면 `NO_BUILDING_TYPE`이고 동 시세는 단독다가구로 보인다(D2).
-6. **점수**: 같은 요청의 모든 후보 건물 안 중간 순위 백분위(S4와 같다). 주거비 = 환산월세(월세 중앙값 + 보증금 중앙값 × 전환율 / 12, 전환율이 없으면 월세 중앙값)가 낮을수록, 통근 = 짧을수록, 교통·생활편의 = 건물 기준이면 `building_score`, 아니면 `dong_score`(모르면 null → 총점에 50). 동 안에서 점수 순, 같으면 건물 키 순, 동마다 `limit`개.
+6. **점수**: 같은 요청의 모든 후보 건물 안 중간 순위 백분위(S4와 같다). 주거비 = 환산월세(월세 중앙값 + 보증금 중앙값 × 전환율 / 12, 전환율이 없으면 월세 중앙값)가 낮을수록, 통근 = 짧을수록, 교통·생활편의 = 건물 기준(위 2의 그래프 버전이 맞을 때)이면 `building_score`, 아니면 `dong_score`(모르면 null → 총점에 50). 동 안에서 점수 순, 같으면 건물 키 순, 동마다 `limit`개.
 7. **표본**: 건물 통계 표본이 `SMALL_SAMPLE = 10` 미만이면 `small_sample`이고, 이유 문장에 같은 유형·면적 구간의 동 시세(S1b `rent_stats`, 대체 수준이 구·서울이면 "구 시세"·"서울 시세")를 함께 적는다.
-8. **예상 월세**: `SARI_RENT_MODEL_DIR`(S7a `derived/rent-model/<수집일>/`)가 있으면 처음 쓸 때 읽어 둔다. 건물 × 요청 구간 예측이 있으면 `source = model | baseline`과 보증금 단계 5개, 없으면 `recent_median`(최근 중앙값 한 단계)이다. S7a 키에는 산 여부가 없어 산 지번 건물에는 붙이지 않는다. 파일이 없거나 깨지면(sha256·열·출처·숫자) 오류 로그를 남기고 모두 `recent_median`으로 답한다(`meta.sources.rent_model = null`).
+8. **예상 월세**: `SARI_RENT_MODEL_DIR`(S7a `derived/rent-model/<수집일>/`)가 있으면 처음 쓸 때 읽어 둔다. 건물 × 요청 구간 예측이 있으면 `source = model | baseline`과 보증금 단계 5개, 없으면 `recent_median`(최근 중앙값 한 단계)이다. S7a 키에는 산 여부가 없어 산 지번 건물에는 붙이지 않는다. 내보내기는 열 이름으로 읽어 7열·9열(S7a `extrapolated`·`baseline_level`)을 모두 받고, `extrapolated` 단계와 0만원 예측은 건너뛴다(남는 단계가 없으면 `recent_median`). 파일이 없거나 깨지면(sha256·열·출처·숫자) 오류 로그를 남기고 모두 `recent_median`으로 답한다(`meta.sources.rent_model = null`). 상태는 `meta.sources.rent_model_status`(`ok`·`not_configured`·`unavailable`)로 구분한다.
 9. **지도 핀(규칙 1)**: 서버는 지오코딩하지 않는다. 저장된 좌표(`location`, 아파트만)와 지번 주소(`address`, 우리 데이터로 만든 문자열)만 준다. 좌표 없는 건물의 핀은 S6b 화면이 브라우저에서 카카오 JS SDK로 그때그때 찍는다.
 
 ## 5. 수락 기준 ↔ 테스트
