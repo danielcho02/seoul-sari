@@ -136,6 +136,11 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
 - 로그에 `받음: 파일 N개, …바이트, manifest 행 N` → 적재기 결과(행 수·교체·보류 단위) → `적재 끝`이 차례로 남는다.
 - `ExistingDataBucket`으로 배포했다면 트리거(버킷 알림)가 CloudFormation 밖에 있다. 알림이 옛 함수를 가리키면 **조용히 실패한다**(Lambda 호출·알람·DLQ 모두 없음). 그래서 manifest를 올릴 때마다 몇 분 안에 `aws logs tail`에 `적재 끝`이 남는지 본다. 안 남으면 `aws s3api get-bucket-notification-configuration --bucket <DataBucketName>`의 `LambdaFunctionArn`과 `aws lambda get-function --function-name <LoadFunctionName> --query Configuration.FunctionArn`을 비교하고, 다르면 4장의 알림 명령을 다시 돌린다.
 - 순서: `admdongkor` → `kikmix` → 나머지(`seoul-rent`, `sbiz_store`, `seoul_bus_stop`). S3 이벤트는 순서를 보장하지 않으므로 앞 적재의 `적재 끝`을 본 뒤 다음을 올린다. 스냅샷은 하나씩 올린다. 기본 배포(`LoaderReservedConcurrency=off`)에서는 이 순서가 유일한 직렬 통제다. 둘을 한꺼번에 올리면 `kikmix`가 `admdongkor`보다 먼저 돌 수 있다.
+- **건물 후보(S6a)는 행정동 다음이다.** 순서는 `admdongkor` → `kikmix` → `seoul-rent` → `python -m sari.data.buildings load`(단지 → 건물 → 역 도보·점수)다. 행정동을 다시 적재한 뒤에는 건물도 다시 적재한다(건물의 행정동·후보 동이 새 경계·매핑을 따르게).
+  - `building.adm_cd10`·`building_dong.adm_cd10`의 FK는 `ON DELETE` 없이(RESTRICT) 행정동을 가리킨다. 그래서 새 `admdongkor` 스냅샷에서 빠진 동을 건물이 아직 가리키면 행정동 적재가 FK 오류(`ForeignKeyViolation`)로 통째로 롤백된다.
+  - 그때는 건물 표를 비우고(`DELETE FROM building;` — 통계·후보 동·역 도보·점수는 CASCADE로 함께 지워진다. `DELETE FROM load_unit WHERE source = 'building';`도 함께) 행정동 → `kikmix` → 건물 순서로 다시 적재한다. 행정동 코드는 2026-07-01 기준으로 고정이라(데이터 규칙 3) 보통은 일어나지 않는다.
+  - 단지 목록(`apartments`)만 따로 적재하지 않는다. 아파트 건물이 있으면 `load_apartments`가 `stale_buildings`로 거부한다(건물 좌표가 예전 단지 기준으로 남는다). 늘 `buildings load`로 돌린다.
+  - 큰 실행(예: `--min-contracts 1`) 뒤 보통 적재가 유형별 급감 가드에 계속 보류되면, 원인을 확인한 뒤 한 번만 `--reset-high-water`를 붙여 최고 후보 수를 이번 값으로 다시 잡는다.
 - 지하철 그래프 원천 4개(`seoul-station-master` 등)도 같은 규칙으로 보관한다. 적재 Lambda는 받지 않고 건너뛴다(그래프 파일은 로컬 `python -m sari.commute.build`).
 - 적재는 멱등이다. 같은 스냅샷을 다시 넣으려면 `manifest.json`만 다시 올린다.
 - 크기: 메모리 3008MB(`LoaderMemorySize`), `/tmp` 2048MB, 시간 제한 900초. 적재기마다 근거가 다르다.

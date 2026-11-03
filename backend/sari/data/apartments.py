@@ -107,7 +107,7 @@ def parse_complex(raw: Mapping[str, object]) -> Complex:
 class AptLoadError(ValueError):
     """스냅샷이나 해석 결과를 믿을 수 없어 아무것도 쓰지 않았다.
 
-    code: total_mismatch | bad_share | empty
+    code: total_mismatch | bad_share | empty | stale_buildings
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -181,11 +181,19 @@ ON CONFLICT (source, unit) DO UPDATE SET
   snapshot = EXCLUDED.snapshot,
   loaded_at = now()
 """
+# 열마다 quote_nullable(= coalesce(quote_literal(x), 'NULL')): concat_ws처럼 NULL을 건너뛰지 않아
+# (본번 5, 부번 NULL)과 (NULL, 5)가 다르고, 값 안의 구분자도 따옴표 안에 갇힌다. 모든 열을 넣는다.
 _CHECKSUM = """
-SELECT md5(string_agg(concat_ws('|', apt_cd, name, beop_cd10, san, main_no, sub_no,
-                                 ST_AsText(geom), status), ',' ORDER BY apt_cd))
+SELECT md5(string_agg(concat_ws('|', quote_nullable(apt_cd), quote_nullable(name),
+                                 quote_nullable(sgg_name), quote_nullable(emd_name),
+                                 quote_nullable(address), quote_nullable(beop_cd10),
+                                 quote_nullable(san), quote_nullable(main_no),
+                                 quote_nullable(sub_no), quote_nullable(ST_AsText(geom)),
+                                 quote_nullable(status)), ',' ORDER BY apt_cd))
 FROM apt_complex
 """
+# 아파트 건물 후보가 좌표를 받은 뒤 단지만 바꾸면 building.geom이 예전 단지 기준으로 남는다.
+_HAS_APT_BUILDINGS = "SELECT EXISTS (SELECT 1 FROM building WHERE housing_type = '아파트')"
 
 
 def _stage(conn: psycopg.Connection, complexes: list[Complex]) -> None:
@@ -213,15 +221,25 @@ def _stage(conn: psycopg.Connection, complexes: list[Complex]) -> None:
     conn.execute(
         "UPDATE s6a_apt SET status = 'unknown_dong' WHERE status = 'ok' AND beop_cd10 IS NULL"
     )
+    # 임시 표는 autovacuum이 보지 않는다. 행 수를 모르는 채로 조인 계획을 세우지 않게 한다.
+    conn.execute("ANALYZE s6a_apt")
 
 
 def load_apartments(
-    conn: psycopg.Connection, snapshot_dir: Path, *, max_bad_share: float = MAX_BAD_SHARE
+    conn: psycopg.Connection,
+    snapshot_dir: Path,
+    *,
+    max_bad_share: float = MAX_BAD_SHARE,
+    buildings_follow: bool = False,
 ) -> AptLoadResult:
     """OA-15818 스냅샷으로 apt_complex를 통째로 바꾼다(한 트랜잭션, 멱등).
 
     좌표·법정동을 못 찾은 단지가 한도를 넘으면 AptLoadError(bad_share), 단지 수가 최고 기록의
     절반 밑이면 LoadHeldError를 내고 아무것도 바꾸지 않는다.
+
+    building에 아파트 후보가 이미 있으면 단지만 바꿀 때 building.geom이 예전 단지 기준으로 남는다.
+    그래서 buildings_follow=True(건물 재적재가 바로 뒤따른다, `buildings load`가 그렇게 부른다)가
+    아니면 AptLoadError(stale_buildings)로 아무것도 바꾸지 않는다.
     """
     if not 0 <= max_bad_share <= 1:
         raise ValueError(f"max_bad_share는 0~1이어야 한다: {max_bad_share}")
@@ -244,6 +262,12 @@ def load_apartments(
     snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
+        if not buildings_follow and fetch_one(conn, _HAS_APT_BUILDINGS)[0]:
+            raise AptLoadError(
+                "stale_buildings",
+                "아파트 건물 후보가 있어 단지만 바꾸면 건물 좌표가 낡는다."
+                " `python -m sari.data.buildings load`(단지 → 건물 → 점수)로 적재한다",
+            )
         _stage(conn, list(complexes.values()))
         statuses = dict(conn.execute("SELECT status, count(*) FROM s6a_apt GROUP BY 1").fetchall())
         bad = statuses.get("bad_coord", 0) + statuses.get("unknown_dong", 0)
