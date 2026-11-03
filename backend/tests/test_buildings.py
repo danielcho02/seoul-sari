@@ -853,6 +853,17 @@ def test_checksum_covers_building_stats(world):
     assert after["연립다세대"] == before["연립다세대"]
 
 
+def test_checksum_covers_the_stats_area(world):
+    # 적대 리뷰 X5: S6b가 더한 전용면적 중앙값만 바뀐 재적재도 체크섬이 바뀐다.
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute(
+        "UPDATE building_stats SET area_m2_p50 = area_m2_p50 + 1 WHERE building_key = %s", (A2,)
+    )
+
+    assert _checksums(world.conn)["아파트"] != before["아파트"]
+
+
 def test_apartments_alone_refuse_to_leave_building_points_stale(world):
     # LOW 13: 아파트 건물이 있는데 단지만 바꾸면 building.geom이 예전 단지 기준으로 남는다.
     _load(world)
@@ -926,7 +937,8 @@ def test_graph_version_migration_keeps_existing_points(empty_db, tmp_path):
         )
         c.commit()
 
-        assert apply_migrations(c) == [FOLLOWUP_MIGRATION]
+        later = sorted(p.name for p in MIGRATIONS_DIR.glob("*.sql") if p.name >= FOLLOWUP_MIGRATION)
+        assert apply_migrations(c) == later  # 뒤에 붙는 마이그레이션(S6b 등)까지
         rows = c.execute("SELECT building_key, graph_sha256 FROM building_score").fetchall()
         assert rows == [("1111010200108570000-apt", "abc")]
         # 버전을 알 수 없게 된 역 도보(점수 행이 없는 건물)도 지운다

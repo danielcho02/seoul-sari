@@ -67,7 +67,7 @@ router = APIRouter()
 class CommuteData:
     graph: Graph
     dongs: dict[str, DongWalk]
-    # 그래프 파일 sha256. S6b는 building_station_walk.graph_sha256이 이 값과 같은 건물만 건물
+    # 그래프 파일 sha256. S6b는 building_score.graph_sha256이 이 값과 같은 건물만 건물
     # 기준으로 계산한다(None이면 모든 건물이 동 기준).
     graph_sha256: str | None = None
 

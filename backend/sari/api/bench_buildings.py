@@ -48,10 +48,10 @@ _STATS_COLS = (
     "deposit_p75", "n", "latest_contract", "build_year", "period_start", "period_end",
     "area_m2_p50",
 )  # fmt: skip
-_WALK_COLS = ("building_key", "rank", "station_id", "walk_min", "straight_km", "graph_sha256")
+_WALK_COLS = ("building_key", "rank", "station_id", "walk_min", "straight_km")
 _SCORE_COLS = (
     "building_key", "amenity_score", "transit_score", "amenity_counts", "transit_inputs",
-    "inputs_version",
+    "inputs_version", "graph_sha256",
 )  # fmt: skip
 
 
@@ -107,12 +107,12 @@ def seed_buildings(
     walks = dong_station_walk(points, graph.stations.values())
     walk_rows = [
         (key, rank, sid, minutes,
-         haversine_km(w.lat, w.lng, graph.stations[sid].lat, graph.stations[sid].lng), GRAPH_SHA)
+         haversine_km(w.lat, w.lng, graph.stations[sid].lat, graph.stations[sid].lng))
         for key, w in walks.items()
         for rank, (sid, minutes) in enumerate(w.stations, 1)
     ]  # fmt: skip
     scores = [
-        (key, rng.uniform(0, 100), rng.uniform(0, 100), '{"cafe": 5}', "{}", "bench")
+        (key, rng.uniform(0, 100), rng.uniform(0, 100), '{"cafe": 5}', "{}", "bench", GRAPH_SHA)
         for key in points
     ]
     _copy(conn, "building", _BUILDING_COLS, buildings)
