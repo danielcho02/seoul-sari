@@ -1,5 +1,4 @@
 // 자동 생성 파일 — 고치지 않는다. `npm run gen:api`가 docs/api/openapi.json(S4 계약)에서 만든다.
-/* eslint-disable */
 export interface paths {
     "/health": {
         parameters: {

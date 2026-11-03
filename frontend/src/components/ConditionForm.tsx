@@ -13,6 +13,8 @@ interface Props {
   // steps: 첫 화면(모바일은 한 단계씩, 데스크톱은 한 장에 모두). sheet: 결과 화면의 조건 시트.
   mode?: 'steps' | 'sheet'
   submitLabel?: string
+  // API가 422로 거절한 칸(fieldErrorsFromApi). 칸 오류처럼 보이고, 그 칸을 고치거나 다시 제출하면 사라진다.
+  serverErrors?: FieldErrors
 }
 
 // 단계 제목은 칸 이름과 겹치지 않게 짧은 질문·묶음 이름으로 둔다.
@@ -31,15 +33,24 @@ const AREA_BANDS: readonly { value: AreaBand; label: string }[] = [
 // 화면에는 짧은 이름만, 스크린 리더에는 단위까지 읽힌다.
 const sr = (text: string) => <span className="sr-only">{text}</span>
 
-export default function ConditionForm({ values, onChange, onSubmit, busy, mode = 'steps', submitLabel = '동네 찾기' }: Props) {
+export default function ConditionForm({ values, onChange, onSubmit, busy, mode = 'steps', submitLabel = '동네 찾기', serverErrors }: Props) {
   const id = useId()
   const form = useRef<HTMLFormElement>(null)
-  const [errors, setErrors] = useState<FieldErrors>({})
-  const [step, setStep] = useState(0)
-  const [customOpen, setCustomOpen] = useState(false)
+  // 서버가 거절한 칸이 있으면 그 칸의 오류를 띄우고, 그 단계에서 그 칸에 초점을 주며 연다.
+  const firstServerField = FIELD_ORDER.find((f) => serverErrors?.[f])
+  const [errors, setErrors] = useState<FieldErrors>(() => serverErrors ?? {})
+  const [step, setStep] = useState(() => (firstServerField ? stepOf(firstServerField) : 0))
+  const [customOpen, setCustomOpen] = useState(() => !!serverErrors?.weights)
   const [moreOpen, setMoreOpen] = useState(false)
+  // 시트가 열린 채 고친 조건이 422로 돌아오면 그때 받은 칸 오류를 더한다(초점은 사용자가 있던 칸에 둔다).
+  const [seenServerErrors, setSeenServerErrors] = useState(serverErrors)
+  if (serverErrors !== seenServerErrors) {
+    setSeenServerErrors(serverErrors)
+    if (serverErrors) setErrors((e) => ({ ...e, ...serverErrors }))
+    if (serverErrors?.weights) setCustomOpen(true)
+  }
   // 단계가 바뀐 뒤 그 단계(또는 오류 칸)로 초점을 옮긴다. 모바일에서 숨은 단계는 바뀐 다음에야 초점을 받을 수 있다.
-  const focusNext = useRef<string | null>(null)
+  const focusNext = useRef<string | null>(firstServerField ?? null)
   const destinationRef = useRef<HTMLInputElement | HTMLSelectElement>(null)
   const depositRef = useRef<HTMLInputElement>(null)
   const rentRef = useRef<HTMLInputElement>(null)
