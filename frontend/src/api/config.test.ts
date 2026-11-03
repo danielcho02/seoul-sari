@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest'
+import { apiBaseUrl, clientMode, pickClient } from './config'
+import { mockClient } from './mockClient'
+
+describe('API configuration from VITE_API_ variables', () => {
+  it('defaults to the mock client so the README runbook keeps working without a backend', () => {
+    expect(clientMode({})).toBe('mock')
+    expect(clientMode({ VITE_API_MODE: '' })).toBe('mock')
+    expect(pickClient({})).toBe(mockClient)
+  })
+
+  it('uses the real client only for VITE_API_MODE=live (any case, spaces trimmed)', () => {
+    expect(clientMode({ VITE_API_MODE: 'live' })).toBe('live')
+    expect(clientMode({ VITE_API_MODE: ' LIVE ' })).toBe('live')
+    const live = pickClient({ VITE_API_MODE: 'live' })
+    expect(live).not.toBe(mockClient)
+    expect(live.isSample).toBe(false)
+  })
+
+  it('falls back to the mock for an unknown mode, where the sample banner makes it visible', () => {
+    expect(clientMode({ VITE_API_MODE: 'prod' })).toBe('mock')
+  })
+
+  it('trims trailing slashes from the base URL and keeps empty for the dev proxy', () => {
+    expect(apiBaseUrl({})).toBe('')
+    expect(apiBaseUrl({ VITE_API_BASE_URL: 'https://abc.execute-api.us-east-1.amazonaws.com//' })).toBe(
+      'https://abc.execute-api.us-east-1.amazonaws.com',
+    )
+  })
+})
