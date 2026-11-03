@@ -24,7 +24,7 @@ uv run python -m sari.data.buildings report
 - 통계: 건물 × 면적 구간별 월세·보증금 p25·p50·p75(`percentile_cont`, `rent_stats`와 같음), n, 최근 계약일, 건축연도(최빈값). 계약이 후보 기준(3건) 미만인 구간은 두지 않는다(1건의 "중앙값"을 보이지 않게). n은 표본 수일 뿐이고 인기 지표로 쓰지 않는다(데이터 규칙 4).
 - 좌표(D1): 아파트만, OA-15818의 같은 지번 `ok` 단지로 붙인다. 단지가 여럿이면 서로 200m 안일 때만 가운데 점을 쓴다(분양·임대 따로 등록된 단지). 그 점이 그 법정동의 행정동 폴리곤 안에 있어야 붙인다. 못 붙이면 `match_miss`에 사유(`no_complex`·`ambiguous_jibun`·`point_outside_beop`)를 남긴다.
 - 행정동: 법정동 매핑이 하나면 `beop_map_unique`, 여럿이면 아파트 좌표가 든 동(`point_in_polygon`), 좌표가 없으면 판정하지 않고(`shared_beop`, `adm_cd10` NULL) `building_dong`에 후보 동을 모두 둔다. S6b는 `building_dong`으로 대상 동의 건물을 고른다.
-- 역 도보·점수: 좌표가 있는 건물만 S2 `dong_station_walk`(가까운 역 k개, 도보 분, 직선 km)와 S3 `score_points`를 5,000개 이하 묶음마다 한 트랜잭션으로 계산해 `building_station_walk`·`building_score`에 저장한다(요청 중에 계산하지 않는다. 점당 계산 시간은 이번에 다시 재지 않았고, 5,000개 상한도 실측 근거가 아니라 한 트랜잭션을 짧게 두려는 값이다). 도보 분(`walk_min`)은 실제 보행 경로가 아니라 직선거리 × 우회계수 1.3 ÷ 4.5km/h로 낸 **추정값**이다(S2 `commute.params`). 마이그레이션 `202610192300`의 주석은 "S2와 같은 계산"이라고만 적었지만, 로컬 DB에 이미 적용됐을 수 있고 마이그레이션 실행기가 적용한 파일의 sha256을 검사하므로 주석은 고치지 않고 코드 docstring과 이 문서에 밝힌다. 건물 잠금(세션 advisory lock)을 쥐고 돌며, 묶음마다 그 건물의 값만 지우고 넣는다. 그래서 실행 중에도 빈 점수가 보이지 않고, 중간에 실패하면 남은 건물은 예전 값(`inputs_version`)을 유지한다. S6b API는 저장된 값만 읽고, `graph_sha256`이 지금 그래프와 다르면 쓰지 않는다. S6b가 건물별 통근을 계산할 때는 SQL로 후보(대상 동·예산·면적)를 먼저 좁힌 뒤 계산한다.
+- 역 도보·점수: 좌표가 있는 건물만 S2 `dong_station_walk`(가까운 역 k개, 도보 분, 직선 km)와 S3 `score_points`를 5,000개 이하 묶음마다 한 트랜잭션으로 계산해 `building_station_walk`·`building_score`에 저장한다(요청 중에 계산하지 않는다. 점당 계산 시간은 이번에 다시 재지 않았고, 5,000개 상한도 실측 근거가 아니라 한 트랜잭션을 짧게 두려는 값이다). 도보 분(`walk_min`)은 실제 보행 경로가 아니라 직선거리 × 우회계수 1.3 ÷ 4.5km/h로 낸 **추정값**이다(S2 `commute.params`). 마이그레이션 `202610192300`의 주석은 "S2와 같은 계산"이라고만 적었지만, 로컬 DB에 이미 적용됐을 수 있고 마이그레이션 실행기가 적용한 파일의 sha256을 검사하므로 주석은 고치지 않고 코드 docstring과 이 문서에 밝힌다. 건물 잠금(세션 advisory lock)을 쥐고 돌며, 묶음마다 그 건물의 값만 지우고 넣는다. 그래서 실행 중에도 빈 점수가 보이지 않고, 중간에 실패하면 남은 건물은 예전 값(`inputs_version`)을 유지한다. S6b API는 저장된 값만 읽고, `building_score.graph_sha256`이 지금 그래프와 다르면 그 건물의 역 도보·점수를 쓰지 않는다(처음에는 `building_station_walk` 행마다 있었으나 LOW 14로 옮겼다). S6b가 건물별 통근을 계산할 때는 SQL로 후보(대상 동·예산·면적)를 먼저 좁힌 뒤 계산한다.
 - 지번구분(산 여부): `rent_contract`에 열이 없다. 그래서 그 계약월을 적재한 원본 스냅샷(`load_unit.snapshot`)을 `--rent-raw` 아래에서 다시 읽고, S1b의 `natural_key`(지번구분이 해시에 들어 있다)로 찾는다. 못 찾으면 실패한다(산을 추측하지 않는다).
 
 ## 보장표
@@ -109,19 +109,19 @@ uv run python -m sari.data.buildings report
 ## 남은 일
 
 DB 리뷰에서 미룬 것:
-- MEDIUM 5: 유형별 최고 후보 수(high-water)를 되돌릴 방법이 없다. `--min-contracts 1` 같은 큰 실행 뒤에는 보통 적재가 계속 보류된다. `--reset-high-water`를 두거나 단위 이름에 기준을 넣는다(`아파트@3`).
-- MEDIUM 7: `building_dong_adm_idx`를 `(adm_cd10, building_key)`로 바꿔 S6b 조회가 힙을 읽지 않게 한다.
-- MEDIUM 8: 임시 표(`s6a_building`, `s6a_contract`, `s6a_apt`)를 채운 뒤 `ANALYZE`한다.
-- LOW 9: `building.adm_cd10` FK는 RESTRICT라 행정동을 지우는 재적재(adm_dong)가 막힐 수 있다. 행정동 적재 뒤 건물을 다시 적재한다는 순서를 운영 문서에 적는다.
-- LOW 10: `apt_complex_jibun_idx`는 약 2,900행이라 쓰이지 않는다. 지운다.
-- LOW 11: 동 경계선 위의 점은 `min(adm_cd10)`으로 정해진다(결정적이지만 임의).
-- LOW 12: 체크섬의 `concat_ws`가 NULL을 건너뛰어 겹칠 수 있고 `match_confidence`·통계가 빠졌다. `coalesce`로 바꾸고 열을 더한다.
-- LOW 13: `load_apartments`만 따로 돌리면 `building.geom`이 예전 단지 기준으로 남는다. `load`(단지 → 건물 → 점수 순서)로만 돌린다.
-- LOW 14: `graph_sha256`이 `building_station_walk` 행마다 반복된다(`building_score.inputs_version`에도 있다).
+- 처리됨(PR #51) MEDIUM 5: 유형별 최고 후보 수(high-water)를 되돌릴 방법이 없다. `--min-contracts 1` 같은 큰 실행 뒤에는 보통 적재가 계속 보류된다. `--reset-high-water`를 두거나 단위 이름에 기준을 넣는다(`아파트@3`). → `load --reset-high-water`(`load_buildings(reset_high_water=True)`): 같은 트랜잭션에서 건물 유형의 `load_unit` 기록을 지우고 이번 후보 수로 다시 시작한다. 테스트 `test_reset_high_water_lets_a_smaller_load_replace_and_restarts_the_record`, `test_cli_load_passes_reset_high_water`
+- (S6b PR에서) MEDIUM 7: `building_dong_adm_idx`를 `(adm_cd10, building_key)`로 바꿔 S6b 조회가 힙을 읽지 않게 한다.
+- 처리됨(PR #51) MEDIUM 8: 임시 표(`s6a_building`, `s6a_contract`, `s6a_apt`)를 채운 뒤 `ANALYZE`한다. 테스트 `test_staging_tables_are_analyzed_before_the_insert_joins`, `test_staging_table_is_analyzed`(reltuples가 -1이 아니다)
+- 처리됨(PR #51) LOW 9: `building.adm_cd10` FK는 RESTRICT라 행정동을 지우는 재적재(adm_dong)가 막힐 수 있다. 행정동 적재 뒤 건물을 다시 적재한다는 순서를 운영 문서에 적는다. → `docs/deploy.md` 5장(FK 오류 때 건물 표를 비우고 다시 적재하는 절차 포함)
+- 처리됨(PR #51) LOW 10: `apt_complex_jibun_idx`는 약 2,900행이라 쓰이지 않는다. 지운다. → 마이그레이션 `202611031200_building_review_followups.sql`, 테스트 `test_unused_apartment_jibun_index_is_dropped`
+- 처리됨(PR #51) LOW 11: 동 경계선 위의 점은 `min(adm_cd10)`으로 정해진다(결정적이지만 임의). → 동작은 그대로 두고 `_INSERT_BUILDINGS` 주석과 테스트 `test_point_on_a_dong_border_goes_to_the_smaller_dong_code`로 고정했다
+- 처리됨(PR #51) LOW 12: 체크섬의 `concat_ws`가 NULL을 건너뛰어 겹칠 수 있고 `match_confidence`·통계가 빠졌다. `coalesce`로 바꾸고 열을 더한다. → 열마다 `quote_nullable`(= `coalesce(quote_literal(x), 'NULL')`, 구분자도 따옴표 안에 갇힌다). 건물 체크섬에 `match_method`·`match_confidence`·`building_stats` 행, 단지 체크섬에 모든 열을 넣었다. 테스트 `test_checksum_covers_*`, `test_checksum_tells_where_a_null_is`
+- 처리됨(PR #51) LOW 13: `load_apartments`만 따로 돌리면 `building.geom`이 예전 단지 기준으로 남는다. `load`(단지 → 건물 → 점수 순서)로만 돌린다. → 아파트 건물이 있으면 `load_apartments`가 `AptLoadError(stale_buildings)`로 거부하고, `buildings load`만 `buildings_follow=True`로 부른다. 테스트 `test_apartments_alone_refuse_to_leave_building_points_stale`
+- 처리됨(PR #51) LOW 14: `graph_sha256`이 `building_station_walk` 행마다 반복된다(`building_score.inputs_version`에도 있다). → 같은 마이그레이션에서 `building_score.graph_sha256`(NOT NULL, 기존 행은 역 도보 값 → `inputs_version` 순서로 채우고 둘 다 없으면 점수 행을 지워 다음 계산이 다시 만든다)로 옮기고 역 도보 열을 지웠다. 테스트 `test_graph_version_is_stored_once_per_building`, `test_graph_version_migration_keeps_existing_points`
 
 santa 리뷰에서 다른 PR로 넘긴 것:
-- S6b 화면에서 역 도보 분을 "추정"으로 표시한다.
-- `docs/plan.md`(#34) D1 헤드라인 "건물 좌표를 저장하지 않는다"를 본문(OA-15818 아파트 좌표만 저장)과 맞춘다.
+- (S6b PR에서) S6b 화면에서 역 도보 분을 "추정"으로 표시한다.
+- 확인됨(변경 없음): `docs/plan.md`(#34) D1 헤드라인 "건물 좌표를 저장하지 않는다"를 본문(OA-15818 아파트 좌표만 저장)과 맞춘다. → 지금 plan.md D1 결정 줄이 이미 "저장하는 좌표는 OA-15818 아파트 좌표뿐이다"라 고칠 것이 없다
 
 그 밖에:
 
