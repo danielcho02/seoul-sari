@@ -974,3 +974,22 @@ def test_checksum_ignores_the_session_date_style(world):
     world.conn.execute("SET DateStyle = 'SQL, DMY'")
 
     assert _checksums(world.conn) == before
+
+
+def test_apartments_stale_is_unknown_for_a_unit_loaded_before_the_suffix(world):
+    # 리뷰 후속(PR #51 santa 1라운드): 배포 전 적재한 아파트 단위에는 단지 체크섬 접미사가 없다.
+    # 그때는 낡았다고 단정하지 않고 알 수 없음(None)으로 둔다.
+    _load(world)
+    world.conn.execute(
+        "UPDATE load_unit SET snapshot = 'rent_stats 2025-09-01~2026-08-31'"
+        " WHERE source = 'building' AND unit = '아파트'"
+    )
+
+    assert building_report(world.conn).apartments_stale is None
+
+
+def test_followup_migration_sets_a_lock_timeout():
+    # 리뷰 후속: 운영 표를 ALTER하는 동안 잠금을 오래 기다리지 않는다
+    text = (MIGRATIONS_DIR / FOLLOWUP_MIGRATION).read_text(encoding="utf-8")
+
+    assert "SET LOCAL lock_timeout = '5s'" in text

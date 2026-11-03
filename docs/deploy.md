@@ -141,7 +141,9 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
   - 기준일을 바꿔 동이 사라지는 경우에는 `adm_dong` 적재가 먼저 `ValueError("사라지는 행정동이 adm_beop_map에 남아 있다")`로 멈춘다. `adm_beop_map`·`rent_contract`·`rent_stats`·`building`·`building_dong`이 모두 `ON DELETE` 없이(NO ACTION) `adm_dong`을 가리키므로, 이 표들을 비우거나 새 기준으로 다시 만드는 작업이 필요하다. 이것은 일상 재적재가 아니라 기준일 변경 작업이므로 따로 계획한다(PR로 절차를 정한다).
   - 단지 목록(`apartments`)만 따로 적재하지 않는다. 아파트 건물이 있으면 `load_apartments`가 `stale_buildings`로 거부한다(건물 좌표가 예전 단지 기준으로 남는다). 늘 `buildings load`로 돌린다. 그 안에서 단지를 바꾼 뒤 건물 적재가 실패하거나 아파트가 보류되면 보고서의 `apartments_stale`이 `true`가 되고 `load`가 실패로 끝난다. 원인을 고친 뒤 `load`를 다시 돌린다.
   - 큰 실행(예: `--min-contracts 1`) 뒤 보통 적재가 유형별 급감 가드에 계속 보류되면, 원인을 확인한 뒤 한 번만 `--reset-high-water`를 붙여 최고 후보 수를 이번 값으로 다시 잡는다. 그 실행은 모든 건물 유형의 가드를 건너뛰므로 입력을 먼저 확인한다.
-  - 마이그레이션 `202611031200`(역 도보의 `graph_sha256`을 `building_score`로 옮김)은 새 코드와 함께 적용한다. 예전 코드의 점수 계산은 이 스키마에서 실패한다.
+  - 마이그레이션 `202611031200`(역 도보의 `graph_sha256`을 `building_score`로 옮김)은 새 코드와 함께 적용한다. 예전 코드의 점수 계산은 이 스키마에서 실패한다. 잠금은 5초까지만 기다리고(`lock_timeout`), 넘으면 롤백되니 다시 실행한다.
+  - **이 마이그레이션 직후 `buildings load`를 돌린다.** 그래프 버전을 알 수 없는 점수 행과 점수가 없는 건물의 역 도보 행을 지우므로, 다음 적재까지 그 건물들은 동 기준 값으로만 보인다.
+  - 그 전에 적재한 아파트 건물 단위에는 단지 체크섬이 없어 `buildings report`의 `apartments_stale`이 `null`(알 수 없음)이다. 첫 `buildings load` 뒤 `false`가 된다. `true`만 낡은 것이다.
 - 지하철 그래프 원천 4개(`seoul-station-master` 등)도 같은 규칙으로 보관한다. 적재 Lambda는 받지 않고 건너뛴다(그래프 파일은 로컬 `python -m sari.commute.build`).
 - 적재는 멱등이다. 같은 스냅샷을 다시 넣으려면 `manifest.json`만 다시 올린다.
 - 크기: 메모리 3008MB(`LoaderMemorySize`), `/tmp` 2048MB, 시간 제한 900초. 적재기마다 근거가 다르다.

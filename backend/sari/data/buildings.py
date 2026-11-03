@@ -315,13 +315,15 @@ WHERE b.housing_type = ANY(%s) GROUP BY b.housing_type
 """
 _HIGH_WATER = "SELECT unit, greatest(row_count, max_row_count) FROM load_unit WHERE source = %s"
 _APT_CHECKSUM = "SELECT checksum FROM load_unit WHERE source = 'seoul-apt' AND unit = 'all'"
-# 아파트 건물 단위의 snapshot에 적힌 단지 체크섬이 지금 단지 목록과 다르면 건물 좌표가 낡았다.
+# 아파트 건물 단위의 snapshot에 적힌 단지 체크섬(md5)이 지금 단지 목록과 다르면 건물 좌표가
+# 낡았다. 체크섬 접미사가 없는 단위(이 기능 전에 적재했거나 단지 목록이 없었다)는 알 수 없음(NULL).
+# 아파트 건물 단위가 없으면 행이 없다(낡을 건물이 없다).
 _APARTMENTS_STALE = """
-SELECT EXISTS (
-  SELECT 1 FROM load_unit a JOIN load_unit b ON b.source = 'building' AND b.unit = '아파트'
-  WHERE a.source = 'seoul-apt' AND a.unit = 'all'
-    AND right(b.snapshot, length(a.checksum) + 1) <> ' ' || a.checksum
-)
+SELECT CASE WHEN b.snapshot ~ '; seoul-apt [0-9a-f]{32}$'
+            THEN right(b.snapshot, 32) IS DISTINCT FROM a.checksum END
+FROM load_unit b
+LEFT JOIN load_unit a ON a.source = 'seoul-apt' AND a.unit = 'all'
+WHERE b.source = 'building' AND b.unit = '아파트'
 """
 _UPSERT_UNIT = """
 INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)
@@ -629,12 +631,18 @@ class BuildingReport:
     adm_source: dict[str, int]
     complex_status: dict[str, int]  # OA-15818 단지 상태 → 수(no_jibun은 건너뛴 단지)
     points_missing: int  # 좌표가 있는데 역 도보나 점수가 없는 건물
-    # 단지 목록이 아파트 건물 적재 뒤에 바뀌었다(건물 적재가 실패·보류). 다시 load를 돌린다
-    apartments_stale: bool
+    # 단지 목록이 아파트 건물 적재 뒤에 바뀌었다(건물 적재가 실패·보류). 다시 load를 돌린다.
+    # None: 아파트 건물 단위에 단지 체크섬이 없어(이 기능 전 적재) 알 수 없다
+    apartments_stale: bool | None
 
 
 def _counts(conn: psycopg.Connection, query: LiteralString) -> dict[str, int]:
     return dict(conn.execute(query).fetchall())
+
+
+def _apartments_stale(conn: psycopg.Connection) -> bool | None:
+    row = conn.execute(_APARTMENTS_STALE).fetchone()
+    return False if row is None else row[0]
 
 
 def building_report(conn: psycopg.Connection) -> BuildingReport:
@@ -664,7 +672,7 @@ def building_report(conn: psycopg.Connection) -> BuildingReport:
         adm_source=_counts(conn, "SELECT adm_source, count(*) FROM building GROUP BY 1"),
         complex_status=_counts(conn, "SELECT status, count(*) FROM apt_complex GROUP BY 1"),
         points_missing=missing,
-        apartments_stale=bool(fetch_one(conn, _APARTMENTS_STALE)[0]),
+        apartments_stale=_apartments_stale(conn),
     )
 
 
