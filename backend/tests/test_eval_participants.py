@@ -143,6 +143,18 @@ def test_a_phone_number_or_email_in_any_cell_is_refused_without_echoing_it(value
     assert value not in str(err.value)
 
 
+def test_long_decimals_in_number_columns_are_not_mistaken_for_phone_numbers():
+    (p,) = parse_participants(_csv([_row(a_minutes="7.333333333", commute_minutes="35.25")]))
+
+    assert p.a_minutes == pytest.approx(7.333333333)
+
+
+def test_a_phone_number_in_a_number_column_is_refused_without_echoing_it():
+    with pytest.raises(ParticipantDataError, match="a_minutes") as err:
+        parse_participants(_csv([_row(a_minutes="010-1234-5678")]))
+    assert "1234" not in str(err.value)
+
+
 def test_the_home_block_is_all_or_nothing():
     empty = {k: "" for k in ("home_gu", "home_dong", "commute_station", "commute_minutes")}
     (p,) = parse_participants(_csv([_row(**empty, commute_bus="")]))

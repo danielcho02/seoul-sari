@@ -359,7 +359,9 @@ def _commute(analysis: Mapping[str, Any] | None) -> list[str]:
     def num(g: Mapping[str, Any], key: str, fmt: Num) -> str:
         if g[key] is not None:
             return fmt(g[key])
-        return f"{MIN_GROUP}명 미만" if g["n"] else "값 없음"
+        if not g["n"]:
+            return "값 없음"
+        return "숨김" if check.get("subgroups_suppressed") else f"{MIN_GROUP}명 미만"
 
     names = {"all": "전체", "subway_only": "버스 안 씀", "bus": "버스 씀(모델은 지하철+도보만)"}
     rows = [
@@ -372,7 +374,9 @@ def _commute(analysis: Mapping[str, Any] | None) -> list[str]:
         "",
         f"- 통근을 적은 참가자 {check['n_reported']}명 가운데 모델이 값을 내지 못한 참가자"
         f" {check['n_no_model']}명은 오차 통계에서 뺐다. {MIN_GROUP}명 미만인 묶음은"
-        " 한 사람의 값이 드러나지 않게 통계를 싣지 않는다.",
+        " 한 사람의 값이 드러나지 않게 통계를 싣지 않는다. 버스 묶음 하나라도"
+        f" {MIN_GROUP}명 미만이면 두 버스 묶음을 모두 숨긴다(전체와 다른 묶음에서 뺄셈으로"
+        " 복원되지 않게).",
     ]
 
 
@@ -400,12 +404,18 @@ def _auto_changes(summary: Mapping[str, Any], analysis: Mapping[str, Any] | None
             f" {MIN_PARTICIPANTS}명보다 {MIN_PARTICIPANTS - n}명 적다."
         )
     o = analysis["orders"]
-    if not o["balanced"]:
+    # 번호대로 돌린 결과의 불균형(5명이면 2/1/1/1)은 계획서대로라 올리지 않는다
+    if o["counts"] != o["rotation_counts"]:
         counts = ", ".join(f"순서 {k} {v}명" for k, v in o["counts"].items())
-        found.append(f"순서 4가지의 참가자 수가 같지 않다({counts}).")
+        found.append(f"순서 4가지의 참가자 수가 번호대로 돌린 수와 다르다({counts}).")
     if o["deviations"]:
         found.append(
             "번호대로의 순서(계획서 3.1)와 다른 순서로 진행한 참가자: " + ", ".join(o["deviations"])
+        )
+    if analysis["commute_check"].get("subgroups_suppressed"):
+        found.append(
+            f"버스 이용 여부별 통근 오차(계획서 3.3)를 싣지 않았다. 한 묶음이 {MIN_GROUP}명"
+            " 미만이라 공개하면 뺄셈으로 개인 값이 드러난다. 전체 통계만 실었다."
         )
     st = analysis["settings"]
     if st["satisfaction_min"] is None:

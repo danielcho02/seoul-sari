@@ -171,6 +171,17 @@ def test_unbalanced_orders_and_off_rotation_participants_are_flagged():
     assert orders["deviations"] == ["P05"]
 
 
+def test_five_participants_in_rotation_match_the_rotation_counts():
+    # 계획서 3.1대로 5명을 번호 순서로 돌리면 2/1/1/1이다. 불균형이지만 계획서대로다.
+    extra = dataclasses.replace(PEOPLE[0], id="P05", order=1)
+
+    orders = _analyze((*PEOPLE, extra))["orders"]
+
+    assert orders["balanced"] is False
+    assert orders["rotation_counts"] == {"1": 2, "2": 1, "3": 1, "4": 1}
+    assert orders["counts"] == orders["rotation_counts"]
+
+
 def test_an_order_with_no_participant_has_no_mean():
     orders = _analyze(PEOPLE[:2])["orders"]
 
@@ -199,12 +210,59 @@ def test_groups_smaller_than_three_are_suppressed():
     assert check["all"]["n"] == 3 and check["all"]["mae"] == pytest.approx(23 / 3)
     assert check["subway_only"] == {"n": 2, "bias": None, "mae": None}
     assert check["bus"] == {"n": 1, "bias": None, "mae": None}
+    assert check["subgroups_suppressed"] is True
+
+
+def _commuters(n_subway, n_bus):
+    """지하철만 n_subway명, 버스 n_bus명. 오차(모델 − 자기 보고)는 1, 2, 3, …분."""
+    people = [
+        _p(f"P{i:02d}", 1, 20, 10, 3, 4, ODD_HIGH, (True,) * 4,
+           ("관악구", "청룡동", "서울대입구", 30.0, i > n_subway))
+        for i in range(1, n_subway + n_bus + 1)
+    ]  # fmt: skip
+    return people, {p.id: 30.0 + i for i, p in enumerate(people, start=1)}
+
+
+@pytest.mark.parametrize(("n_subway", "n_bus"), [(3, 1), (7, 1), (1, 3), (6, 2)])
+def test_a_small_subgroup_cannot_be_recovered_by_subtraction(n_subway, n_bus):
+    # 전체와 큰 묶음이 공개되면 n_all·bias_all − n_big·bias_big로 작은 묶음이 복원된다.
+    # 그래서 작은 묶음이 하나라도 있으면 두 하위 묶음을 모두 숨긴다(전체만 남긴다).
+    people, model = _commuters(n_subway, n_bus)
+
+    check = commute_check(people, model)
+
+    assert check["all"]["n"] == n_subway + n_bus and check["all"]["bias"] is not None
+    for group in ("subway_only", "bus"):
+        assert check[group]["bias"] is None and check[group]["mae"] is None
+    assert check["subgroups_suppressed"] is True
+
+
+def test_subgroups_are_shown_when_both_have_three_or_more():
+    people, model = _commuters(3, 3)
+
+    check = commute_check(people, model)
+
+    assert check["subway_only"]["bias"] == pytest.approx(2.0)  # 오차 1, 2, 3
+    assert check["bus"]["mae"] == pytest.approx(5.0)  # 오차 4, 5, 6
+    assert check["subgroups_suppressed"] is False
+
+
+def test_an_empty_subgroup_does_not_hide_the_other():
+    # 버스 0명이면 지하철 묶음 = 전체라 새로 드러나는 값이 없다
+    people, model = _commuters(4, 0)
+
+    check = commute_check(people, model)
+
+    assert check["subway_only"]["bias"] == check["all"]["bias"]
+    assert check["subgroups_suppressed"] is False
 
 
 def test_commute_check_keeps_no_individual_values():
     check = commute_check(PEOPLE, MODEL)
 
-    assert set(check) == {"n_reported", "n_no_model", "all", "subway_only", "bus"}
+    assert set(check) == {
+        "n_reported", "n_no_model", "all", "subway_only", "bus", "subgroups_suppressed",
+    }  # fmt: skip
     for group in ("all", "subway_only", "bus"):
         assert set(check[group]) == {"n", "bias", "mae"}
     text = json.dumps(check)
