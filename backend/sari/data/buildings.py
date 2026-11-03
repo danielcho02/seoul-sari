@@ -305,7 +305,8 @@ LEFT JOIN LATERAL (
                               quote_nullable(to_char(s.latest_contract, 'YYYY-MM-DD')),
                               quote_nullable(s.build_year),
                               quote_nullable(to_char(s.period_start, 'YYYY-MM-DD')),
-                              quote_nullable(to_char(s.period_end, 'YYYY-MM-DD'))),
+                              quote_nullable(to_char(s.period_end, 'YYYY-MM-DD')),
+                              quote_nullable(s.area_m2_p50)),
                     ';' ORDER BY s.area_band) AS stats
   FROM building_stats s WHERE s.building_key = b.building_key
 ) st ON true

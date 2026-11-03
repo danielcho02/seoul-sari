@@ -319,13 +319,28 @@ def test_stale_building_walks_fall_back_to_the_dong_and_are_logged(api, caplog):
     assert "역 거리와 통근시간은 동 대표점 기준" in got["reason"]["text"]
 
 
-def test_building_without_a_score_row_takes_dong_amenity(api):
+def test_building_with_coordinates_but_no_points_yet_is_dong_basis(api, caplog):
+    # #51 이후 역 도보는 점수 행(building_score.graph_sha256)과 함께만 남는다. 점수 계산 전인
+    # 좌표 건물은 통근·편의시설 모두 동 기준이고, 좌표는 보여 주며 경고 로그에 센다.
+    caplog.set_level(logging.WARNING)
+
     res = _post(api, body())
 
     got = _building(res, bx.CHEONGRYONG, bx.NO_SCORE_APT.key)
-    assert got["commute"]["basis"] == "building"
+    assert got["location"] is not None
+    assert got["commute"]["basis"] == "dong" and got["station"]["basis"] == "dong"
     assert got["amenity"]["basis"] == "dong"
     assert got["amenity"]["counts"]["cafe"] == 20  # s4 dong_score
+    assert "좌표가 없어" not in got["reason"]["text"]
+
+
+def test_building_score_from_an_older_graph_is_not_used(api):
+    # 적대 리뷰 X1 부수 효과: 건물 기준 점수도 같은 그래프 신선도로 거른다.
+    res = _post(api, body())
+
+    got = _building(res, bx.CHEONGRYONG, bx.STALE_APT.key)
+    assert got["amenity"]["basis"] == "dong"
+    assert got["amenity"]["counts"]["cafe"] == 20
 
 
 def test_shared_beop_building_appears_in_each_candidate_dong(api):

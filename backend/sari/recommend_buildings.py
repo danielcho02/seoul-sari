@@ -317,14 +317,15 @@ def reason_text(
 # ── DB(읽기 전용) ──────────────────────────────────────────
 
 # 대상 동 → 건물 키는 building_dong_adm_idx(adm_cd10, building_key)만 읽는다(S6a 리뷰 MEDIUM 7).
-# 건물·통계·점수는 기본 키로 찾는다. 도보는 지금 그래프(sha)로 계산된 행만 쓴다(fresh).
+# 건물·통계·점수는 기본 키로 찾는다. 역 도보와 점수는 같은 트랜잭션에서 함께 쓰이고 그 그래프
+# 버전은 building_score.graph_sha256 하나다(#51). 지금 그래프(sha)와 같을 때만(fresh) 둘 다 쓴다.
 # 주소의 법정동 이름은 (그 동, 그 법정동) 매핑에서 읽는다(기본 키 조회).
 BUILDING_SQL = """
 SELECT bd.adm_cd10, b.building_key, b.display_name, b.housing_type, b.beop_cd10, b.san,
        b.main_no, b.sub_no, d.gu_name, m.beop_name, ST_Y(b.geom), ST_X(b.geom),
        s.rent_p25, s.rent_p50, s.rent_p75, s.deposit_p50, s.n, s.latest_contract, s.build_year,
        s.area_m2_p50,
-       w.ids, w.mins, w.km, w.fresh,
+       w.ids, w.mins, w.km, coalesce(sc.graph_sha256 = %(sha)s, false),
        sc.building_key IS NOT NULL, sc.amenity_score, sc.transit_score, sc.amenity_counts
 FROM building_dong bd
 JOIN building b ON b.building_key = bd.building_key
@@ -334,8 +335,7 @@ LEFT JOIN building_stats s ON s.building_key = b.building_key AND s.area_band = 
 LEFT JOIN LATERAL (
   SELECT array_agg(x.station_id ORDER BY x.rank) AS ids,
          array_agg(x.walk_min ORDER BY x.rank) AS mins,
-         min(x.straight_km) AS km,
-         coalesce(bool_and(x.graph_sha256 = %(sha)s), false) AS fresh
+         min(x.straight_km) AS km
   FROM building_station_walk x WHERE b.geom IS NOT NULL AND x.building_key = b.building_key
 ) w ON true
 LEFT JOIN building_score sc ON sc.building_key = b.building_key
@@ -410,8 +410,11 @@ def fetch_building_rows(
         usable = point is not None and ids and fresh and all(i in known_stations for i in ids)
         if usable and point is not None:
             walk = DongWalk(point[0], point[1], tuple(zip(ids, mins, strict=True)), float(km))
+        # 예전 그래프로 낸 점수(교통 점수가 역에 기댄다)는 쓰지 않고 동 점수로 내려간다.
         scores = (
-            Scores(_float(amenity), _float(transit), amenity_counts(counts)) if has_score else None
+            Scores(_float(amenity), _float(transit), amenity_counts(counts))
+            if has_score and fresh
+            else None
         )
         out[adm].append(
             BuildingRow(

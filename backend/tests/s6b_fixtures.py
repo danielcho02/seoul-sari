@@ -44,7 +44,7 @@ class Bld:
     bands: tuple[str, ...] = ("le33", "33to60")
     build_year: int | None = 2015
     area: float | None = 25.0  # le33 전용면적 중앙값. 33to60은 +20
-    sha: str = GRAPH_SHA  # building_station_walk.graph_sha256
+    sha: str = GRAPH_SHA  # building_score.graph_sha256(역 도보·점수를 계산한 그래프)
     score: tuple[float, float] | None = (60.0, 70.0)  # building_score(생활편의, 교통). 좌표 건물만
     extra_dongs: tuple[str, ...] = field(default_factory=tuple)  # 있으면 shared_beop
 
@@ -89,7 +89,7 @@ SINLIM_APT = Bld(  # 대학동이지만 좌표가 신림역 앞이다: 건물 �
 STALE_APT = Bld(  # 좌표는 있지만 도보를 예전 그래프로 계산했다 → 동 기준
     CHEONGRYONG, APT, 110, "옛그래프아파트", 45, 700, point=(37.4795, 126.9505), sha=STALE_SHA
 )
-NO_SCORE_APT = Bld(  # 좌표·도보는 있지만 building_score 행이 없다 → 편의시설은 동 기준
+NO_SCORE_APT = Bld(  # 좌표는 있지만 점수 계산 전이다(점수 행·역 도보 없음) → 모두 동 기준
     CHEONGRYONG, APT, 120, "점수없는아파트", 47, 800, point=(37.4785, 126.9495), score=None
 )
 SHARED_ROW = Bld(  # 법정동이 두 동에 걸쳐 판정하지 않았다(shared_beop) → 두 동 모두에 나온다
@@ -145,26 +145,24 @@ def seed_buildings(conn: psycopg.Connection) -> None:
                     (b.key, band, rent - 5, rent, rent + 5, deposit * 0.8, deposit, deposit * 1.2,
                      b.n, LATEST, b.build_year, *PERIOD, area),
                 )  # fmt: skip
-            if b.point is None:
-                continue
+            if b.point is None or b.score is None:
+                continue  # #51: 역 도보는 점수 행(그래프 버전)과 함께만 남는다
             walk = dong_station_walk({b.key: b.point}, graph.stations.values())[b.key]
             cur.executemany(
                 "INSERT INTO building_station_walk (building_key, rank, station_id, walk_min,"
-                " straight_km, graph_sha256) VALUES (%s, %s, %s, %s, %s, %s)",
+                " straight_km) VALUES (%s, %s, %s, %s, %s)",
                 [
                     (b.key, rank, sid, minutes,
-                     haversine_km(*b.point, graph.stations[sid].lat, graph.stations[sid].lng),
-                     b.sha)
+                     haversine_km(*b.point, graph.stations[sid].lat, graph.stations[sid].lng))
                     for rank, (sid, minutes) in enumerate(walk.stations, 1)
                 ],
             )  # fmt: skip
-            if b.score is not None:
-                cur.execute(
-                    "INSERT INTO building_score (building_key, amenity_score, transit_score,"
-                    " amenity_counts, transit_inputs, inputs_version)"
-                    " VALUES (%s, %s, %s, %s, '{}', 'test')",
-                    (b.key, *b.score, json.dumps({"convenience_store": 3, "cafe": 7})),
-                )
+            cur.execute(
+                "INSERT INTO building_score (building_key, amenity_score, transit_score,"
+                " amenity_counts, transit_inputs, inputs_version, graph_sha256)"
+                " VALUES (%s, %s, %s, %s, '{}', 'test', %s)",
+                (b.key, *b.score, json.dumps({"convenience_store": 3, "cafe": 7}), b.sha),
+            )
     conn.commit()
 
 
