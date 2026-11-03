@@ -1,5 +1,7 @@
 """S8b 보고서 차트 명세(Vega-Lite v5). 여기서는 그리지 않고 JSON만 만든다.
 
+시뮬레이션(chart_specs)과 참가자(participant_chart_specs) 모두 같은 _spec을 쓴다.
+
 dataviz 규칙: 차트마다 수치 축 하나(단위가 다른 KPI는 차트를 나눈다, 이중 축 금지), 계열은 하나라
 범례 없이 제목이 무엇인지 말한다, 추정값마다 직접 라벨, 격자·축은 실선 헤어라인, 텍스트는 계열색이
 아닌 글자색. 계열색은 dataviz 기본 팔레트 1번(라이트 #2a78d6 · 다크 #3987e5)이고
@@ -56,6 +58,7 @@ def _spec(
     refs: list[float],
     x_scale: dict[str, Any],
     x_format: str | None = None,
+    table: str = "summary.json",
 ) -> dict[str, Any]:
     axis: dict[str, Any] = {"title": x_title, "grid": True}
     if x_format:
@@ -114,7 +117,7 @@ def _spec(
     return {
         "$schema": SCHEMA,
         "title": {"text": title, "subtitle": subtitle},
-        "description": f"{title}. 값과 신뢰구간은 summary.json(표 보기)에도 있다.",
+        "description": f"{title}. 값과 신뢰구간은 {table}(표 보기)에도 있다.",
         "background": t["surface"],
         "width": 480,
         "height": {"step": 44},
@@ -204,5 +207,85 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
             rows("kpi3", _pp, 100.0),
             [0],
             zero_scale,
+        ),
+    }
+
+
+PARTICIPANT_TABLE = "보고서 3장 표"
+CONDITION_LABELS = {
+    "deposit": "최대 보증금",
+    "rent": "최대 월세",
+    "commute": "최대 통근",
+    "area": "선호 면적",
+}
+
+
+def _score(v: float) -> str:
+    return f"{v:.2f}점"
+
+
+def _sus(v: float) -> str:
+    return f"{v:.1f}점"
+
+
+def participant_chart_specs(
+    analysis: Mapping[str, Any], theme: str = "light"
+) -> dict[str, dict[str, Any]]:
+    """참가자 분석(participant_kpi.analyze) 차트 4개: KPI 4 차이, 만족도, SUS, KPI 3 참가자 판정.
+
+    기준값(X_s·X_sus)이 정해져 있으면 그 자리에 기준선을 긋고, 미정이면 긋지 않는다.
+    """
+    t = THEMES[theme]
+    sub = (
+        f"참가자 {analysis['n']}명 · 점은 평균, 선은 부트스트랩 95% 신뢰구간 · 설명적 결과"
+        " (참가자 수가 적어 구간이 넓다)"
+    )
+    sat, sus = analysis["satisfaction"], analysis["sus"]
+    sat_min, sus_min = analysis["settings"]["satisfaction_min"], analysis["settings"]["sus_min"]
+    judged = analysis["kpi3_judged"]
+    return {
+        "kpi4": _spec(
+            t,
+            "KPI 4 탐색시간 차이(기존 방식 − 우리 서비스)",
+            sub,
+            "탐색시간 차이(분, 양수면 서비스가 빠르다)",
+            [_row("기존 − 서비스", analysis["kpi4"], _minutes)],
+            [0],
+            {"zero": True},
+            table=PARTICIPANT_TABLE,
+        ),
+        "satisfaction": _spec(
+            t,
+            "고른 결과 만족도(5점 척도)",
+            sub + ("" if sat_min is None else f" · 기준선은 X_s = {sat_min}"),
+            "만족도 평균(1~5점)",
+            [
+                _row("우리 서비스", sat["service"], _score),
+                _row("기존 방식", sat["existing"], _score),
+            ],
+            [] if sat_min is None else [sat_min],
+            {"domain": [1, 5]},
+            table=PARTICIPANT_TABLE,
+        ),
+        "sus": _spec(
+            t,
+            "우리 서비스 SUS 점수",
+            sub + ("" if sus_min is None else f" · 기준선은 X_sus = {sus_min}"),
+            "SUS 평균(0~100)",
+            [_row("SUS", sus, _sus)],
+            [] if sus_min is None else [sus_min],
+            {"domain": [0, 100]},
+            table=PARTICIPANT_TABLE,
+        ),
+        "kpi3_judged": _spec(
+            t,
+            "KPI 3 참가자 판정: 서비스 1위가 조건에 맞다고 한 비율",
+            sub + " · 판정 없이 보고",
+            '"맞다" 비율',
+            [_row(CONDITION_LABELS[c], judged[c], _pct) for c in CONDITION_LABELS],
+            [],
+            {"domain": [0, 1]},
+            ".0%",
+            table=PARTICIPANT_TABLE,
         ),
     }

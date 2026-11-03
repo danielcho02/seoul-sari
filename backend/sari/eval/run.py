@@ -1,4 +1,5 @@
 """S8a 시뮬레이션 실행기: 페르소나 → 엔진 1위·기준선 4개 → KPI 1~3 → 요약·CSV/JSON·차트 명세.
+S8b 하위 명령: 참가자 원자료 검증, 보고서 렌더링(아래 "S8b" 절).
 
 uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
     DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK는 API와 같다(읽기 전용 연결로만 읽는다).
@@ -14,6 +15,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -38,11 +40,21 @@ from sari.eval.baselines import (
     cheapest_within_commute_radius,
     nearest_in_budget,
 )
-from sari.eval.charts import THEMES, chart_specs
+from sari.eval.charts import THEMES, chart_specs, participant_chart_specs
 from sari.eval.fare import shortest_km_to
 from sari.eval.kpi import ARMS, Outcome, PersonaResult, outcome, summarize
+from sari.eval.participant_kpi import analyze
+from sari.eval.participants import (
+    COLUMNS,
+    Participant,
+    ParticipantDataError,
+    expected_order,
+    load_participants,
+)
 from sari.eval.personas import Budget, Persona, generate, resolve_destinations, seed_digest
 from sari.eval.protocol import Settings
+from sari.eval.report import render
+from sari.eval.synthetic import synthetic_analysis, synthetic_summary
 from sari.recommend import (
     HOUSING_TYPES,
     MIN_BUDGET_SHARE,
@@ -324,8 +336,156 @@ def _claim_heldout(digest: str) -> None:
         ) from None
 
 
+# ── S8b: 참가자 원자료와 보고서 ─────────────────────────────
+#
+# uv run python -m sari.eval.run participants-template --out <빈 원자료.csv>
+# uv run python -m sari.eval.run check-participants <원자료.csv>
+# uv run python -m sari.eval.run report --sim <시뮬레이션 출력 폴더> [--participants <원자료.csv>]
+#     [--changes <팀이 적은 변경.md>] --out <보고서.md>
+# uv run python -m sari.eval.run report --synthetic <시드> --out <예시.md>   (합성 데이터 예시)
+#
+# 보고서 옆에 같은 이름의 .charts.json(시뮬레이션·참가자 차트, 라이트·다크)을 쓴다.
+# 참가자가 집·통근을 적었으면 통근 외부 정답에 통근 모델이 필요하다
+# (DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK, 읽기 전용). 모델 값은 메모리에서 오차
+# 통계로만 쓰고 파일에 남기지 않는다.
+
+_DONG_NAMES = "SELECT gu_name, dong_name, adm_cd10::text FROM adm_dong"
+
+
+def participant_model_minutes(
+    conn: psycopg.Connection, data: CommuteData, people: Sequence[Participant]
+) -> dict[str, float | None]:
+    """참가자 집(구·행정동 이름) 대표점 → 평소 가는 역의 통근 모델 분. 닿지 않으면 None.
+
+    이름이 2026-07-01 기준 행정동에 없거나 역 이름이 하나로 풀리지 않으면 멈춘다
+    (조용히 빼지 않는다).
+    """
+    reported = [p for p in people if p.commute_minutes is not None]
+    codes = {(gu, dong): code for gu, dong, code in conn.execute(_DONG_NAMES)}
+    unknown = sorted(p.id for p in reported if (p.home_gu, p.home_dong) not in codes)
+    if unknown:
+        raise ValueError(f"구·행정동 이름이 adm_dong(2026-07-01 기준)에 없는 참가자: {unknown}")
+    names = sorted({p.commute_station for p in reported if p.commute_station})
+    stations = dict(zip(names, resolve_destinations(data.graph, names), strict=True))
+    out: dict[str, float | None] = {}
+    for p in reported:
+        code = codes[(p.home_gu, p.home_dong)]
+        station = stations[p.commute_station or ""]
+        walk = data.dongs.get(code)
+        result = (
+            None
+            if walk is None
+            else commute_minutes(data.graph, station.lat, station.lng, {code: walk}).dongs.get(code)
+        )
+        out[p.id] = result.minutes if result is not None and math.isfinite(result.minutes) else None
+    return out
+
+
+def _load_checked(path: Path) -> tuple[Participant, ...]:
+    try:
+        return load_participants(path)
+    except ParticipantDataError as err:
+        raise SystemExit(str(err)) from None
+
+
+def _model_minutes(people: Sequence[Participant]) -> dict[str, float | None]:
+    if "DATABASE_URL" not in os.environ:
+        raise SystemExit(
+            "참가자가 집·통근을 적어 통근 모델 값이 필요하다: DATABASE_URL(·SARI_COMMUTE_GRAPH·"
+            "SARI_DONG_WALK)을 API와 같게 둔다"
+        )
+    graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
+    walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.read_only = True
+        data = load_commute_data(graph_path, walk_path, rep_points(conn))
+        return participant_model_minutes(conn, data, people)
+
+
+def _report_main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="python -m sari.eval.run report")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--sim", type=Path, help="시뮬레이션 출력 폴더(summary.json)")
+    source.add_argument("--synthetic", type=int, metavar="SEED", help="합성 데이터 예시")
+    parser.add_argument("--participants", type=Path, help="참가자 원자료 CSV")
+    parser.add_argument("--changes", type=Path, help="계획서와 달라진 점(팀이 적은 Markdown)")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    synthetic = args.synthetic is not None
+    if synthetic:
+        if args.participants is not None:
+            parser.error("--synthetic은 합성 참가자만 쓴다(--participants와 함께 쓰지 않는다)")
+        summary, analysis = synthetic_summary(args.synthetic), synthetic_analysis(args.synthetic)
+    else:
+        summary = json.loads((args.sim / "summary.json").read_text(encoding="utf-8"))
+        analysis = None
+        if args.participants is not None:
+            people = _load_checked(args.participants)
+            reported = any(p.commute_minutes is not None for p in people)
+            analysis = analyze(
+                people,
+                _model_minutes(people) if reported else {},
+                n_boot=protocol.N_BOOT,
+                seed=protocol.BOOT_SEED,
+                satisfaction_min=protocol.SATISFACTION_MIN,
+                sus_min=protocol.SUS_MIN,
+            )
+    changes = None if args.changes is None else args.changes.read_text(encoding="utf-8")
+    text = render(summary, analysis, synthetic=synthetic, changes=changes)
+    charts = {
+        "simulation": {theme: chart_specs(summary, theme) for theme in THEMES},
+        "participants": {}
+        if analysis is None
+        else {theme: participant_chart_specs(analysis, theme) for theme in THEMES},
+    }
+    charts_text = _json_text(charts)  # 둘 다 만든 뒤에 쓴다
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(text, encoding="utf-8", newline="")
+    args.out.with_name(f"{args.out.stem}.charts.json").write_text(charts_text, encoding="utf-8")
+    kind = "합성 데이터 예시(실제 결과 아님)" if synthetic else "보고서"
+    print(f"{kind} → {args.out}")
+    return 0
+
+
+def _check_main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="python -m sari.eval.run check-participants")
+    parser.add_argument("path", type=Path)
+    people = _load_checked(parser.parse_args(argv).path)
+    off = [p.id for p in people if p.order != expected_order(p.id)]
+    print(
+        f"참가자 원자료 형식 통과: {len(people)}명"
+        + (f" (번호대로의 순서와 다른 참가자: {', '.join(off)})" if off else "")
+    )
+    return 0
+
+
+def _template_main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="python -m sari.eval.run participants-template")
+    parser.add_argument("--out", type=Path, required=True)
+    out = parser.parse_args(argv).out
+    if out.exists():
+        raise SystemExit(f"{out}이 이미 있다(원자료를 덮어쓰지 않는다)")
+    out.write_text(_csv_text(COLUMNS, []), encoding="utf-8-sig", newline="")
+    print(f"빈 참가자 원자료 → {out}")
+    return 0
+
+
+SUBCOMMANDS = {
+    "report": _report_main,
+    "check-participants": _check_main,
+    "participants-template": _template_main,
+}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m sari.eval.run")
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in SUBCOMMANDS:
+        return SUBCOMMANDS[argv[0]](argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="python -m sari.eval.run",
+        epilog=f"S8b 하위 명령: {', '.join(SUBCOMMANDS)} (각각 --help)",
+    )
     parser.add_argument("--split", choices=("tuning", "heldout"), required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
