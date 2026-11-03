@@ -30,7 +30,9 @@ export type AreaResponse = Schemas['AreaEnvelope'] | Schemas['ErrorEnvelope']
 
 // 생성 타입은 런타임 값을 만들지 않는다. 화면이 순회하는 열거값만 여기 두고, 생성된 유니언과 같은지 컴파일 때 확인한다.
 // 어긋나면 아래 두 별칭이 tsc 오류를 낸다(런타임 코드 없음).
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+// any는 무엇과도 같다고 나오므로 따로 막는다.
+type IsAny<T> = 0 extends 1 & T ? true : false
+type Same<A, B> = IsAny<A> extends true ? false : IsAny<B> extends true ? false : [A] extends [B] ? ([B] extends [A] ? true : false) : false
 type Assert<T extends true> = T
 
 // 노선 id. public/data/subway_osm.geojson의 line 값과 같다.

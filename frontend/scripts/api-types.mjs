@@ -1,4 +1,4 @@
-// gen:api와 contract.test.ts가 같은 방식으로 타입을 만들도록 생성 옵션을 한곳에 둔다.
+// gen:api와 src/api/codegen.test.ts가 같은 방식으로 타입을 만들도록 생성 옵션을 한곳에 둔다.
 import openapiTS, { astToString } from 'openapi-typescript'
 
 export const CONTRACT = '../docs/api/openapi.json'

@@ -106,3 +106,15 @@ export function fieldErrorsFromApi(paths: readonly string[]): FieldErrors {
   }
   return errors
 }
+
+// 그 칸의 값이 두 입력에서 같은가. 422를 낸 요청의 값에서 고친 칸은 서버 오류를 더 보이지 않는다.
+export function sameField(a: FormValues, b: FormValues, field: FieldName): boolean {
+  switch (field) {
+    case 'destination':
+      return a.destination?.lat === b.destination?.lat && a.destination?.lng === b.destination?.lng
+    case 'weights':
+      return (Object.keys(a.weights) as (keyof FormValues['weights'])[]).every((k) => a.weights[k] === b.weights[k])
+    default:
+      return a[field] === b[field]
+  }
+}

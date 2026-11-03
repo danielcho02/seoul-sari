@@ -14,9 +14,20 @@ export const CLIENT_MESSAGES = {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isErrorCode = (v: unknown): v is ErrorCode => (ERROR_CODES as readonly unknown[]).includes(v)
 
+// 화면이 꼭 읽는 칸만 확인한다: 동마다 코드·순위, 메타의 후보 수·통근 요약.
+const isArea = (v: unknown) => isObject(v) && typeof v.adm_cd10 === 'string' && typeof v.rank === 'number'
+
 function isEnvelope(body: unknown): body is AreaResponse {
   if (!isObject(body)) return false
-  if (body.success === true) return isObject(body.data) && Array.isArray(body.data.areas) && isObject(body.meta)
+  if (body.success === true)
+    return (
+      isObject(body.data) &&
+      Array.isArray(body.data.areas) &&
+      body.data.areas.every(isArea) &&
+      isObject(body.meta) &&
+      typeof body.meta.candidates === 'number' &&
+      isObject(body.meta.commute)
+    )
   if (body.success !== false || !isObject(body.error)) return false
   const { code, message, fields } = body.error
   return isErrorCode(code) && typeof message === 'string' && Array.isArray(fields) && fields.every((f) => typeof f === 'string')
@@ -28,7 +39,9 @@ export function clientError(kind: 'timeout' | 'network'): ApiError {
 
 // status: HTTP 상태. body: JSON으로 읽은 본문(읽지 못했으면 undefined).
 export function fromEnvelope(status: number, body: unknown): AreaResult {
-  if (!isEnvelope(body)) {
+  const ok = status >= 200 && status < 300
+  // 성공 봉투는 2xx에서만, 오류 봉투는 2xx가 아닐 때만 믿는다.
+  if (!isEnvelope(body) || body.success !== ok) {
     const message = status === 429 ? CLIENT_MESSAGES.throttled : CLIENT_MESSAGES.badResponse
     return { ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status, message, fields: [] } }
   }

@@ -17,6 +17,12 @@ describe('API configuration from VITE_API_ variables', () => {
     expect(live.isSample).toBe(false)
   })
 
+  it('uses the real client when only the API URL is given, so a deploy build with VITE_API_BASE_URL never ships the mock', () => {
+    expect(clientMode({ VITE_API_BASE_URL: 'https://abc.execute-api.us-east-1.amazonaws.com' })).toBe('live')
+    expect(clientMode({ VITE_API_BASE_URL: 'https://abc.example', VITE_API_MODE: 'mock' })).toBe('mock')
+    expect(clientMode({ VITE_API_BASE_URL: '  ' })).toBe('mock')
+  })
+
   it('falls back to the mock for an unknown mode, where the sample banner makes it visible', () => {
     expect(clientMode({ VITE_API_MODE: 'prod' })).toBe('mock')
   })

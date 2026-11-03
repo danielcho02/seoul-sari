@@ -9,12 +9,14 @@ interface Options {
   initialFocus?: RefObject<HTMLElement | null>
   // 주면 Esc를 닫기 대신 이 함수가 처리한다(상세 패널: 위치 줄에서는 서울 전체로 돌아가기).
   onEscape?: (e: KeyboardEvent) => void
+  // 닫힐 때 연 요소가 DOM에서 사라졌으면 초점을 줄 곳.
+  returnFocus?: RefObject<HTMLElement | null>
 }
 
 // 열리면 초점을 안으로 옮기고, Esc로 닫고, 닫히면 연 요소로 초점을 돌려준다.
 export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTMLElement | null>, options: Options = {}) {
   const handlers = useRef({ onClose, onEscape: options.onEscape })
-  const { trap = false, initialFocus } = options
+  const { trap = false, initialFocus, returnFocus } = options
 
   useEffect(() => {
     handlers.current = { onClose, onEscape: options.onEscape }
@@ -24,6 +26,8 @@ export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTM
     const root = ref.current
     if (!open || !root) return
     const opener = document.activeElement as HTMLElement | null
+    // 결과 제목처럼 대화상자가 열린 동안 그대로 있는 요소다. 열 때 잡아 둔다.
+    const fallback = returnFocus?.current
     // 서버가 거절한 칸을 들고 열린 조건 시트는 그 칸부터 고치게 한다.
     const first =
       initialFocus?.current ?? root.querySelector<HTMLElement>('[aria-invalid="true"]') ?? root.querySelector<HTMLElement>(FOCUSABLE)
@@ -57,7 +61,9 @@ export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTM
       // (다른 항목을 눌러 패널이 바뀌는 중이면 사용자가 누른 곳에 초점을 둔다.)
       const active = document.activeElement
       const lost = !active || active === document.body || root.contains(active)
-      if (lost && opener?.isConnected) opener.focus()
+      if (!lost) return
+      if (opener?.isConnected) opener.focus()
+      else if (fallback?.isConnected) fallback.focus()
     }
-  }, [open, ref, trap, initialFocus])
+  }, [open, ref, trap, initialFocus, returnFocus])
 }

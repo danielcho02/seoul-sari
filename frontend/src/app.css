@@ -245,6 +245,8 @@ h3 {
 
 .field {
   display: grid;
+  /* 한 줄에 놓인 칸(보증금·월세) 중 하나에만 오류 문장이 붙어 키가 커져도, 다른 칸의 라벨·입력이 늘어나지 않고 위에 붙어 있게 한다. */
+  align-content: start;
   gap: 6px;
   margin: 0;
 }
