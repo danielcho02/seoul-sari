@@ -14,7 +14,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from sari.api.areas import CommuteData, CommuteDep, CommuteStore, build_sources
+from sari.api.areas import CommuteData, CommuteDep, CommuteStore, build_sources, round_or_none
 from sari.api.errors import AppError, validation_error
 from sari.api.predictions import RentPredictions, load_predictions, s7a_key
 from sari.api.schemas import (
@@ -42,7 +42,6 @@ from sari.api.schemas import (
     RentModelSource,
 )
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
-from sari.data.amenity import CATEGORIES
 from sari.data.rent import type_mask
 from sari.recommend import FACTORS, HOUSING_TYPES, connect_read_only, fetch_source_meta
 from sari.recommend_buildings import (
@@ -57,6 +56,7 @@ from sari.recommend_buildings import (
     Filters,
     FunnelCounts,
     RankedBuilding,
+    amenity_counts,
     fetch_building_rows,
     fetch_dong_rows,
     rank_buildings,
@@ -139,10 +139,6 @@ def _expected(row: BuildingRow, band: str, predictions: RentPredictions | None) 
     return "recent_median", ((stats.deposit_p50, stats.rent_p50),)
 
 
-def _round(value: float | None) -> float | None:
-    return None if value is None else round(value, 1)
-
-
 def _walk_of(c: Candidate, commute: CommuteData) -> DongWalk:
     if c.basis == "building" and c.row.walk is not None:
         return c.row.walk
@@ -172,7 +168,7 @@ def _building(
         address=row.address,
         location=None if row.point is None else Point(lat=row.point[0], lng=row.point[1]),
         area_band=req.area_band,
-        area_m2=_round(s.area_m2),
+        area_m2=round_or_none(s.area_m2),
         build_year=s.build_year,
         recent=Recent(
             median_rent=round(s.rent_p50, 1),
@@ -200,20 +196,18 @@ def _building(
             minutes=round(cm.minutes), transfers=cm.transfers, mode=cm.mode, basis=c.basis
         ),
         amenity=BuildingAmenity(
-            counts=c.scores.amenity_counts if c.scores else _unknown_counts(),
+            counts=amenity_counts(c.scores.amenity_counts if c.scores else None),
             basis=c.score_basis,
         ),
         score=round(r.score, 1),
-        breakdown=BuildingBreakdown.model_validate({k: _round(r.breakdown[k]) for k in FACTORS}),
+        breakdown=BuildingBreakdown.model_validate(
+            {k: round_or_none(r.breakdown[k]) for k in FACTORS}
+        ),
         reason=Reason(
             text=reason_text(r, station.name, dong_rent, (source, steps), req.budget.max_deposit),
             source="template",
         ),
     )
-
-
-def _unknown_counts() -> dict[str, int | None]:
-    return {cat: None for cat in CATEGORIES}
 
 
 def _dong_commute(result: CommuteResult | None) -> DongCommute | None:
@@ -252,7 +246,9 @@ def _dong(
 def _log_stale(rows: Mapping[str, Sequence[BuildingRow]]) -> None:
     stale = {r.key for rs in rows.values() for r in rs if r.stale_walk}
     if stale:  # 건물 도보(S6a)를 지금 그래프로 다시 계산해야 한다
-        logger.warning("건물 %d개는 도보를 계산한 그래프가 달라 동 기준으로 답했다", len(stale))
+        logger.warning(
+            "건물 %d개는 좌표가 있지만 도보가 없거나 그래프가 달라 동 기준으로 답했다", len(stale)
+        )
 
 
 def _recommend(
@@ -283,9 +279,14 @@ def _recommend(
         )
     predictions = prediction_store.get()
     _log_stale(rows)
+    no_walk = [c for c in codes if c not in commute.dongs]
+    if no_walk:  # S4와 같은 경고(그래프·대표점 재빌드 필요). 그 동의 동 기준 건물은 빠진다
+        logger.warning("통근 데이터에 없는 행정동 %d개", len(no_walk))
     walks: dict[str, DongWalk] = {c: commute.dongs[c] for c in codes if c in commute.dongs}
     walks.update({r.key: r.walk for rs in rows.values() for r in rs if r.walk is not None})
+    # 결과 dongs에는 동 코드와 건물 키가 함께 들어 있다(형식이 달라 겹치지 않는다).
     batch = commute_minutes(commute.graph, dest.lat, dest.lng, walks)
+    by_point = batch.dongs
 
     filters = Filters(
         req.budget.max_deposit, req.budget.max_rent, req.min_build_year, req.max_commute_min
@@ -294,7 +295,7 @@ def _recommend(
     candidates: list[Candidate] = []
     for code in codes:
         passed, funnels[code] = run_funnel(
-            rows.get(code, []), batch.dongs, batch.dongs.get(code), dongs[code].scores, filters
+            rows.get(code, []), by_point, by_point.get(code), dongs[code].scores, filters
         )
         candidates += passed
     ranked = rank_buildings(candidates, req.weights.model_dump(), src.rate_pct)

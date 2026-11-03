@@ -171,6 +171,7 @@ def _check_hard_filters(dsn, req, res):
     types = {TYPES[t] for t in req["housing_types"] if t in TYPES}
     with psycopg.connect(dsn) as conn:
         rows = conn.execute("SELECT building_key, adm_cd10 FROM building_dong").fetchall()
+        banded = set(conn.execute("SELECT building_key, area_band FROM building_stats").fetchall())
     membership = set(rows)
     count = 0
     for dong in res.json()["data"]["dongs"]:
@@ -181,6 +182,7 @@ def _check_hard_filters(dsn, req, res):
             assert bx.BY_KEY[b["building_id"]].htype in types
             assert TYPES[b["type"]] in types
             assert b["area_band"] == req["area_band"]
+            assert (b["building_id"], req["area_band"]) in banded  # 응답 복사가 아니라 DB로 본다
             assert b["recent"]["median_rent"] <= budget["max_rent"]
             assert b["recent"]["median_deposit"] <= budget["max_deposit"]
             assert b["commute"]["minutes"] <= req["max_commute_min"]
@@ -312,6 +314,9 @@ def test_stale_building_walks_fall_back_to_the_dong_and_are_logged(api, caplog):
     assert got["commute"]["basis"] == "dong"
     assert got["commute"]["minutes"] == _dong(res, bx.CHEONGRYONG)["commute"]["minutes"]
     assert any("그래프가 달라 동 기준" in r.getMessage() for r in caplog.records)
+    # 좌표가 있는 건물에 "좌표가 없어"라고 쓰지 않는다(Python 리뷰 HIGH 1)
+    assert "좌표가 없어" not in got["reason"]["text"]
+    assert "역 거리와 통근시간은 동 대표점 기준" in got["reason"]["text"]
 
 
 def test_building_without_a_score_row_takes_dong_amenity(api):
@@ -383,6 +388,11 @@ def test_shortage_reason_for_a_detached_only_request():
         ({"budget": {"max_deposit": 1000, "max_rent": 40}}, bx.CHEONGRYONG, "FEW_IN_BUDGET"),
         ({"min_build_year": 2016}, bx.CHEONGRYONG, "FEW_IN_BUILD_YEAR"),
         ({"max_commute_min": 10}, bx.DAEHAK, "FEW_IN_COMMUTE"),
+        (
+            {"area_band": "gt60", "budget": {"max_deposit": 100000, "max_rent": 1000}},
+            bx.CHEONGRYONG,
+            "FEW_IN_AREA_BAND",
+        ),
         ({}, bx.CHEONGRYONG, None),
     ],
 )
@@ -786,3 +796,71 @@ def test_csv_module_error_falls_back_instead_of_500(monkeypatch, tmp_path):
     monkeypatch.setattr(pred_mod, "parse_predictions", boom)
 
     assert PredictionStore().get() is None
+
+
+# ── Python 리뷰 MEDIUM 4·5 ─────────────────────────────────────
+
+
+def test_budget_boundary_is_inclusive(api):
+    office = "1162059500100400000-off"  # 사오피스텔: 월세 48, 보증금 800
+
+    at = _post(api, body(budget={"max_deposit": 800, "max_rent": 48}))
+    below = _post(api, body(budget={"max_deposit": 800, "max_rent": 47}))
+    dep_below = _post(api, body(budget={"max_deposit": 799, "max_rent": 48}))
+
+    assert office in {b["building_id"] for b in _dong(at, bx.CHEONGRYONG)["buildings"]}
+    assert office not in {b["building_id"] for b in _dong(below, bx.CHEONGRYONG)["buildings"]}
+    assert office not in {b["building_id"] for b in _dong(dep_below, bx.CHEONGRYONG)["buildings"]}
+
+
+def test_commute_boundary_uses_the_unrounded_minutes(api):
+    import math
+
+    apt = bx.BY_KEY["1162073500100100000-apt"]  # 대학동 일아파트(좌표, 걸어서 약 30분)
+    minutes = _building_commute(apt).minutes
+    assert minutes != int(minutes)
+
+    def keys(limit):
+        res = _post(api, body(dongs=[bx.DAEHAK], max_commute_min=limit))
+        return {b["building_id"] for b in _dong(res, bx.DAEHAK)["buildings"]}
+
+    assert apt.key in keys(math.ceil(minutes))
+    assert apt.key not in keys(math.floor(minutes))  # 반올림하면 같아 보여도 상한 밖이다
+
+
+def test_dong_missing_from_commute_data_is_logged(client, seeded_dsn, monkeypatch, caplog):
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
+    partial = CommuteData(
+        GRAPH, {k: v for k, v in COMMUTE.dongs.items() if k != bx.DAEHAK}, bx.GRAPH_SHA
+    )
+    app.dependency_overrides[get_commute_store] = lambda: CommuteStore(partial)
+    caplog.set_level(logging.WARNING)
+
+    res = _post(client, body(dongs=[bx.DAEHAK], max_commute_min=120))
+
+    dong = _dong(res, bx.DAEHAK)
+    assert dong["commute"] is None
+    # 동 기준 건물은 통근을 못 재 빠지고, 좌표 건물만 남는다
+    assert {b["commute"]["basis"] for b in dong["buildings"]} == {"building"}
+    assert any("통근 데이터에 없는 행정동 1개" in r.getMessage() for r in caplog.records)
+
+
+def test_shared_building_is_counted_once_in_the_cost_percentile(api):
+    one = _post(api, body(dongs=[bx.CHEONGRYONG]))
+    both = _post(api, body(dongs=[bx.CHEONGRYONG, bx.NAKSEONGDAE]))
+
+    def cost(res, code):
+        return {b["building_id"]: b["breakdown"]["cost"] for b in _dong(res, code)["buildings"]}
+
+    shared_a = cost(both, bx.CHEONGRYONG)[bx.SHARED_ROW.key]
+    shared_b = cost(both, bx.NAKSEONGDAE)[bx.SHARED_ROW.key]
+    assert shared_a == shared_b  # 같은 건물 = 같은 주거비 백분위
+    # 공유 건물 하나를 두 번 세면 다른 건물의 백분위가 한쪽으로 밀린다. 한 번만 세면
+    # 주거비 백분위의 평균(서로 다른 건물 기준)이 정확히 50이다.
+    seen = {}
+    for code in (bx.CHEONGRYONG, bx.NAKSEONGDAE):
+        for b in _dong(both, code)["buildings"]:
+            seen[b["building_id"]] = b["breakdown"]["cost"]
+    assert len(seen) == both.json()["meta"]["candidates"] - 1
+    assert abs(sum(seen.values()) / len(seen) - 50) < 0.1
+    assert one.status_code == 200

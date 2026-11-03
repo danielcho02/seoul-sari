@@ -157,7 +157,7 @@ def _legs(raw: list[RouteLeg], total: int) -> list[Leg]:
     )
 
 
-def _round(value: float | None) -> float | None:
+def round_or_none(value: float | None) -> float | None:
     return None if value is None else round(value, 1)
 
 
@@ -174,11 +174,11 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
         name=f.name,
         score=round(r.score, 1),
         # 비용·통근은 모든 후보에 있다(없으면 하드 필터에서 빠진다)
-        breakdown=Breakdown.model_validate({k: _round(r.breakdown[k]) for k in FACTORS}),
+        breakdown=Breakdown.model_validate({k: round_or_none(r.breakdown[k]) for k in FACTORS}),
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
             median_deposit=round(rent.median_deposit, 1),
-            median_converted_rent=_round(converted),
+            median_converted_rent=round_or_none(converted),
             budget_fit_share=round(rent.budget_fit_share, 4),
             n=rent.n,
             fallback=rent.fallback,

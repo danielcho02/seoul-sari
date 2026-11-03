@@ -187,7 +187,8 @@ def weighted_score(breakdown: Mapping[str, float | None], weights: Mapping[str, 
     return sum(weights[f] * used[f] for f in FACTORS) / total
 
 
-def _num(value: float) -> str:
+def fmt_num(value: float) -> str:
+    """문장용 숫자: 소수 한 자리, 천 단위 쉼표, 끝 0 없음."""
     return f"{round(value, 1):,g}"
 
 
@@ -212,8 +213,8 @@ def reason_text(r: Ranked, station_name: str, period: str) -> str:
         trip = f"목적지까지 걸어서 {round(cm.minutes)}분 걸립니다."
     scope = _SCOPE.get(rent.fallback)
     parts = [
-        f"{scope or f.name + '의'} 월세 중앙값은 {_num(rent.median_rent)}만원"
-        f"(보증금 {_num(rent.median_deposit)}만원)이고, {period} "
+        f"{scope or f.name + '의'} 월세 중앙값은 {fmt_num(rent.median_rent)}만원"
+        f"(보증금 {fmt_num(rent.median_deposit)}만원)이고, {period} "
         f"{scope + ' ' if scope else ''}월세 계약 중 "
         f"{round(rent.budget_fit_share * 100)}%가 예산 안입니다.",
         f"{station}까지 걸어서 {round(cm.nearest_walk_min)}분, {trip}",
