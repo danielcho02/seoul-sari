@@ -1,0 +1,336 @@
+"""POST /v1/recommendations/buildings (S6b). 계산은 sari.recommend_buildings, 여기는 입출력만.
+
+통근 그래프는 S4와 같은 CommuteStore를 쓴다. 대상 동 대표점과 좌표 건물을 한 번의 다익스트라로
+함께 계산한다. 예상 월세는 S7a 내보내기(SARI_RENT_MODEL_DIR)가 있으면 그 값, 없으면 최근 중앙값이다.
+"""
+
+import logging
+import os
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+
+from sari.api.areas import CommuteData, CommuteDep, CommuteStore, build_sources
+from sari.api.errors import AppError, validation_error
+from sari.api.predictions import RentPredictions, load_predictions, s7a_key
+from sari.api.schemas import (
+    Building,
+    BuildingAmenity,
+    BuildingBreakdown,
+    BuildingCommute,
+    BuildingCommuteMeta,
+    BuildingData,
+    BuildingDong,
+    BuildingEnvelope,
+    BuildingMeta,
+    BuildingRequest,
+    BuildingSources,
+    BuildingStation,
+    DongCommute,
+    DongRent,
+    ErrorEnvelope,
+    Expected,
+    ExpectedStep,
+    Funnel,
+    Point,
+    Reason,
+    Recent,
+    RentModelSource,
+)
+from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
+from sari.data.amenity import CATEGORIES
+from sari.data.rent import type_mask
+from sari.recommend import FACTORS, HOUSING_TYPES, connect_read_only, fetch_source_meta
+from sari.recommend_buildings import (
+    BUILDING_TYPES,
+    MIN_CANDIDATES,
+    SMALL_SAMPLE,
+    TYPE_IDS,
+    BuildingRow,
+    Candidate,
+    DongRow,
+    ExpectedSource,
+    Filters,
+    FunnelCounts,
+    RankedBuilding,
+    fetch_building_rows,
+    fetch_dong_rows,
+    rank_buildings,
+    reason_text,
+    run_funnel,
+    shortage_reason,
+    unknown_dongs,
+)
+from sari.recommend_buildings import DongRent as DongRentFacts
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+Steps = tuple[tuple[float, float], ...]
+Estimate = tuple[ExpectedSource, Steps]
+
+
+# ── S7a 예측: 처음 쓸 때 읽어 두고 재사용한다 ───────────────────
+
+
+class PredictionStore:
+    """SARI_RENT_MODEL_DIR(derived/rent-model/<수집일>/)의 예측을 처음 쓸 때 읽어 둔다.
+
+    없거나 읽지 못하면 최근 중앙값으로 답하고(expected.source = recent_median, 응답에 드러난다)
+    오류 로그를 남긴다. 실패는 기억하지 않는다(다음 요청이 다시 읽는다).
+    shortcut: 로컬 경로만 읽는다. S3 derived/에서 받는 방법은 통근 그래프와 같이 인프라에서 정한다.
+    """
+
+    def __init__(self, data: RentPredictions | None = None) -> None:
+        self._data = data
+
+    def get(self) -> RentPredictions | None:
+        if self._data is None:
+            folder = os.environ.get("SARI_RENT_MODEL_DIR")
+            if not folder:
+                return None
+            try:
+                self._data = load_predictions(Path(folder))
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                # 설정 경로와 파일 이야기라 요청 값이 섞이지 않는다.
+                logger.error("rent model load failed: %s: %s", type(e).__name__, e)
+                return None
+        return self._data
+
+
+_predictions = PredictionStore()
+
+
+def get_prediction_store() -> PredictionStore:
+    return _predictions
+
+
+PredictionDep = Annotated[PredictionStore, Depends(get_prediction_store)]
+
+
+# ── 응답 조립 ──────────────────────────────────────────────
+
+
+def _expected(row: BuildingRow, band: str, predictions: RentPredictions | None) -> Estimate:
+    stats = row.stats
+    if stats is None:  # 후보는 통계가 있다(run_funnel). 여기 오면 버그다
+        raise RuntimeError(f"통계 없는 건물이 후보에 들어왔다: {row.key}")
+    if predictions is not None:
+        key = s7a_key(row.beop_cd10, row.san, row.main_no, row.sub_no, row.housing_type)
+        found = None if key is None else predictions.by_key.get((key, band))
+        if found is not None:
+            return found.source, found.steps
+    return "recent_median", ((stats.deposit_p50, stats.rent_p50),)
+
+
+def _round(value: float | None) -> float | None:
+    return None if value is None else round(value, 1)
+
+
+def _walk_of(c: Candidate, commute: CommuteData) -> DongWalk:
+    if c.basis == "building" and c.row.walk is not None:
+        return c.row.walk
+    return commute.dongs[c.row.adm_cd10]
+
+
+def _building(
+    position: int,
+    r: RankedBuilding,
+    req: BuildingRequest,
+    commute: CommuteData,
+    dong_rent: DongRentFacts | None,
+    predictions: RentPredictions | None,
+) -> Building:
+    c = r.candidate
+    row, s, cm = c.row, c.stats, c.commute
+    if cm.mode == "unreachable":  # run_funnel이 inf 통근을 빼므로 여기 오면 버그다
+        raise RuntimeError(f"닿지 않는 건물이 결과에 들어왔다: {row.key}")
+    walk = _walk_of(c, commute)
+    station = commute.graph.stations[cm.nearest_station]
+    source, steps = _expected(row, req.area_band, predictions)
+    return Building(
+        rank=position,
+        building_id=row.key,
+        name=row.name,
+        type=TYPE_IDS[row.housing_type],
+        address=row.address,
+        location=None if row.point is None else Point(lat=row.point[0], lng=row.point[1]),
+        area_band=req.area_band,
+        area_m2=_round(s.area_m2),
+        build_year=s.build_year,
+        recent=Recent(
+            median_rent=round(s.rent_p50, 1),
+            median_deposit=round(s.deposit_p50, 1),
+            rent_p25=round(s.rent_p25, 1),
+            rent_p75=round(s.rent_p75, 1),
+            n=s.n,
+            latest_contract=s.latest_contract.isoformat(),
+            small_sample=s.n < SMALL_SAMPLE,
+        ),
+        expected=Expected(
+            source=source,
+            steps=[ExpectedStep(deposit=round(d, 1), rent=round(v, 1)) for d, v in steps],
+        ),
+        station=BuildingStation(
+            id=station.id,
+            name=station.name,
+            lines=list(station.lines),
+            walk_min=round(cm.nearest_walk_min),
+            distance_m=round(walk.nearest_km * 1000),
+            far_from_station=cm.far_from_station,
+            basis=c.basis,
+        ),
+        commute=BuildingCommute(
+            minutes=round(cm.minutes), transfers=cm.transfers, mode=cm.mode, basis=c.basis
+        ),
+        amenity=BuildingAmenity(
+            counts=c.scores.amenity_counts if c.scores else _unknown_counts(),
+            basis=c.score_basis,
+        ),
+        score=round(r.score, 1),
+        breakdown=BuildingBreakdown.model_validate({k: _round(r.breakdown[k]) for k in FACTORS}),
+        reason=Reason(
+            text=reason_text(r, station.name, dong_rent, (source, steps), req.budget.max_deposit),
+            source="template",
+        ),
+    )
+
+
+def _unknown_counts() -> dict[str, int | None]:
+    return {cat: None for cat in CATEGORIES}
+
+
+def _dong_commute(result: CommuteResult | None) -> DongCommute | None:
+    if result is None or result.mode == "unreachable":
+        return None
+    return DongCommute(minutes=round(result.minutes), transfers=result.transfers, mode=result.mode)
+
+
+def _dong(
+    dong: DongRow,
+    counts: FunnelCounts,
+    buildings: list[Building],
+    commute: CommuteResult | None,
+    has_types: bool,
+) -> BuildingDong:
+    rent = dong.rent
+    return BuildingDong(
+        adm_cd10=dong.adm_cd10,
+        name=dong.name,
+        rent=None
+        if rent is None
+        else DongRent(
+            median_rent=round(rent.median_rent, 1),
+            median_deposit=round(rent.median_deposit, 1),
+            n=rent.n,
+            fallback=rent.fallback,
+        ),
+        commute=_dong_commute(commute),
+        candidates=counts.commute,
+        funnel=Funnel(**vars(counts)),
+        shortage_reason=shortage_reason(counts, building_types=has_types),
+        buildings=buildings,
+    )
+
+
+def _log_stale(rows: Mapping[str, Sequence[BuildingRow]]) -> None:
+    stale = {r.key for rs in rows.values() for r in rs if r.stale_walk}
+    if stale:  # 건물 도보(S6a)를 지금 그래프로 다시 계산해야 한다
+        logger.warning("건물 %d개는 도보를 계산한 그래프가 달라 동 기준으로 답했다", len(stale))
+
+
+def _recommend(
+    req: BuildingRequest, store: CommuteStore, prediction_store: PredictionStore
+) -> BuildingEnvelope:
+    # 목적지는 메모리 그래프 계산에만 쓰고 DB·로그로 보내지 않는다(데이터 규칙 1).
+    dest = req.destination
+    types = [BUILDING_TYPES[t] for t in req.housing_types if t in BUILDING_TYPES]
+    # 동 시세는 건물 후보와 같은 유형으로 본다. 단독다가구만 고르면 그 유형의 동 시세(D2).
+    mask = type_mask(types or [HOUSING_TYPES[t] for t in req.housing_types])
+    codes = req.adm_cd10s
+    with connect_read_only() as conn:
+        missing = unknown_dongs(conn, codes)
+        if missing:
+            raise validation_error([f"adm_cd10s.{i}" for i in missing])
+        src = fetch_source_meta(conn, req.area_band)
+        start, end, computed = src.period_start, src.period_end, src.rent_computed
+        if start is None or end is None or computed is None:
+            raise AppError(503, "RENT_DATA_UNAVAILABLE")
+        commute = store.get(conn)
+        dongs = fetch_dong_rows(conn, codes, req.area_band, mask)
+        rows = (
+            fetch_building_rows(
+                conn, codes, types, req.area_band, commute.graph_sha256, commute.graph.stations
+            )
+            if types
+            else {}
+        )
+    predictions = prediction_store.get()
+    _log_stale(rows)
+    walks: dict[str, DongWalk] = {c: commute.dongs[c] for c in codes if c in commute.dongs}
+    walks.update({r.key: r.walk for rs in rows.values() for r in rs if r.walk is not None})
+    batch = commute_minutes(commute.graph, dest.lat, dest.lng, walks)
+
+    filters = Filters(
+        req.budget.max_deposit, req.budget.max_rent, req.min_build_year, req.max_commute_min
+    )
+    funnels: dict[str, FunnelCounts] = {}
+    candidates: list[Candidate] = []
+    for code in codes:
+        passed, funnels[code] = run_funnel(
+            rows.get(code, []), batch.dongs, batch.dongs.get(code), dongs[code].scores, filters
+        )
+        candidates += passed
+    ranked = rank_buildings(candidates, req.weights.model_dump(), src.rate_pct)
+
+    per_dong: dict[str, list[Building]] = {code: [] for code in codes}
+    for r in ranked:
+        code = r.candidate.row.adm_cd10
+        if len(per_dong[code]) < req.limit:
+            per_dong[code].append(
+                _building(len(per_dong[code]) + 1, r, req, commute, dongs[code].rent, predictions)
+            )
+    out = [_dong(dongs[c], funnels[c], per_dong[c], batch.dongs.get(c), bool(types)) for c in codes]
+    returned = [b for d in out for b in d.buildings]
+    sources = build_sources(src, computed.isoformat())
+    meta = BuildingMeta(
+        rent_period=f"{start:%Y-%m}~{end:%Y-%m}",
+        sources=BuildingSources(
+            **sources.model_dump(),
+            rent_model=None
+            if predictions is None
+            else RentModelSource(as_of=predictions.as_of, base_date=predictions.base_date),
+        ),
+        commute=BuildingCommuteMeta(
+            mode="subway",
+            dest_far_from_station=batch.dest_far_from_station,
+            building_basis=sum(b.commute.basis == "building" for b in returned),
+            dong_basis=sum(b.commute.basis == "dong" for b in returned),
+        ),
+        candidates=len(candidates),
+        min_candidates=MIN_CANDIDATES,
+        detached_dong_only="detached" in req.housing_types,
+    )
+    return BuildingEnvelope(success=True, data=BuildingData(dongs=out), error=None, meta=meta)
+
+
+_ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (413, 422, 500, 503)}
+
+
+@router.post("/v1/recommendations/buildings", response_model=BuildingEnvelope, responses=_ERRORS)
+def recommend_buildings(
+    req: BuildingRequest, store: CommuteDep, predictions: PredictionDep
+) -> BuildingEnvelope:
+    """대상 행정동 안에서 하드 필터를 통과한 건물·단지를 동마다 적합도 순으로 돌려준다.
+
+    인증 없는 공개 API다. 요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).
+    """
+    started = time.perf_counter()
+    result = _recommend(req, store, predictions)
+    latency_ms = (time.perf_counter() - started) * 1000
+    results = sum(len(d.buildings) for d in result.data.dongs)
+    logger.info("buildings ok latency_ms=%.0f results=%d", latency_ms, results)
+    return result

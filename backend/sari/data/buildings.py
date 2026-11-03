@@ -267,15 +267,17 @@ SELECT b.building_key, m.adm_cd10 FROM building b JOIN adm_beop_map m USING (beo
 WHERE b.adm_cd10 IS NULL AND b.housing_type = ANY(%(types)s)
 """
 # rent_stats와 같은 분위수(percentile_cont). 건축연도는 가장 많이 적힌 값(같으면 이른 해).
+# 전용면적 중앙값은 S6b 응답의 area_m2다.
 _INSERT_STATS = """
 INSERT INTO building_stats (building_key, area_band, rent_p25, rent_p50, rent_p75, deposit_p25,
                             deposit_p50, deposit_p75, n, latest_contract, build_year,
-                            period_start, period_end)
+                            period_start, period_end, area_m2_p50)
 SELECT building_key, area_band, r[1], r[2], r[3], d[1], d[2], d[3], n, latest, build_year,
-       %(start)s, %(end)s
+       %(start)s, %(end)s, area
 FROM (
   SELECT s.building_key, c.area_band, count(*) AS n, max(c.contract_date) AS latest,
          mode() WITHIN GROUP (ORDER BY c.build_year) AS build_year,
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY c.area_m2) AS area,
          percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY c.rent_man) AS r,
          percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY c.deposit_man) AS d
   FROM s6a_contract s JOIN rent_contract c USING (natural_key)

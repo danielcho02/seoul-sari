@@ -111,6 +111,75 @@
           }
         }
       }
+    },
+    "/v1/recommendations/buildings": {
+      "post": {
+        "summary": "Recommend Buildings",
+        "description": "대상 행정동 안에서 하드 필터를 통과한 건물·단지를 동마다 적합도 순으로 돌려준다.\n\n인증 없는 공개 API다. 요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).",
+        "operationId": "recommend_buildings_v1_recommendations_buildings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuildingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildingEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -414,6 +483,635 @@
         ],
         "title": "Budget"
       },
+      "Building": {
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "title": "Rank",
+            "description": "그 동 안의 순위"
+          },
+          "building_id": {
+            "type": "string",
+            "title": "Building Id",
+            "description": "S6a 건물 키(PNU 19자리 + '-' + 유형)"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "apartment",
+              "officetel",
+              "rowhouse"
+            ],
+            "title": "Type"
+          },
+          "address": {
+            "type": "string",
+            "title": "Address",
+            "description": "지번 주소(구 법정동 [산]본번-부번). 좌표가 없으면 프런트가 이 주소로 브라우저에서 지오코딩해 표시만 한다(데이터 규칙 1)"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Point"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "저장된 좌표(D1: OA-15818 아파트만). 없으면 null"
+          },
+          "area_band": {
+            "type": "string",
+            "enum": [
+              "le33",
+              "33to60",
+              "gt60"
+            ],
+            "title": "Area Band"
+          },
+          "area_m2": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Area M2",
+            "description": "전용면적 중앙값(㎡). 적재 전 행이면 null"
+          },
+          "build_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Year",
+            "description": "가장 많이 적힌 건축연도. 모르면 null"
+          },
+          "recent": {
+            "$ref": "#/components/schemas/Recent"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/Expected"
+          },
+          "station": {
+            "$ref": "#/components/schemas/BuildingStation"
+          },
+          "commute": {
+            "$ref": "#/components/schemas/BuildingCommute"
+          },
+          "amenity": {
+            "$ref": "#/components/schemas/BuildingAmenity"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score",
+            "description": "Σ 중요도 × breakdown / Σ 중요도(0~100)"
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/BuildingBreakdown"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rank",
+          "building_id",
+          "name",
+          "type",
+          "address",
+          "location",
+          "area_band",
+          "area_m2",
+          "build_year",
+          "recent",
+          "expected",
+          "station",
+          "commute",
+          "amenity",
+          "score",
+          "breakdown",
+          "reason"
+        ],
+        "title": "Building"
+      },
+      "BuildingAmenity": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Counts",
+            "description": "카테고리별 시설 수. null = 그 카테고리 자료가 없어 모른다"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "building",
+              "dong"
+            ],
+            "title": "Basis"
+          }
+        },
+        "type": "object",
+        "required": [
+          "counts",
+          "basis"
+        ],
+        "title": "BuildingAmenity"
+      },
+      "BuildingBreakdown": {
+        "properties": {
+          "cost": {
+            "type": "number",
+            "title": "Cost"
+          },
+          "commute": {
+            "type": "number",
+            "title": "Commute"
+          },
+          "station": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Station",
+            "description": "null = 교통 점수를 모른다. 총점에는 50"
+          },
+          "amenity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amenity",
+            "description": "null = 생활편의 점수를 모른다. 총점에는 50"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cost",
+          "commute",
+          "station",
+          "amenity"
+        ],
+        "title": "BuildingBreakdown",
+        "description": "같은 요청의 모든 후보 건물 안 백분위(0~100). 후보끼리의 상대값이다."
+      },
+      "BuildingCommute": {
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          },
+          "transfers": {
+            "type": "integer",
+            "title": "Transfers",
+            "description": "walk_only면 0"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "subway",
+              "walk_only"
+            ],
+            "title": "Mode"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "building",
+              "dong"
+            ],
+            "title": "Basis",
+            "description": "building = 건물 좌표(D1: OA-15818 아파트) 기준으로 새로 계산, dong = 좌표가 없어 동 대표점 값(화면에 '동 기준'으로 밝힌다)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "minutes",
+          "transfers",
+          "mode",
+          "basis"
+        ],
+        "title": "BuildingCommute"
+      },
+      "BuildingCommuteMeta": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "subway",
+            "title": "Mode"
+          },
+          "dest_far_from_station": {
+            "type": "boolean",
+            "title": "Dest Far From Station"
+          },
+          "building_basis": {
+            "type": "integer",
+            "title": "Building Basis",
+            "description": "돌려준 건물 중 건물 좌표 기준 통근 수"
+          },
+          "dong_basis": {
+            "type": "integer",
+            "title": "Dong Basis",
+            "description": "돌려준 건물 중 동 대표점 기준 통근 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "dest_far_from_station",
+          "building_basis",
+          "dong_basis"
+        ],
+        "title": "BuildingCommuteMeta"
+      },
+      "BuildingData": {
+        "properties": {
+          "dongs": {
+            "items": {
+              "$ref": "#/components/schemas/BuildingDong"
+            },
+            "type": "array",
+            "title": "Dongs",
+            "description": "요청한 adm_cd10s 순서"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dongs"
+        ],
+        "title": "BuildingData"
+      },
+      "BuildingDong": {
+        "properties": {
+          "adm_cd10": {
+            "type": "string",
+            "title": "Adm Cd10"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "rent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DongRent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "동 시세. 같은 조건 계약이 서울 전체에도 없으면 null"
+          },
+          "commute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DongCommute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "동 대표점 통근. 닿지 않으면 null"
+          },
+          "candidates": {
+            "type": "integer",
+            "title": "Candidates",
+            "description": "하드 필터를 모두 통과한 건물 수(limit 전)"
+          },
+          "funnel": {
+            "$ref": "#/components/schemas/Funnel"
+          },
+          "shortage_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "NO_BUILDING_TYPE",
+                  "FEW_BUILDINGS",
+                  "FEW_IN_AREA_BAND",
+                  "FEW_IN_BUDGET",
+                  "FEW_IN_BUILD_YEAR",
+                  "FEW_IN_COMMUTE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shortage Reason",
+            "description": "candidates가 5개 미만일 때만 값이 있다. 처음으로 5개 밑이 된 단계"
+          },
+          "buildings": {
+            "items": {
+              "$ref": "#/components/schemas/Building"
+            },
+            "type": "array",
+            "title": "Buildings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "adm_cd10",
+          "name",
+          "rent",
+          "commute",
+          "candidates",
+          "funnel",
+          "shortage_reason",
+          "buildings"
+        ],
+        "title": "BuildingDong"
+      },
+      "BuildingEnvelope": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": true,
+            "title": "Success"
+          },
+          "data": {
+            "$ref": "#/components/schemas/BuildingData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/BuildingMeta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "BuildingEnvelope"
+      },
+      "BuildingMeta": {
+        "properties": {
+          "rent_period": {
+            "type": "string",
+            "title": "Rent Period",
+            "description": "월세 통계 기간 YYYY-MM~YYYY-MM"
+          },
+          "sources": {
+            "$ref": "#/components/schemas/BuildingSources"
+          },
+          "commute": {
+            "$ref": "#/components/schemas/BuildingCommuteMeta"
+          },
+          "candidates": {
+            "type": "integer",
+            "title": "Candidates",
+            "description": "모든 대상 동의 하드 필터 통과 건물 수 합"
+          },
+          "min_candidates": {
+            "type": "integer",
+            "title": "Min Candidates",
+            "description": "이보다 적은 동에 shortage_reason을 붙인다"
+          },
+          "detached_dong_only": {
+            "type": "boolean",
+            "title": "Detached Dong Only",
+            "description": "요청에 단독다가구가 있다. 지번이 없어 건물 후보가 없고 동 시세에만 쓴다(D2)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rent_period",
+          "sources",
+          "commute",
+          "candidates",
+          "min_candidates",
+          "detached_dong_only"
+        ],
+        "title": "BuildingMeta"
+      },
+      "BuildingRequest": {
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/Destination"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/Budget"
+          },
+          "max_commute_min": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 10.0,
+            "title": "Max Commute Min",
+            "description": "최대 통근시간(분)"
+          },
+          "mode": {
+            "type": "string",
+            "const": "subway",
+            "title": "Mode",
+            "description": "D4: 지하철+도보만(버스는 2단계)",
+            "default": "subway"
+          },
+          "weights": {
+            "$ref": "#/components/schemas/Weights"
+          },
+          "area_band": {
+            "type": "string",
+            "enum": [
+              "le33",
+              "33to60",
+              "gt60"
+            ],
+            "title": "Area Band",
+            "description": "전용면적 구간: ≤33㎡, 33~60㎡, >60㎡"
+          },
+          "housing_types": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "apartment",
+                "officetel",
+                "rowhouse",
+                "detached"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Housing Types"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 10
+          },
+          "adm_cd10s": {
+            "items": {
+              "type": "string",
+              "pattern": "^11[0-9]{8}$",
+              "description": "서울 행정동 코드 10자리(2026-07-01 기준)"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Adm Cd10S",
+            "description": "대상 행정동(1~10개, 겹치면 거부). 모르는 코드는 422"
+          },
+          "min_build_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1900.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Build Year",
+            "description": "건축연도 하한. 값이 있으면 건축연도를 모르는 건물도 뺀다"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "destination",
+          "budget",
+          "max_commute_min",
+          "weights",
+          "area_band",
+          "adm_cd10s"
+        ],
+        "title": "BuildingRequest",
+        "description": "지역 추천(S4)과 같은 조건 + 대상 행정동 + 건축연도 하한. 검증은 AreaRequest를 그대로 쓴다.\n\n선호 면적은 area_band(건물 × 면적 구간 통계로 거른다), limit은 동마다 돌려줄 건물 수다."
+      },
+      "BuildingSources": {
+        "properties": {
+          "rent": {
+            "type": "string",
+            "title": "Rent",
+            "description": "월세 통계 계산일(YYYY-MM-DD)"
+          },
+          "conversion_rate": {
+            "$ref": "#/components/schemas/ConversionRateSource"
+          },
+          "scores": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scores",
+            "description": "생활편의·교통 점수 계산일. 점수가 없으면 null"
+          },
+          "rent_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RentModelSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "예상 월세에 쓴 S7a 내보내기. 없으면 null(모든 expected가 recent_median)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rent",
+          "conversion_rate",
+          "scores",
+          "rent_model"
+        ],
+        "title": "BuildingSources"
+      },
+      "BuildingStation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "walk_min": {
+            "type": "integer",
+            "title": "Walk Min",
+            "description": "직선거리 × 우회계수 ÷ 보행속도로 낸 추정 도보 분"
+          },
+          "distance_m": {
+            "type": "integer",
+            "title": "Distance M",
+            "description": "가장 가까운 역까지 직선거리(m)"
+          },
+          "far_from_station": {
+            "type": "boolean",
+            "title": "Far From Station",
+            "description": "D4: 1km 안에 역이 없다"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "building",
+              "dong"
+            ],
+            "title": "Basis",
+            "description": "building = 건물 좌표 기준, dong = 동 대표점 기준"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "lines",
+          "walk_min",
+          "distance_m",
+          "far_from_station",
+          "basis"
+        ],
+        "title": "BuildingStation"
+      },
       "Commute": {
         "properties": {
           "minutes": {
@@ -568,6 +1266,67 @@
         ],
         "title": "Destination"
       },
+      "DongCommute": {
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          },
+          "transfers": {
+            "type": "integer",
+            "title": "Transfers"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "subway",
+              "walk_only"
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "minutes",
+          "transfers",
+          "mode"
+        ],
+        "title": "DongCommute"
+      },
+      "DongRent": {
+        "properties": {
+          "median_rent": {
+            "type": "number",
+            "title": "Median Rent"
+          },
+          "median_deposit": {
+            "type": "number",
+            "title": "Median Deposit"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "fallback": {
+            "type": "string",
+            "enum": [
+              "dong",
+              "gu",
+              "seoul"
+            ],
+            "title": "Fallback"
+          }
+        },
+        "type": "object",
+        "required": [
+          "median_rent",
+          "median_deposit",
+          "n",
+          "fallback"
+        ],
+        "title": "DongRent",
+        "description": "같은 유형(단독다가구 제외)·면적 구간의 동 시세(S1b rent_stats). 건물 값과 나란히 본다."
+      },
       "ErrorBody": {
         "properties": {
           "code": {
@@ -634,6 +1393,91 @@
         ],
         "title": "ErrorEnvelope"
       },
+      "Expected": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "model",
+              "baseline",
+              "recent_median"
+            ],
+            "title": "Source",
+            "description": "model·baseline = S7a 내보내기(보증금 단계별), recent_median = S7a 결과가 없어 최근 중앙값(단계 하나)"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ExpectedStep"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "보증금 오름차순"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "steps"
+        ],
+        "title": "Expected"
+      },
+      "ExpectedStep": {
+        "properties": {
+          "deposit": {
+            "type": "number",
+            "title": "Deposit",
+            "description": "보증금(만원)"
+          },
+          "rent": {
+            "type": "number",
+            "title": "Rent",
+            "description": "그 보증금일 때 예상 월세(만원)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deposit",
+          "rent"
+        ],
+        "title": "ExpectedStep"
+      },
+      "Funnel": {
+        "properties": {
+          "buildings": {
+            "type": "integer",
+            "title": "Buildings",
+            "description": "요청 유형의 후보 건물(S6a 후보 기준 통과)"
+          },
+          "area_band": {
+            "type": "integer",
+            "title": "Area Band"
+          },
+          "budget": {
+            "type": "integer",
+            "title": "Budget",
+            "description": "최근 중앙값이 보증금·월세 상한 안"
+          },
+          "build_year": {
+            "type": "integer",
+            "title": "Build Year"
+          },
+          "commute": {
+            "type": "integer",
+            "title": "Commute",
+            "description": "= candidates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "buildings",
+          "area_band",
+          "budget",
+          "build_year",
+          "commute"
+        ],
+        "title": "Funnel",
+        "description": "하드 필터 단계별로 남은 건물 수(앞 단계를 통과한 것 중)."
+      },
       "NearestStation": {
         "properties": {
           "id": {
@@ -671,6 +1515,24 @@
         ],
         "title": "NearestStation"
       },
+      "Point": {
+        "properties": {
+          "lat": {
+            "type": "number",
+            "title": "Lat"
+          },
+          "lng": {
+            "type": "number",
+            "title": "Lng"
+          }
+        },
+        "type": "object",
+        "required": [
+          "lat",
+          "lng"
+        ],
+        "title": "Point"
+      },
       "Reason": {
         "properties": {
           "text": {
@@ -690,6 +1552,53 @@
           "source"
         ],
         "title": "Reason"
+      },
+      "Recent": {
+        "properties": {
+          "median_rent": {
+            "type": "number",
+            "title": "Median Rent"
+          },
+          "median_deposit": {
+            "type": "number",
+            "title": "Median Deposit"
+          },
+          "rent_p25": {
+            "type": "number",
+            "title": "Rent P25"
+          },
+          "rent_p75": {
+            "type": "number",
+            "title": "Rent P75"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N",
+            "description": "표본 수. 인기 지표가 아니다(2025-09-30 이후 공개 건수 감소)"
+          },
+          "latest_contract": {
+            "type": "string",
+            "title": "Latest Contract",
+            "description": "가장 최근 계약일(YYYY-MM-DD)"
+          },
+          "small_sample": {
+            "type": "boolean",
+            "title": "Small Sample",
+            "description": "표본이 적어 중앙값이 흔들릴 수 있다. 동 시세(dongs[].rent)와 나란히 본다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "median_rent",
+          "median_deposit",
+          "rent_p25",
+          "rent_p75",
+          "n",
+          "latest_contract",
+          "small_sample"
+        ],
+        "title": "Recent",
+        "description": "건물 × 선호 면적 구간의 최근 12개월 월세 신규 계약(S6a building_stats)."
       },
       "Rent": {
         "properties": {
@@ -751,6 +1660,26 @@
           "source"
         ],
         "title": "Rent"
+      },
+      "RentModelSource": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "title": "As Of",
+            "description": "S7a 원본 수집일(YYYY-MM-DD)"
+          },
+          "base_date": {
+            "type": "string",
+            "title": "Base Date",
+            "description": "S7a 학습 마지막 날(YYYY-MM-DD)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "base_date"
+        ],
+        "title": "RentModelSource"
       },
       "RideLeg": {
         "properties": {
