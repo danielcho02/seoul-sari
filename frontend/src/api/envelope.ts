@@ -37,14 +37,17 @@ export function clientError(kind: 'timeout' | 'network'): ApiError {
   return { kind, code: kind === 'timeout' ? 'TIMEOUT' : 'NETWORK_ERROR', status: null, message: CLIENT_MESSAGES[kind], fields: [] }
 }
 
+// 봉투가 아니거나 읽다가 깨진 응답. 429(API Gateway 스로틀)는 따로 말한다.
+export function badResponse(status: number): AreaResult {
+  const message = status === 429 ? CLIENT_MESSAGES.throttled : CLIENT_MESSAGES.badResponse
+  return { ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status, message, fields: [] } }
+}
+
 // status: HTTP 상태. body: JSON으로 읽은 본문(읽지 못했으면 undefined).
 export function fromEnvelope(status: number, body: unknown): AreaResult {
   const ok = status >= 200 && status < 300
   // 성공 봉투는 2xx에서만, 오류 봉투는 2xx가 아닐 때만 믿는다.
-  if (!isEnvelope(body) || body.success !== ok) {
-    const message = status === 429 ? CLIENT_MESSAGES.throttled : CLIENT_MESSAGES.badResponse
-    return { ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status, message, fields: [] } }
-  }
+  if (!isEnvelope(body) || body.success !== ok) return badResponse(status)
   if (body.success) return { ok: true, areas: body.data.areas, meta: body.meta }
   const { code, message, fields } = body.error
   const kind = status === 422 || code === 'VALIDATION_ERROR' ? 'validation' : 'server'

@@ -87,6 +87,8 @@ $env:VITE_API_BASE_URL = "<ApiUrl>"; npm run build; Remove-Item Env:VITE_API_BAS
 aws s3 sync dist s3://<SiteBucketName> --delete
 ```
 
+`VITE_API_BASE_URL`을 주면 실제 API로 빌드된다(`frontend/src/api/config.ts`). `VITE_API_MODE`는 비우거나 `live`로 둔다. 다른 값(오타)이면 빌드가 멈춘다. 배포본 화면 위에 "예시 데이터"가 보이면 목업으로 빌드된 것이니 다시 빌드한다.
+
 CloudFront를 켰으면 캐시를 비운다.
 
 ```bash

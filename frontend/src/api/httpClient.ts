@@ -1,4 +1,4 @@
-import { clientError, fromEnvelope } from './envelope'
+import { badResponse, clientError, fromEnvelope } from './envelope'
 import type { AreaClient, AreaRequest, AreaResult } from './types'
 
 // S4 추천 API(POST /v1/recommendations/areas)를 부르는 실제 클라이언트. 목업(mockClient)과 같은 AreaClient다.
@@ -40,6 +40,9 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     )
     stopped.catch(() => {})
 
+    let status: number
+    let body: unknown
+    // 응답 받기·본문 읽기만 감싼다. 여기서 난 예외만 연결 실패·시간 초과다.
     try {
       const res = await Promise.race([
         (doFetch ?? globalThis.fetch)(url, {
@@ -52,14 +55,20 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
         }),
         stopped,
       ])
-      const body: unknown = await Promise.race([res.json().catch(() => undefined), stopped])
-      return fromEnvelope(res.status, body)
+      status = res.status
+      body = await Promise.race([res.json().catch(() => undefined), stopped])
     } catch {
       if (signal?.aborted) throw abortError()
       return { ok: false, error: clientError(timedOut ? 'timeout' : 'network') }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', cancel)
+    }
+    // 봉투 해석 중 예외(우리 코드 버그·뜻밖의 모양)는 연결 실패가 아니라 읽지 못한 응답이다.
+    try {
+      return fromEnvelope(status, body)
+    } catch {
+      return badResponse(status)
     }
   }
 

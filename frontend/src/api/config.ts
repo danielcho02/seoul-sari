@@ -1,5 +1,6 @@
 import { createHttpClient } from './httpClient'
 import { mockClient } from './mockClient'
+import { parseApiMode } from './mode'
 import type { AreaClient } from './types'
 
 // 빌드 때 정하는 API 설정. vite.config.ts의 envPrefix(VITE_API_)라 번들에 들어가도 되는 값만 둔다.
@@ -14,11 +15,10 @@ export interface ApiEnv {
 export type ClientMode = 'mock' | 'live'
 
 export function clientMode(env: ApiEnv = import.meta.env): ClientMode {
-  const mode = env.VITE_API_MODE?.trim().toLowerCase()
-  if (mode === 'live') return 'live'
-  // 모르는 값은 목업으로 둔다. 화면의 "예시 데이터" 배너가 잘못 고른 것을 드러낸다.
-  if (mode) return 'mock'
-  return apiBaseUrl(env) ? 'live' : 'mock'
+  const mode = parseApiMode(env.VITE_API_MODE)
+  // 모르는 값은 vite.config.ts가 개발 서버·빌드 시작 때 막는다(assertApiMode). 여기까지 오면 목업으로 두고 "예시 데이터" 배너가 드러낸다.
+  if (mode === 'invalid') return 'mock'
+  return mode ?? (apiBaseUrl(env) ? 'live' : 'mock')
 }
 
 export const apiBaseUrl = (env: ApiEnv = import.meta.env): string => (env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { apiBaseUrl, clientMode, pickClient } from './config'
+import { assertApiMode } from './mode'
 import { mockClient } from './mockClient'
 
 describe('API configuration from VITE_API_ variables', () => {
@@ -32,5 +33,16 @@ describe('API configuration from VITE_API_ variables', () => {
     expect(apiBaseUrl({ VITE_API_BASE_URL: 'https://abc.execute-api.us-east-1.amazonaws.com//' })).toBe(
       'https://abc.execute-api.us-east-1.amazonaws.com',
     )
+  })
+})
+
+describe('assertApiMode (vite.config.ts checks it before dev and build)', () => {
+  it('accepts empty, live and mock in any case', () => {
+    for (const value of [undefined, '', ' ', 'live', 'mock', ' LIVE ', 'Mock']) expect(() => assertApiMode(value)).not.toThrow()
+  })
+
+  it('fails fast on a typo instead of silently building the mock', () => {
+    expect(() => assertApiMode('lvie')).toThrow(/VITE_API_MODE.*lvie.*live.*mock/)
+    expect(() => assertApiMode('prod')).toThrow()
   })
 })

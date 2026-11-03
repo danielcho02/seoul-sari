@@ -1,8 +1,9 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv, type UserConfig } from 'vite'
+import { assertApiMode } from './src/api/mode.ts'
 
-export default defineConfig({
+const config: UserConfig = {
   plugins: [react()],
   // REST 키(KAKAO_REST_API_KEY 등)가 번들에 들어가지 않도록 노출 접두사를 좁힌다.
   envPrefix: ['VITE_API_', 'KAKAO_JS_'],
@@ -24,4 +25,10 @@ export default defineConfig({
       thresholds: { statements: 80, branches: 80, functions: 80, lines: 80 },
     },
   },
+}
+
+export default defineConfig(({ mode }) => {
+  // VITE_API_MODE 오타면 목업이 조용히 빌드된다. 개발 서버·빌드를 시작할 때 막는다(.env 파일과 셸 환경변수 모두).
+  assertApiMode(loadEnv(mode, process.cwd(), 'VITE_API_').VITE_API_MODE)
+  return config
 })
