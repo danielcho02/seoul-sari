@@ -94,8 +94,9 @@ def test_a_missing_column_is_refused():
 
 
 def test_participant_ids_are_numbers_not_names_and_unique():
-    with pytest.raises(ParticipantDataError, match="참가자 번호"):
-        parse_participants(_csv([_row(pid="김철수")]))
+    for bad in ("김철수", "P00", "P001", "p01"):
+        with pytest.raises(ParticipantDataError, match="참가자 번호"):
+            parse_participants(_csv([_row(pid=bad)]))
     with pytest.raises(ParticipantDataError, match="중복"):
         parse_participants(_csv([_row(), _row()]))
 
@@ -190,3 +191,61 @@ def test_duplicate_columns_and_rows_with_extra_cells_are_refused():
     line = ",".join(_row().values())
     with pytest.raises(ParticipantDataError, match="2행: 칸 수"):
         parse_participants(f"{header}\n{line},남는칸\n")
+
+
+# ── 보안 리뷰 반영 ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("home_dong", "종로1·2·3·4가동"),
+        ("home_dong", "신길3동"),
+        ("home_dong", "상계3·4동"),
+        ("commute_station", "종로3가"),
+        ("commute_station", "을지로3가"),
+        ("commute_station", "4·19민주묘지"),
+        ("commute_station", "청량리(서울시립대입구)"),
+        ("a_choice_dong", "종로5·6가동"),
+    ],
+)
+def test_real_dong_and_station_names_with_digits_are_accepted(column, value):
+    (p,) = parse_participants(_csv([_row(**{column: value})]))
+
+    assert getattr(p, column) == value
+
+
+def test_the_hangul_middle_dot_is_normalized():
+    (p,) = parse_participants(_csv([_row(home_dong="종로1ㆍ2ㆍ3ㆍ4가동")]))
+
+    assert p.home_dong == "종로1·2·3·4가동"
+
+
+@pytest.mark.parametrize(
+    "value", ["010 - 1234 - 5678", "(010)1234 5678", "82 1012345678", "1012345678"]
+)
+def test_phone_numbers_in_other_formats_are_refused(value):
+    with pytest.raises(ParticipantDataError, match="연락처") as err:
+        parse_participants(_csv([_row(commute_station=value)]))
+    assert value not in str(err.value)
+
+
+@pytest.mark.parametrize("value", ["역삼동 823", "역삼동 래미안 101동", "Kim Minsu"])
+def test_chosen_dongs_are_dong_names_only(value):
+    with pytest.raises(ParticipantDataError, match="a_choice_dong"):
+        parse_participants(_csv([_row(a_choice_dong=value)]))
+
+
+def test_unknown_headers_that_look_personal_are_not_echoed():
+    with pytest.raises(ParticipantDataError, match="모르는 열") as err:
+        parse_participants("participant_id,홍길동 010-1234-5678\n")
+    assert "010" not in str(err.value) and "홍길동" not in str(err.value)
+    assert "2번째 열" in str(err.value)
+
+
+def test_a_cp949_file_gives_a_clear_error(tmp_path):
+    path = tmp_path / "p.csv"
+    path.write_bytes(_csv([_row()]).encode("cp949"))
+
+    with pytest.raises(ParticipantDataError, match="UTF-8"):
+        load_participants(path)

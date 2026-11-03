@@ -95,6 +95,11 @@ def _verdict_row(text, label):
     return next(line for line in text.splitlines() if line.startswith(f"| {label} "))
 
 
+def _verdict(text, label):
+    """판정 칸(마지막 칸) 그대로. "충족"이 "미충족"의 일부로 맞지 않게 칸 전체를 비교한다."""
+    return _verdict_row(text, label).strip("| ").split(" | ")[-1]
+
+
 def test_simulation_decisions_are_rendered_from_the_summary(summary, analysis):
     s = copy.deepcopy(summary)
     s["decisions"]["kpi1_within_margin"] = True
@@ -103,9 +108,9 @@ def test_simulation_decisions_are_rendered_from_the_summary(summary, analysis):
 
     text = render(s, analysis, synthetic=True)
 
-    assert "충족" in _verdict_row(text, "KPI 1")
-    assert "미충족" in _verdict_row(text, "KPI 2 ①")
-    assert "판정 불가" in _verdict_row(text, "KPI 3 ②")
+    assert _verdict(text, "KPI 1") == "충족"
+    assert _verdict(text, "KPI 2 ①") == "미충족"
+    assert _verdict(text, "KPI 3 ②") == "판정 불가(값 없음)"
 
 
 def test_participant_decisions_and_pending_thresholds(summary, analysis):
@@ -115,9 +120,9 @@ def test_participant_decisions_and_pending_thresholds(summary, analysis):
 
     text = render(summary, a, synthetic=True)
 
-    assert "충족" in _verdict_row(text, "KPI 4")
-    assert "보류(기준값 미정)" in _verdict_row(text, "만족도")
-    assert "미충족" in _verdict_row(text, "SUS")
+    assert _verdict(text, "KPI 4") == "충족"
+    assert _verdict(text, "만족도") == "보류(기준값 미정)"
+    assert _verdict(text, "SUS") == "미충족"
     assert "X_s" in text.split("## 5. 계획서와 달라진 점")[1]  # 미정 기준값은 변경점으로 올린다
 
 
@@ -140,7 +145,7 @@ def test_missing_participants_are_reported_not_hidden(summary):
 
     assert "참가자 원자료가 아직 없다" in text
     assert "참가자 테스트 결과가 없다" in text.split("## 5. 계획서와 달라진 점")[1]
-    assert "판정 불가" in _verdict_row(text, "KPI 4")
+    assert _verdict(text, "KPI 4") == "판정 불가(값 없음)"
 
 
 def test_too_few_participants_and_off_rotation_orders_are_listed_as_changes(summary, analysis):
@@ -336,5 +341,43 @@ def test_an_undecided_sus_threshold_is_listed_as_a_change(summary, analysis):
 
     text = render(summary, a, synthetic=True)
 
-    assert "보류(기준값 미정)" in _verdict_row(text, "SUS")
+    assert _verdict(text, "SUS") == "보류(기준값 미정)"
     assert "X_sus(SUS 기준)를 정하지 않아" in text.split("## 5. 계획서와 달라진 점")[1]
+
+
+def test_suppressed_commute_groups_say_why(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["commute_check"]["bus"] = {"n": 2, "bias": None, "mae": None}
+
+    section = render(summary, a, synthetic=True).split("## 4. 통근 외부 정답")[1]
+
+    assert "| 버스 씀(모델은 지하철+도보만) | 2 | 3명 미만 | 3명 미만 |" in section
+
+
+def test_cli_report_never_writes_over_its_inputs(tmp_path):
+    sim, csv_path = tmp_path / "heldout", tmp_path / "p.csv"
+    _write_sim(sim)
+    _write_participants(csv_path, synthetic_participants(3), home=False)
+    before = csv_path.read_bytes()
+
+    for out in (csv_path, sim / "summary.json"):
+        with pytest.raises(SystemExit, match="입력"):
+            run.main(
+                ["report", "--sim", str(sim), "--participants", str(csv_path), "--out", str(out)]
+            )
+    assert csv_path.read_bytes() == before
+
+
+def test_a_summary_from_before_the_audit_fields_still_renders(summary, analysis):
+    s = copy.deepcopy(summary)
+    for key in ("min_budget_share", "commute_proxy_kmh"):
+        del s["settings"][key]
+
+    assert "기준선 ④ 속도 ?km/h" in render(s, analysis, synthetic=True)
+
+
+def test_cli_template_creates_missing_folders(tmp_path):
+    out = tmp_path / "new" / "participants.csv"
+
+    assert run.main(["participants-template", "--out", str(out)]) == 0
+    assert out.exists()

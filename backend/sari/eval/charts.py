@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from sari.eval.baselines import BASELINES, LABELS
+from sari.eval.kpi import CONDITIONS
 
 SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json"
 FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
@@ -212,12 +213,9 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
 
 
 PARTICIPANT_TABLE = "보고서 3장 표"
-CONDITION_LABELS = {
-    "deposit": "최대 보증금",
-    "rent": "최대 월세",
-    "commute": "최대 통근",
-    "area": "선호 면적",
-}
+CONDITION_LABELS = dict(
+    zip(CONDITIONS, ("최대 보증금", "최대 월세", "최대 통근", "선호 면적"), strict=True)
+)
 
 
 def _score(v: float) -> str:

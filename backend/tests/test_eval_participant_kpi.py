@@ -121,6 +121,19 @@ def test_kpi4_is_improved_only_when_the_ci_lower_bound_is_above_zero():
     assert _analyze(tie)["decisions"]["kpi4_improved"] is False  # 하한 0은 개선이 아니다
 
 
+def test_kpi4_with_all_positive_differences_is_improved():
+    # 차이 4, 5, 6, 7분: 어떤 재표본 평균도 4 이상이라 하한 > 0(손으로 확인 가능한 경우)
+    people = tuple(
+        dataclasses.replace(p, a_minutes=p.b_minutes + d)
+        for p, d in zip(PEOPLE, (4, 5, 6, 7), strict=True)
+    )
+    kpi4 = _analyze(people)["kpi4"]
+
+    assert kpi4["mean"] == pytest.approx(5.5)
+    assert 4 <= kpi4["ci"][0] < 5.5 < kpi4["ci"][1] <= 7
+    assert _analyze(people)["decisions"]["kpi4_improved"] is True
+
+
 def test_undecided_thresholds_give_no_decision():
     d = _analyze(satisfaction_min=None, sus_min=None)["decisions"]
 
@@ -169,7 +182,7 @@ def test_an_order_with_no_participant_has_no_mean():
 
 
 def test_commute_check_reports_bias_and_mae_split_by_bus_use():
-    check = commute_check(PEOPLE, MODEL)
+    check = commute_check(PEOPLE, MODEL, min_group=1)
 
     # 오차 = 모델 − 자기 보고: P01 +5, P02 −12(버스), P03 +6. P04는 집 정보가 없다.
     assert check["n_reported"] == 3
@@ -177,6 +190,15 @@ def test_commute_check_reports_bias_and_mae_split_by_bus_use():
     assert check["all"] == {"n": 3, "bias": pytest.approx(-1 / 3), "mae": pytest.approx(23 / 3)}
     assert check["subway_only"] == {"n": 2, "bias": 5.5, "mae": 5.5}
     assert check["bus"] == {"n": 1, "bias": -12.0, "mae": 12.0}
+
+
+def test_groups_smaller_than_three_are_suppressed():
+    # 한두 명 묶음의 평균은 그 사람의 값이 된다. 수는 싣고 통계는 비운다.
+    check = commute_check(PEOPLE, MODEL)
+
+    assert check["all"]["n"] == 3 and check["all"]["mae"] == pytest.approx(23 / 3)
+    assert check["subway_only"] == {"n": 2, "bias": None, "mae": None}
+    assert check["bus"] == {"n": 1, "bias": None, "mae": None}
 
 
 def test_commute_check_keeps_no_individual_values():
@@ -190,7 +212,7 @@ def test_commute_check_keeps_no_individual_values():
 
 
 def test_commute_check_counts_participants_the_model_cannot_reach():
-    check = commute_check(PEOPLE, {"P01": 40.0, "P02": None})
+    check = commute_check(PEOPLE, {"P01": 40.0, "P02": None}, min_group=1)
 
     assert check["n_reported"] == 3
     assert check["n_no_model"] == 2  # P02 닿지 않음, P03 값 없음

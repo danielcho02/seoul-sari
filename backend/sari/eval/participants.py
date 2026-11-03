@@ -41,7 +41,7 @@ COLUMNS = (
 MAX_MINUTES = 240.0
 MAX_TEXT = 30
 
-_ID = re.compile(r"P\d{2,3}")
+_ID = re.compile(r"P(?!00)\d{2}")  # P01~P99. 자릿수를 고정해 P01과 P001이 따로 세지지 않게
 # 열 이름에 들어 있으면 개인정보 열로 본다. 짧은 영어 낱말은 낱말 단위로만 본다(participant의 "ip").
 _FORBIDDEN_PARTS = (
     "name", "phone", "mobile", "email", "mail", "address", "contact", "birth", "kakao",
@@ -51,10 +51,14 @@ _FORBIDDEN_PARTS = (
 _FORBIDDEN_WORDS = {"tel", "ip", "dob", "addr", "id_card", "ssn"}
 _PHONE = re.compile(r"01[016789][-.\s]?\d{3,4}[-.\s]?\d{4}|\d{2,3}-\d{3,4}-\d{4}")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
+_MAX_DIGITS = 7  # 한 칸의 숫자가 이보다 많으면 전화번호로 본다(동·역 이름의 숫자는 1~4개)
 _GU = re.compile(r"[가-힣]{1,10}구")
 _DONG = re.compile(r"[가-힣0-9·.]{1,20}동")
-# 역·동 이름 칸에 주소가 들어온 흔적: 도로명(…로 12, …길 3), 번지·호, 지번(123-4)
-_ADDRESS = re.compile(r"[로길]\s*\d|\d+\s*(번지|호)|\d+-\d+|\d+\s*동\s*\d")
+_CHOICE = re.compile(r"[가-힣0-9·.]{1,20}[동가]")  # 고른 동: 행정동·법정동(…동, 종로1가 같은 …가)
+# 역·동 이름 칸에 주소가 들어온 흔적: 띄어 쓴 번호(…로 12, 역삼동 823), 번지·호, 지번(123-4).
+# 붙여 쓴 숫자는 이름의 일부다(종로3가, 신길3동, 종로1·2·3·4가동).
+_ADDRESS = re.compile(r"\s\d|\d+\s*(번지|호)|\d+\s*-\s*\d+")
+_HEADER_ECHO = re.compile(r"[0-9A-Za-z_가-힣 ]{1,30}")
 _NAME_TEXT = re.compile(r"[가-힣A-Za-z0-9·().\- ]+")
 
 
@@ -96,12 +100,32 @@ def _forbidden(column: str) -> bool:
     return bool(words & _FORBIDDEN_WORDS) or any(part in lowered for part in _FORBIDDEN_PARTS)
 
 
+def _contact(value: str) -> bool:
+    digits = sum(ch.isdigit() for ch in value)
+    return bool(_PHONE.search(value) or _EMAIL.search(value)) or digits > _MAX_DIGITS
+
+
+def _header_name(column: str, position: int) -> str:
+    """열 이름을 알린다. 개인정보로 보이면(연락처, 낯선 문자) 이름 대신 위치만 알린다."""
+    if _HEADER_ECHO.fullmatch(column) and not _contact(column):
+        return column
+    return f"{position}번째 열(이름은 옮겨 적지 않는다)"
+
+
 def _check_header(header: Sequence[str] | None) -> None:
     if not header:
         raise ParticipantDataError(["머리글(열 이름) 줄이 없다"])
-    problems = [f"개인정보 열은 둘 수 없다(계획서 3.4): {c}" for c in header if _forbidden(c)]
+    problems = [
+        f"개인정보 열은 둘 수 없다(계획서 3.4): {_header_name(c, i)}"
+        for i, c in enumerate(header, start=1)
+        if _forbidden(c)
+    ]
     known = set(COLUMNS)
-    unknown = [c for c in header if c not in known and not _forbidden(c)]
+    unknown = [
+        _header_name(c, i)
+        for i, c in enumerate(header, start=1)
+        if c not in known and not _forbidden(c)
+    ]
     if unknown:
         problems.append(f"모르는 열: {', '.join(unknown)}")
     missing = [c for c in COLUMNS if c not in header]
@@ -123,7 +147,8 @@ class _Row:
         self.problems.append(f"{self.line}행 {column}: {why}")
 
     def text(self, column: str) -> str:
-        return (self.raw.get(column) or "").strip()
+        # 한글 가운뎃점(U+318D)은 행정동 이름의 가운뎃점(U+00B7)으로 맞춘다
+        return (self.raw.get(column) or "").strip().replace("\u318d", "\u00b7")
 
     def integer(self, column: str, low: int, high: int) -> int:
         value = self.text(column)
@@ -163,7 +188,7 @@ def _parse_row(row: _Row) -> Participant | None:
     before = len(row.problems)
     for column in COLUMNS:  # 어느 칸이든 연락처가 보이면 값을 되풀이하지 않고 알린다
         value = row.text(column)
-        if _PHONE.search(value) or _EMAIL.search(value):
+        if _contact(value):
             row._bad(column, "연락처(전화번호·이메일)로 보이는 값은 적지 않는다")
     if len(row.problems) > before:
         return None
@@ -181,8 +206,8 @@ def _parse_row(row: _Row) -> Participant | None:
         order=order,
         a_minutes=row.minutes("a_minutes"),
         b_minutes=row.minutes("b_minutes"),
-        a_choice_dong=row.name("a_choice_dong", None, "고른 동 이름"),
-        b_choice_dong=row.name("b_choice_dong", None, "고른 동 이름"),
+        a_choice_dong=row.name("a_choice_dong", _CHOICE, "고른 동 이름(…동·…가)"),
+        b_choice_dong=row.name("b_choice_dong", _CHOICE, "고른 동 이름(…동·…가)"),
         a_satisfaction=row.integer("a_satisfaction", 1, 5),
         b_satisfaction=row.integer("b_satisfaction", 1, 5),
         sus=tuple(row.integer(c, 1, 5) for c in SUS_COLUMNS),
@@ -222,14 +247,20 @@ def parse_participants(text: str) -> tuple[Participant, ...]:
 
 def load_participants(path: Path) -> tuple[Participant, ...]:
     """BOM이 있어도 읽는다(한국어 Windows Excel에서 저장한 CSV)."""
-    return parse_participants(path.read_text(encoding="utf-8-sig"))
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise ParticipantDataError(
+            ["UTF-8로 읽지 못했다. Excel에서는 'CSV UTF-8(쉼표로 분리)'로 저장한다"]
+        ) from None
+    return parse_participants(text)
 
 
 def participant_rows(people: Sequence[Participant]) -> list[list[str]]:
     """COLUMNS 순서의 CSV 줄(합성 원자료·검증 테스트용). parse_participants로 되읽으면 같다."""
 
     def num(v: float) -> str:
-        return f"{v:g}"
+        return repr(v)  # 반올림하지 않는다(되읽으면 같은 값)
 
     rows = []
     for p in people:
