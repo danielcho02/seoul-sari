@@ -38,6 +38,9 @@ COLUMNS = (
     *JUDGE_COLUMNS,  # 서비스 1위가 과제 조건에 맞는가(1 = 예, 0 = 아니오)
     *HOME_COLUMNS,  # 지금 사는 집(모두 비우거나 모두 채운다)
 )
+TEXT_COLUMNS = (
+    "participant_id", "a_choice_dong", "b_choice_dong", "home_gu", "home_dong", "commute_station",
+)  # fmt: skip
 MAX_MINUTES = 240.0
 MAX_TEXT = 30
 
@@ -186,7 +189,9 @@ class _Row:
 
 def _parse_row(row: _Row) -> Participant | None:
     before = len(row.problems)
-    for column in COLUMNS:  # 어느 칸이든 연락처가 보이면 값을 되풀이하지 않고 알린다
+    # 글 칸에 연락처가 보이면 값을 되풀이하지 않고 알린다. 숫자 칸은 형식·범위 검사가 거른다
+    # (긴 소수 7.333333333을 전화번호로 오인하지 않게).
+    for column in TEXT_COLUMNS:
         value = row.text(column)
         if _contact(value):
             row._bad(column, "연락처(전화번호·이메일)로 보이는 값은 적지 않는다")

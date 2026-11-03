@@ -69,19 +69,26 @@ def commute_check(
     """오차 = 통근 모델(집 행정동 대표점 → 역) − 자기 보고(분). 집계값만 돌려준다.
 
     묶음(전체·버스 안 씀·버스 씀)의 짝이 min_group보다 적으면 수만 싣고 통계는 None이다.
+    하위 묶음(버스 안 씀·버스 씀) 하나라도 1~(min_group − 1)명이면 두 하위 묶음을 모두 숨긴다.
+    전체와 큰 묶음이 공개되면 n·평균의 뺄셈으로 작은 묶음의 값이 복원되기 때문이다
+    (subgroups_suppressed = True). 한쪽이 0명이면 다른 쪽이 전체와 같아 숨기지 않는다.
 
     model_minutes에 없거나 None인 참가자(모델로 닿지 않음)는 n_no_model로 센다.
     """
     reported = [p for p in people if p.commute_minutes is not None]
     no_model = sum(model_minutes.get(p.id) is None for p in reported)
+    subway = _errors([p for p in reported if not p.commute_bus], model_minutes, min_group)
+    bus = _errors([p for p in reported if p.commute_bus], model_minutes, min_group)
+    suppressed = any(0 < g["n"] < min_group for g in (subway, bus))
+    if suppressed:
+        subway, bus = ({"n": g["n"], "bias": None, "mae": None} for g in (subway, bus))
     return {
         "n_reported": len(reported),
         "n_no_model": no_model,
         "all": _errors(reported, model_minutes, min_group),
-        "subway_only": _errors(
-            [p for p in reported if not p.commute_bus], model_minutes, min_group
-        ),
-        "bus": _errors([p for p in reported if p.commute_bus], model_minutes, min_group),
+        "subway_only": subway,
+        "bus": bus,
+        "subgroups_suppressed": suppressed,
     }
 
 
@@ -93,8 +100,11 @@ def _orders(people: Sequence[Participant]) -> dict[str, Any]:
     diff = {p.id: p.a_minutes - p.b_minutes for p in people}
     by_order = {o: [diff[p.id] for p in people if p.order == o] for o in ORDERS}
     counts = {str(o): len(v) for o, v in by_order.items()}
+    # 번호대로 돌렸을 때의 순서별 수(5명이면 2/1/1/1). 이와 같으면 불균형이어도 계획서대로다.
+    rotation = {str(o): sum(expected_order(p.id) == o for p in people) for o in ORDERS}
     return {
         "counts": counts,
+        "rotation_counts": rotation,
         "balanced": len(set(counts.values())) == 1,
         "deviations": sorted(p.id for p in people if p.order != expected_order(p.id)),
         "kpi4_by_order": {str(o): _mean(v) for o, v in by_order.items()},

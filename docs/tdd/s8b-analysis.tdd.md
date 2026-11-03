@@ -45,7 +45,7 @@ uv run python -m sari.eval.run report --sim ../data/eval/heldout --participants 
 | 만족도·SUS 평균, KPI 3 판정 비율 | `test_satisfaction_and_sus_means`, `test_kpi3_judged_is_the_share_of_yes_per_condition`, `test_constant_values_have_a_degenerate_ci` |
 | 4장 판정(KPI 4 하한 > 0, 평균 ≥ X_s·X_sus, 5명 이상) | `test_decisions_follow_the_preregistered_participant_rules`, `test_kpi4_is_improved_only_when_the_ci_lower_bound_is_above_zero`, `test_thresholds_are_inclusive`, `test_undecided_thresholds_give_no_decision` |
 | 과제·도구 짝과 순서 상쇄(3.1) | `test_orders_follow_the_protocol_rotation_by_participant_number`, `test_orders_are_counted_and_balance_is_reported`, `test_unbalanced_orders_and_off_rotation_participants_are_flagged`, `test_an_order_with_no_participant_has_no_mean` |
-| 통근 외부 정답은 오차 통계만 | `test_commute_check_reports_bias_and_mae_split_by_bus_use`, `test_commute_check_keeps_no_individual_values`, `test_groups_smaller_than_three_are_suppressed`, `test_the_commute_section_shows_only_error_statistics`, `test_cli_report_computes_commute_error_statistics_from_the_model`(DB) |
+| 통근 외부 정답은 오차 통계만 | `test_commute_check_reports_bias_and_mae_split_by_bus_use`, `test_commute_check_keeps_no_individual_values`, `test_groups_smaller_than_three_are_suppressed`, `test_a_small_subgroup_cannot_be_recovered_by_subtraction`(3/1·7/1·1/3·6/2), `test_subgroups_are_shown_when_both_have_three_or_more`, `test_an_empty_subgroup_does_not_hide_the_other`, `test_hidden_subgroups_are_explained_and_listed_as_a_change`, `test_the_commute_section_shows_only_error_statistics`, `test_cli_report_computes_commute_error_statistics_from_the_model`(DB) |
 | 통근 모델 값은 엔진과 같은 함수 | `test_participant_model_minutes_use_the_engine_commute_model`(DB), `..._stop_on_unknown_dongs_and_skip_unknown_stations`, `..._are_none_when_unreachable`, `test_cli_report_stops_cleanly_on_an_unknown_home_dong` |
 | 차트는 charts.py 방식·색 | `test_participant_charts_follow_the_same_rules`(라이트·다크), `test_participant_charts_mark_zero_and_the_preregistered_thresholds` |
 | 판정은 결과의 `decisions`를 그대로 렌더링 | `test_simulation_decisions_are_rendered_from_the_summary`, `test_participant_decisions_and_pending_thresholds` |
@@ -87,6 +87,10 @@ python-reviewer와 security-reviewer 역할의 독립 리뷰를 한 번씩 받�
 | MEDIUM | 판정 테스트가 `"충족" in "미충족"`으로 늘 통과한다 | 판정 칸 전체를 비교 |
 | LOW | CP949 파일 오류, `report --out`이 입력을 덮어쓸 수 있음, 옛 summary.json의 `KeyError`, P00·P001, `:g` 반올림, 템플릿 폴더, 조건 상수 중복 | 모두 고침 |
 | LOW | 손계산 대신 구현을 되풀이한 판정 테스트 | 차이 4·5·6·7분 손계산 사례 추가 |
+| MEDIUM(적대 리뷰 1라운드) | 하위 묶음을 따로 숨겨 `전체`와 `버스 안 씀`의 뺄셈으로 숨긴 `버스 씀` 값이 복원된다 | 하위 묶음 하나라도 1~2명이면 두 하위 묶음을 모두 숨긴다(전체만). 숨기면 5.1에 자동으로 올린다 |
+| LOW(적대 리뷰 1라운드) | 숫자 칸의 긴 소수(7.333333333)가 전화번호로 거부된다 | 연락처 검사는 글 칸에만. 숫자 칸은 형식·범위 검사 |
+| LOW(적대 리뷰 1라운드) | 5명을 번호대로 돌린 2/1/1/1을 "계획서와 달라진 점"으로 올린다 | 번호대로 돌린 수(`rotation_counts`)와 다를 때만 올린다 |
+| LOW(적대 리뷰 1라운드) | CLAUDE.md에 원자료 위치가 없다 | `data/participants/` 아래에 두라고 적었다 |
 | 그대로 둠 | 순서별 KPI 4 평균은 순서마다 2명(목표 8명)이라 개인 값에 가깝다 | 탐색시간은 통근과 달리 민감하지 않고 계획서 3.3의 상쇄 보고에 필요해 그대로 둔다 |
 
 ## 7. 남은 일

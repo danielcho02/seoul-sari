@@ -328,8 +328,10 @@ def test_cli_does_not_mix_synthetic_and_real_participants(tmp_path):
 def test_a_clean_heldout_run_lists_no_automatic_changes(summary, analysis):
     s = copy.deepcopy(summary)
     s["settings"] |= {"split": "heldout", "git_sha": "abc123"}
+    a = copy.deepcopy(analysis)
+    a["commute_check"]["subgroups_suppressed"] = False
 
-    changes = render(s, analysis, synthetic=False).split("### 5.1 코드가 찾은 것")[1]
+    changes = render(s, a, synthetic=False).split("### 5.1 코드가 찾은 것")[1]
 
     assert changes.split("### 5.2")[0].strip() == "- 없음"
 
@@ -347,11 +349,18 @@ def test_an_undecided_sus_threshold_is_listed_as_a_change(summary, analysis):
 
 def test_suppressed_commute_groups_say_why(summary, analysis):
     a = copy.deepcopy(analysis)
-    a["commute_check"]["bus"] = {"n": 2, "bias": None, "mae": None}
+    a["commute_check"] |= {
+        "n_reported": 2,
+        "all": {"n": 2, "bias": None, "mae": None},
+        "subway_only": {"n": 2, "bias": None, "mae": None},
+        "bus": {"n": 0, "bias": None, "mae": None},
+        "subgroups_suppressed": False,
+    }
 
     section = render(summary, a, synthetic=True).split("## 4. 통근 외부 정답")[1]
 
-    assert "| 버스 씀(모델은 지하철+도보만) | 2 | 3명 미만 | 3명 미만 |" in section
+    assert "| 전체 | 2 | 3명 미만 | 3명 미만 |" in section
+    assert "| 버스 씀(모델은 지하철+도보만) | 0 | 값 없음 | 값 없음 |" in section
 
 
 def test_cli_report_never_writes_over_its_inputs(tmp_path):
@@ -381,3 +390,34 @@ def test_cli_template_creates_missing_folders(tmp_path):
 
     assert run.main(["participants-template", "--out", str(out)]) == 0
     assert out.exists()
+
+
+def test_hidden_subgroups_are_explained_and_listed_as_a_change(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["commute_check"] |= {
+        "all": {"n": 8, "bias": -1.0, "mae": 4.0},
+        "subway_only": {"n": 7, "bias": None, "mae": None},
+        "bus": {"n": 1, "bias": None, "mae": None},
+        "subgroups_suppressed": True,
+    }
+
+    text = render(summary, a, synthetic=True)
+    section = text.split("## 4. 통근 외부 정답")[1].split("## 5.")[0]
+
+    assert "| 버스 안 씀 | 7 | 숨김 | 숨김 |" in section
+    assert "| 버스 씀(모델은 지하철+도보만) | 1 | 숨김 | 숨김 |" in section
+    assert "뺄셈" in section
+    assert "버스 이용 여부별" in text.split("### 5.1")[1].split("### 5.2")[0]
+
+
+def test_rotation_imbalance_is_not_a_change_but_an_off_rotation_one_is(summary, analysis):
+    a = copy.deepcopy(analysis)
+    rotation = {"1": 2, "2": 1, "3": 1, "4": 1}
+    a["orders"] |= {"counts": rotation, "rotation_counts": rotation, "balanced": False}
+
+    changes = render(summary, a, synthetic=True).split("### 5.1")[1].split("### 5.2")[0]
+    assert "순서 4가지" not in changes
+
+    a["orders"] |= {"counts": {"1": 3, "2": 0, "3": 1, "4": 1}, "deviations": ["P02"]}
+    changes = render(summary, a, synthetic=True).split("### 5.1")[1].split("### 5.2")[0]
+    assert "순서 4가지" in changes and "P02" in changes
