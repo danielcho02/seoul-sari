@@ -412,9 +412,16 @@ class RentModelSource(BaseModel):
     base_date: str = Field(description="S7a 학습 마지막 날(YYYY-MM-DD)")
 
 
+RentModelStatus = Literal["ok", "not_configured", "unavailable"]
+
+
 class BuildingSources(Sources):
     rent_model: RentModelSource | None = Field(
         description="예상 월세에 쓴 S7a 내보내기. 없으면 null(모든 expected가 recent_median)"
+    )
+    rent_model_status: RentModelStatus = Field(
+        description="ok = 내보내기를 읽었다, not_configured = 설정이 없다, unavailable = 설정은 "
+        "있지만 읽지 못했다(파일 없음·깨짐, 모든 expected가 recent_median)"
     )
 
 

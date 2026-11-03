@@ -23,8 +23,8 @@
 | `backend/sari/api/predictions.py` | S7a `predictions.csv` 읽기(표준 라이브러리 csv, manifest sha256 확인), S6a → S7a 키 변환 |
 | `backend/sari/api/schemas.py` | `BuildingRequest(AreaRequest)`와 응답 모델 |
 | `backend/sari/api/bench_buildings.py` | 합성 서울 규모 벤치 |
-| `backend/sari/db/migrations/202611031000_building_dong_adm_cover.sql` | S6a MEDIUM 7: `building_dong_adm_idx`를 `(adm_cd10, building_key)`로 |
-| `backend/sari/db/migrations/202611031010_building_stats_area.sql` | `building_stats.area_m2_p50`(응답 `area_m2`). S6a 적재기 `_INSERT_STATS`가 채운다 |
+| `backend/sari/db/migrations/202611031300_building_dong_adm_cover.sql` | S6a MEDIUM 7: `building_dong_adm_idx`를 `(adm_cd10, building_key)`로 |
+| `backend/sari/db/migrations/202611031310_building_stats_area.sql` | `building_stats.area_m2_p50`(응답 `area_m2`). S6a 적재기 `_INSERT_STATS`가 채운다 |
 | `backend/tests/s6b_fixtures.py`, `test_buildings_api.py` | S4 세계(행정동 12개·실제 역 좌표 그래프) 위 건물 82개(동마다 일반 7개 + 특수 5개, 사직동은 없음), 테스트 |
 | `docs/api/openapi.json`, `frontend/src/api/openapi.snapshot.json` | 재생성(기존 S4 스키마는 바뀌지 않음, 새 스키마 20개) |
 | `infra/template.yaml` | 라우트 `POST /v1/recommendations/buildings`, 스로틀 2 rps·버스트 4(S4와 같음) |
@@ -78,6 +78,8 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 | 공유 법정동 건물은 백분위에서 한 번만 센다(같은 건물 = 같은 주거비 백분위, 서로 다른 건물 평균 50) | 리뷰(Python) MEDIUM 4·DB LOW 5 | `test_shared_building_is_counted_once_in_the_cost_percentile` |
 | 좌표가 있는데 동 기준이 된 건물에 "좌표가 없어"라고 쓰지 않는다 | 리뷰(Python) HIGH 1 | `test_stale_building_walks_fall_back_to_the_dong_and_are_logged` |
 | 깨진 예측 파일은 300초 동안 다시 읽지 않고, 32MB를 넘으면 읽기 전에 거부, `csv.Error`도 대체값 | 리뷰(보안) MEDIUM 1·LOW 2, Python HIGH 2·MEDIUM 3 | `test_prediction_load_failure_is_remembered_until_the_retry_interval`, `test_oversized_prediction_file_is_refused_before_reading`, `test_csv_module_error_falls_back_instead_of_500` |
+| S7a 내보내기를 열 이름으로 읽는다(7열·#51의 9열·순서 무관), `extrapolated`·0만원 단계는 건너뛰고 남는 단계가 없으면 최근 중앙값, 필수 열이 없으면 파일 전체를 버린다 | 적대 리뷰 X2 | `test_nine_column_export_is_read_by_column_name_and_skips_extrapolated_steps`, `test_columns_may_come_in_any_order`, `test_building_with_only_extrapolated_steps_falls_back_to_the_median`, `test_missing_required_column_rejects_the_file`, `test_s7a_key_matches_the_model_export_key` |
+| 예측 파일 상태를 `meta.sources.rent_model_status`(`ok`·`not_configured`·`unavailable`)로 드러낸다 | 적대 리뷰 X2 | `test_meta_reports_the_rent_model_status`, `test_broken_s7a_export_falls_back_to_the_median_and_is_logged` |
 | 계약: 라우트·봉투 오류·`basis`·`expected.source`·`maxItems 10`, 커밋된 openapi.json = 코드 | 계약 | `test_contract_has_the_buildings_route_with_enveloped_errors`, `test_committed_openapi_matches_code`(S4) |
 | 따뜻한 상태 p95 ≤ 1초 | 수락 기준 5 | `test_buildings_bench_times_the_full_request_path_on_a_small_db`(늘), `test_buildings_p95_within_budget_at_seoul_scale`(`SARI_BENCH=1`) |
 
@@ -119,6 +121,18 @@ Python·DB·보안 리뷰를 따로 받았다(각각 코드만 주고 내 결론
 | Python | LOW 7·8 | 중복 도우미, `batch.dongs`에 동·건물이 섞인 이름, 좌표는 있는데 도보가 없는 건물이 경고 없이 동 기준 | 고침: `round_or_none`·`fmt_num`·`amenity_counts` 하나씩, 이름·주석, 경고 대상에 포함 |
 | Python | LOW 9 | 예측 CSV의 `beop_cd10`·`housing_type`을 키와 대조하지 않음 | 남김(추측성) |
 | 보안 | LOW 4 | 모르는 JSON 키 이름이 422 `fields`로 돌아온다 | 남김: S4부터 있던 공용 동작(`errors._field`), 값은 돌려주지 않는다 |
+
+### 적대 리뷰 1라운드(santa-method, PR 코멘트)
+
+#51·#54와 함께 머지할 때 깨지는 조합(X1~X5)이다. 머지 순서는 #54 → #51 → 이 PR이고, 충돌은 이 PR에서 고친다.
+
+| ID | 처리 |
+|---|---|
+| X2 (HIGH) 예측 CSV 7열 고정 | 고침: 열 이름으로 읽고 `extrapolated` 단계를 건너뜀, `rent_model_status` 추가 |
+| X3 (HIGH) 마이그레이션 순서 | 고침: `202611031300`·`202611031310`으로 이름 변경(#51의 `202611031200` 뒤) |
+| X1 (CRITICAL) `building_station_walk.graph_sha256` 삭제(#51) | #51 머지 뒤 main으로 rebase해서 고친다(지금 main에는 `building_score.graph_sha256`이 없어 먼저 바꾸면 깨진다) |
+| X4 (HIGH) `schema.gen.ts`(#54) | #54 머지 뒤 `npm run gen:api` |
+| X5 (LOW) 건물 통계 체크섬(#51)에 `area_m2_p50` | #51 머지 뒤 |
 
 ## 9. 확인한 것과 못 한 것
 
