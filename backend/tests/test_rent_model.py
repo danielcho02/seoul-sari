@@ -14,10 +14,12 @@ import pytest
 from threadpoolctl import threadpool_limits
 
 from sari.data.snapshot import read_snapshot
+from sari.model import rent_model
 from sari.model.dataset import (
     CONTRACT_COLUMNS,
     build_frame,
     building_key,
+    building_match,
     load_contracts,
     load_rates,
     split,
@@ -40,10 +42,14 @@ from sari.model.rent_model import (
 )
 from sari.model.synthetic import DROP_DATE, make_synthetic
 
+_real_grid = rent_model._grid
+_real_predict = rent_model.predict_model
+
 # 수집일 2026-10-19 → 제외 2026-09~10(미완성), 시험 2026-07~08, 학습 ~2026-06-30
 AS_OF = date(2026, 10, 19)
 BANDS = ("le30", "30to60", "gt60")
-RATES = {(date(2024, 1, 1), b): 6.0 for b in BANDS}
+# 2024-01~2026-12 매달 6%. 전환율은 3개월까지만 이어 쓴다(M4)
+RATES = {(date(y, m, 1), b): 6.0 for y in (2024, 2025, 2026) for m in range(1, 13) for b in BANDS}
 BACKEND = Path(__file__).resolve().parents[1]
 MAY_END = date(2026, 5, 31)  # contracts() 기본 계약일(2026-05-12)이 속한 달의 끝
 
@@ -83,8 +89,8 @@ def frame(syn):
 
 
 @pytest.fixture(scope="module")
-def evaluation(frame):
-    return evaluate(frame, AS_OF)
+def evaluation(syn, frame):
+    return evaluate(frame, AS_OF, rates=syn.rates)
 
 
 # --- 합성 데이터 ---
@@ -217,8 +223,8 @@ def test_test_period_and_later_data_cannot_change_predictions(syn, frame):
         predict_model(fit_model(train2, config), test2),
     )
     np.testing.assert_array_equal(
-        fit_baseline(train1, p.train_end).predict(test1),
-        fit_baseline(train2, p.train_end).predict(test2),
+        fit_baseline(train1, p.train_end, rates=syn.rates).predict(test1),
+        fit_baseline(train2, p.train_end, rates=future_rates).predict(test2),
     )
 
 
@@ -239,7 +245,7 @@ def test_baseline_matches_hand_computation():
     test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), later)
 
     # 시험 달 전환율(9%)이 아니라 학습 끝에 알던 전환율(6%)로 뺀다: 55 − 3000 × 6% ÷ 12 = 40
-    assert fit_baseline(train, MAY_END, min_n=3).predict(test) == pytest.approx([40.0])
+    assert fit_baseline(train, MAY_END, min_n=3, rates=RATES).predict(test) == pytest.approx([40.0])
 
 
 def test_baseline_falls_back_to_gu_then_seoul_then_overall():
@@ -269,7 +275,9 @@ def test_baseline_falls_back_to_gu_then_seoul_then_overall():
         RATES,
     )
 
-    assert fit_baseline(train, MAY_END, min_n=3).predict(test) == pytest.approx([60.0, 65.0, 70.0])
+    assert fit_baseline(train, MAY_END, min_n=3, rates=RATES).predict(test) == pytest.approx(
+        [60.0, 65.0, 70.0]
+    )
 
 
 def test_baseline_uses_only_the_last_12_months_of_training():
@@ -288,7 +296,7 @@ def test_baseline_uses_only_the_last_12_months_of_training():
     test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), RATES)
 
     # 12개월 안의 환산월세 55·62.5·50 → 중앙값 55 − 3000 × 6% ÷ 12 = 40
-    assert fit_baseline(train, MAY_END, min_n=3).predict(test) == pytest.approx([40.0])
+    assert fit_baseline(train, MAY_END, min_n=3, rates=RATES).predict(test) == pytest.approx([40.0])
 
 
 def test_baseline_window_ends_at_train_end_even_if_the_last_month_is_empty():
@@ -306,17 +314,19 @@ def test_baseline_window_ends_at_train_end_even_if_the_last_month_is_empty():
     )
     test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), RATES)
 
-    assert fit_baseline(train, date(2026, 6, 30), min_n=3).predict(test) == pytest.approx([40.0])
+    assert fit_baseline(train, date(2026, 6, 30), min_n=3, rates=RATES).predict(
+        test
+    ) == pytest.approx([40.0])
 
 
 @pytest.mark.parametrize("missing", [date(2025, 3, 1), date(2026, 6, 1), date(2026, 7, 1)])
-def test_evaluation_fails_when_a_contract_month_has_no_rows(frame, missing):
+def test_evaluation_fails_when_a_contract_month_has_no_rows(syn, frame, missing):
     """적재되지 않은 달(학습 첫 달~시험 끝)이 학습·기준선 창·결정에 말없이 섞이지 않게 한다."""
     when = frame["contract_date"]
     hole = frame.loc[(when.dt.year != missing.year) | (when.dt.month != missing.month)]
 
     with pytest.raises(ValueError, match=f"계약이 0건인 달: {missing:%Y-%m}"):
-        evaluate(hole, AS_OF)
+        evaluate(hole, AS_OF, rates=syn.rates)
 
 
 def test_decision_fails_closed_when_model_mae_is_not_finite():
@@ -336,20 +346,20 @@ def test_decision_fails_closed_without_a_positive_baseline_mae():
         decide(0.0, 0.0)
 
 
-def test_evaluation_fails_closed_with_too_few_test_rows(frame):
+def test_evaluation_fails_closed_with_too_few_test_rows(syn, frame):
     p = split_periods(AS_OF)
     in_test = frame["contract_date"].between(pd.Timestamp(p.test_start), pd.Timestamp(p.test_end))
     thin = frame.loc[~in_test | (frame.index % 10 == 0)]  # 시험 약 40건만 남긴다
 
     with pytest.raises(ValueError, match="시험"):
-        evaluate(thin, AS_OF)
+        evaluate(thin, AS_OF, rates=syn.rates)
 
 
-def test_evaluation_fails_closed_when_data_stops_long_before_as_of(frame):
+def test_evaluation_fails_closed_when_data_stops_long_before_as_of(syn, frame):
     stale = frame.loc[frame["contract_date"] <= pd.Timestamp(split_periods(AS_OF).test_end)]
 
     with pytest.raises(ValueError, match="as-of"):
-        evaluate(stale, AS_OF)
+        evaluate(stale, AS_OF, rates=syn.rates)
 
 
 def test_mae_and_mape_match_hand_computation():
@@ -403,7 +413,7 @@ def test_group_median_world_keeps_the_baseline():
     """월세가 구·유형·구간 수준과 보증금 환산만으로 정해지면 모델이 10%를 못 줄인다."""
     s = _baseline_world()
 
-    result = evaluate(build_frame(s.contracts, s.rates, s.buildings), AS_OF)
+    result = evaluate(build_frame(s.contracts, s.rates, s.buildings), AS_OF, rates=s.rates)
 
     assert result.decision == BASELINE
     assert result.model["mae"] > 0 and result.baseline["mae"] > 0  # 어느 쪽이든 수치를 남긴다
@@ -424,19 +434,20 @@ def test_raising_deposit_never_raises_predicted_rent(frame):
     assert (preds[:, 0] > preds[:, -1]).all()  # 보증금이 실제로 예측을 움직인다
 
 
-def test_same_data_and_seed_give_identical_metrics(frame):
+def test_same_data_and_seed_give_identical_metrics(syn, frame):
     config = ModelConfig(seed=3)
 
-    assert evaluate(frame, AS_OF, config) == evaluate(frame, AS_OF, config)
+    first = evaluate(frame, AS_OF, config, rates=syn.rates)
+    assert first == evaluate(frame, AS_OF, config, rates=syn.rates)
 
 
 # --- 내보내기·CLI ---
 
 
 def test_export_writes_snapshot_manifest_with_building_band_deposit_grid(
-    frame, evaluation, tmp_path
+    syn, frame, evaluation, tmp_path
 ):
-    folder = export(frame, AS_OF, tmp_path)
+    folder = export(frame, AS_OF, tmp_path, rates=syn.rates)
 
     assert folder == tmp_path / "derived" / "rent-model" / "2026-10-19"
     manifest, files = read_snapshot(folder)  # sha256까지 확인한다
@@ -464,9 +475,9 @@ def test_export_ignores_incomplete_recent_months_and_refits_on_all_complete_mont
     config = ModelConfig(max_iter=50)
     late = pd.to_datetime(syn.contracts["contract_date"]) > pd.Timestamp(p.test_end)
     poisoned = syn.contracts.assign(rent_man=syn.contracts["rent_man"].mask(late, 999))
-    clean = read_snapshot(export(frame, AS_OF, tmp_path / "a", config))
+    clean = read_snapshot(export(frame, AS_OF, tmp_path / "a", config, rates=syn.rates))
     dirty = read_snapshot(export(build_frame(poisoned, syn.rates, syn.buildings), AS_OF,
-                                 tmp_path / "b", config))  # fmt: skip
+                                 tmp_path / "b", config, rates=syn.rates))  # fmt: skip
 
     assert clean[0]["files"] == dirty[0]["files"]
     report = json.loads(clean[1]["evaluation.json"])
@@ -482,7 +493,7 @@ def test_baseline_decision_exports_baseline_predictions(tmp_path):
     s = _baseline_world()
 
     _, files = read_snapshot(
-        export(build_frame(s.contracts, s.rates, s.buildings), AS_OF, tmp_path)
+        export(build_frame(s.contracts, s.rates, s.buildings), AS_OF, tmp_path, rates=s.rates)
     )
 
     preds = pd.read_csv(io.BytesIO(files["predictions.csv"]), dtype={"rent_pred_man": float})
@@ -491,30 +502,34 @@ def test_baseline_decision_exports_baseline_predictions(tmp_path):
         assert g.sort_values("deposit_man")["rent_pred_man"].is_monotonic_decreasing
 
 
-def test_export_refuses_to_overwrite_a_different_snapshot(frame, tmp_path):
+def test_export_refuses_to_overwrite_a_different_snapshot(syn, frame, tmp_path):
     """적재기가 이미 읽었을 수 있는 스냅샷을 조용히 바꾸지 않는다(H3). 같은 내용이면 그대로 둔다."""
-    export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50))
-    export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50))
+    export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50), rates=syn.rates)
+    export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50), rates=syn.rates)
 
     with pytest.raises(FileExistsError, match="force"):
-        export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50, seed=1))
-    folder = export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50, seed=1), force=True)
+        export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50, seed=1), rates=syn.rates)
+    folder = export(
+        frame, AS_OF, tmp_path, ModelConfig(max_iter=50, seed=1), force=True, rates=syn.rates
+    )
     assert json.loads((folder / "evaluation.json").read_text("utf-8"))["config"]["seed"] == 1
 
 
-def test_export_records_an_input_fingerprint(frame, tmp_path):
-    _, files = read_snapshot(export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50)))
+def test_export_records_an_input_fingerprint(syn, frame, tmp_path):
+    _, files = read_snapshot(
+        export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50), rates=syn.rates)
+    )
 
     report = json.loads(files["evaluation.json"])
     assert set(report["input"]) >= {"rows", "first_contract", "last_contract", "sha256"}
     assert set(report["versions"]) >= {"sklearn", "numpy", "pandas"}
 
 
-def test_export_is_reproducible(frame, tmp_path):
+def test_export_is_reproducible(syn, frame, tmp_path):
     config = ModelConfig(max_iter=50)
 
-    first, _ = read_snapshot(export(frame, AS_OF, tmp_path / "a", config))
-    second, _ = read_snapshot(export(frame, AS_OF, tmp_path / "b", config))
+    first, _ = read_snapshot(export(frame, AS_OF, tmp_path / "a", config, rates=syn.rates))
+    second, _ = read_snapshot(export(frame, AS_OF, tmp_path / "b", config, rates=syn.rates))
 
     assert first["files"] == second["files"]
 
@@ -573,3 +588,186 @@ def test_cli_fails_loudly_when_conversion_rate_is_not_loaded(migrated_db, monkey
 
     with pytest.raises(ValueError, match="전환율"):
         main(["evaluate", "--as-of", "2026-10-19"])
+
+
+# --- 리뷰 후속(S7a 남은 일) ---
+
+
+def _export_files(frame, rates, root, config=None) -> tuple[pd.DataFrame, dict]:
+    _, files = read_snapshot(
+        export(frame, AS_OF, root, config or ModelConfig(max_iter=50), rates=rates)
+    )
+    preds = pd.read_csv(
+        io.BytesIO(files["predictions.csv"]),
+        dtype={"rent_pred_man": float, "baseline_level": str},
+        keep_default_na=False,
+    )
+    return preds, json.loads(files["evaluation.json"])
+
+
+def test_export_fails_on_an_empty_grid(syn, frame, tmp_path, monkeypatch):
+    # M1: 내보낼 건물이 없으면 빈 예측 파일을 성공처럼 쓰지 않는다
+    monkeypatch.setattr(rent_model, "_grid", lambda full, as_of: _real_grid(full, as_of).iloc[:0])
+
+    with pytest.raises(ValueError, match="내보낼"):
+        export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50), rates=syn.rates)
+    assert not (tmp_path / "derived").exists()
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_export_fails_on_non_finite_predictions(syn, frame, tmp_path, monkeypatch, bad):
+    # M1: 평가(첫 호출)는 그대로 두고 내보내기 예측(두 번째 호출)만 망가뜨린다
+    calls = []
+
+    def broken(model, grid, **kw):
+        calls.append(1)
+        pred = _real_predict(model, grid, **kw)
+        if len(calls) == 2:
+            pred[0] = bad
+        return pred
+
+    monkeypatch.setattr(rent_model, "predict_model", broken)
+
+    with pytest.raises(ValueError, match="유한"):
+        export(frame, AS_OF, tmp_path, ModelConfig(max_iter=50), rates=syn.rates)
+    assert len(calls) == 2
+    assert not (tmp_path / "derived").exists()
+
+
+def test_baseline_export_marks_zero_clipped_rows_and_the_fallback_level(tmp_path, monkeypatch):
+    # M1: 아주 큰 보증금은 기준선이 음수가 되어 0으로 잘린다. 그 행은 extrapolated로 밝힌다
+    monkeypatch.setattr(rent_model, "DEPOSIT_STEPS", (500, 1000, 100_000))
+    s = _baseline_world()
+
+    preds, _ = _export_files(build_frame(s.contracts, s.rates, s.buildings), s.rates, tmp_path)
+
+    assert set(preds["source"]) == {BASELINE}
+    huge = preds["deposit_man"] == 100_000
+    assert (preds.loc[huge, "rent_pred_man"] == 0).all()
+    assert preds["extrapolated"].tolist() == huge.tolist()
+    assert set(preds["baseline_level"]) <= {"beop", "gu", "seoul", "overall"}
+    assert "seoul" in set(preds["baseline_level"])  # 12개월 표본이 모자란 칸은 서울 값으로 내려간다
+
+
+def test_model_export_has_no_baseline_level(syn, frame, tmp_path):
+    preds, _ = _export_files(frame, syn.rates, tmp_path)
+
+    assert set(preds["source"]) == {MODEL}
+    assert set(preds["baseline_level"]) == {""}
+    assert preds["extrapolated"].dtype == bool
+
+
+def test_training_uses_at_most_the_last_24_months(tmp_path):
+    # M3: 36개월 데이터에서 학습 끝까지 24개월보다 앞의 계약은 평가·내보내기를 바꾸지 못한다
+    s = make_synthetic(7, as_of=AS_OF, months=36)
+    p = split_periods(AS_OF)
+    when = pd.to_datetime(s.contracts["contract_date"])
+    old = when < pd.Timestamp(2024, 7, 1)  # 학습 끝 2026-06 → 2024-07부터 24개월
+    poisoned = s.contracts.assign(rent_man=s.contracts["rent_man"].mask(old, 999))
+    config = ModelConfig(max_iter=50)
+
+    clean = evaluate(build_frame(s.contracts, s.rates, s.buildings), AS_OF, config, rates=s.rates)
+    dirty_frame = build_frame(poisoned, s.rates, s.buildings)
+    dirty = evaluate(dirty_frame, AS_OF, config, rates=s.rates)
+
+    assert clean == dirty
+    in_window = (when >= pd.Timestamp(2024, 7, 1)) & (when <= pd.Timestamp(p.train_end))
+    assert clean.n_train == int(in_window.sum())
+    full = build_frame(s.contracts, s.rates, s.buildings)
+    a, report = _export_files(full, s.rates, tmp_path / "a")
+    b, _ = _export_files(dirty_frame, s.rates, tmp_path / "b")
+    assert a.equals(b)
+    assert report["input"]["first_contract"].startswith("2024-09")  # 시험 끝 2026-08 → 24개월
+
+
+def test_frame_rejects_a_conversion_rate_older_than_three_months():
+    # M4: 전환율 수집이 멈춘 채 오래된 값을 계속 이어 쓰지 않는다
+    with pytest.raises(ValueError, match="전환율"):
+        build_frame(contracts({}), {(date(2026, 1, 1), "le30"): 6.0})  # 2026-05 계약, 4개월 전
+
+    f = build_frame(contracts({}), {(date(2026, 2, 1), "le30"): 6.0})  # 3개월 전까지는 쓴다
+    assert f.loc[0, "rate_pct"] == 6.0
+
+
+def test_baseline_takes_its_rate_from_the_conversion_rate_table():
+    # M4: 학습 계약은 2026-03뿐이지만 기준선은 표에서 학습 끝 달(2026-05) 전환율 9%를 쓴다
+    rates = {**RATES, (date(2026, 5, 1), "le30"): 9.0}
+    march = {"contract_date": date(2026, 3, 10)}
+    train = build_frame(
+        contracts(
+            {"rent_man": 50, "deposit_man": 1000} | march,
+            {"rent_man": 60, "deposit_man": 500} | march,
+            {"rent_man": 40, "deposit_man": 2000} | march,
+        ),
+        rates,
+    )
+    test = build_frame(contracts({"deposit_man": 3000, "contract_date": date(2026, 7, 3)}), rates)
+
+    baseline = fit_baseline(train, MAY_END, min_n=3, rates=rates)
+
+    assert baseline.predict(test) == pytest.approx([55 - 3000 * 9 / 1200])
+    assert baseline.rate_months == {"le30": "2026-05", "30to60": "2026-05", "gt60": "2026-05"}
+
+
+def test_baseline_refuses_a_stale_table_rate():
+    rates = {(date(2026, 1, 1), b): 6.0 for b in BANDS}
+    train = build_frame(contracts({"contract_date": date(2026, 1, 10)}), rates)
+
+    with pytest.raises(ValueError, match="전환율"):
+        fit_baseline(train, MAY_END, min_n=3, rates=rates)  # 학습 끝 2026-05, 4개월 전 값
+
+
+def test_report_records_the_conversion_rate_months_used(syn, frame, evaluation, tmp_path):
+    _, report = _export_files(frame, syn.rates, tmp_path)
+
+    assert evaluation.baseline_rate_months == {b: "2026-06" for b in BANDS}
+    used = report["conversion_rate"]
+    assert used["contract_months"] == {"first": "2024-11", "last": "2026-08"}
+    assert used["export_baseline_months"] is None  # 모델로 결정해 기준선을 내보내지 않았다
+
+
+def test_frame_records_the_s6a_building_match_and_fails_near_zero():
+    # M6: 건물 키 형식이 어긋나면(예: S6a PNU 키) 역 도보 특징이 말없이 모두 빈 값이 된다
+    c = contracts({}, {"jibun_main": "0999"}, {"housing_type": "단독다가구"})
+    key = building_key("1162010200", "0123", "0004", "연립다세대")
+    table = pd.DataFrame({"station_walk_min": [4.0], "build_year": [2001]}, [key])
+    f = build_frame(c, RATES, table)
+
+    assert f["building_matched"].tolist() == [True, False, False]
+    assert building_match(f) == {"rows": 2, "matched": 1, "rate": 0.5}
+    assert building_match(build_frame(c, RATES)) is None
+
+    s6a_keys = pd.DataFrame({"station_walk_min": [4.0]}, ["1162010200101230004-row"])
+    with pytest.raises(ValueError, match="매칭"):
+        build_frame(c, RATES, s6a_keys)
+
+
+def test_report_records_the_building_match(syn, frame, tmp_path):
+    _, report = _export_files(frame, syn.rates, tmp_path)
+
+    assert report["building_match"]["rate"] == 1.0  # 합성 건물 표는 모든 건물을 담는다
+
+
+def test_report_records_the_code_sha(syn, frame, tmp_path):
+    _, report = _export_files(frame, syn.rates, tmp_path)
+    head = subprocess.run(  # noqa: S603
+        ["git", "rev-parse", "HEAD"],  # noqa: S607
+        cwd=BACKEND,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert report["code"]["git_sha"] == head.stdout.strip()
+    assert isinstance(report["code"]["dirty"], bool)
+
+
+def test_cli_train_shows_test_metrics(tmp_path, caplog):
+    # L1: train은 학습 적합도만이 아니라 시험 기간 지표도 보인다
+    caplog.set_level("INFO")
+
+    main(["train", "--as-of", "2026-10-19", "--synthetic", "7"])
+
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("trained"))
+    summary = json.loads(line.removeprefix("trained: "))
+    assert set(summary["test"]) == {"mae", "mape"} and summary["n_test"] > 0
