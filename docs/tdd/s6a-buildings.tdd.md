@@ -109,15 +109,15 @@ uv run python -m sari.data.buildings report
 ## 남은 일
 
 DB 리뷰에서 미룬 것:
-- 처리됨(PR #TBD) MEDIUM 5: 유형별 최고 후보 수(high-water)를 되돌릴 방법이 없다. `--min-contracts 1` 같은 큰 실행 뒤에는 보통 적재가 계속 보류된다. `--reset-high-water`를 두거나 단위 이름에 기준을 넣는다(`아파트@3`). → `load --reset-high-water`(`load_buildings(reset_high_water=True)`): 같은 트랜잭션에서 건물 유형의 `load_unit` 기록을 지우고 이번 후보 수로 다시 시작한다. 테스트 `test_reset_high_water_lets_a_smaller_load_replace_and_restarts_the_record`, `test_cli_load_passes_reset_high_water`
+- 처리됨(PR #51) MEDIUM 5: 유형별 최고 후보 수(high-water)를 되돌릴 방법이 없다. `--min-contracts 1` 같은 큰 실행 뒤에는 보통 적재가 계속 보류된다. `--reset-high-water`를 두거나 단위 이름에 기준을 넣는다(`아파트@3`). → `load --reset-high-water`(`load_buildings(reset_high_water=True)`): 같은 트랜잭션에서 건물 유형의 `load_unit` 기록을 지우고 이번 후보 수로 다시 시작한다. 테스트 `test_reset_high_water_lets_a_smaller_load_replace_and_restarts_the_record`, `test_cli_load_passes_reset_high_water`
 - (S6b PR에서) MEDIUM 7: `building_dong_adm_idx`를 `(adm_cd10, building_key)`로 바꿔 S6b 조회가 힙을 읽지 않게 한다.
-- 처리됨(PR #TBD) MEDIUM 8: 임시 표(`s6a_building`, `s6a_contract`, `s6a_apt`)를 채운 뒤 `ANALYZE`한다. 테스트 `test_staging_tables_are_analyzed_before_the_insert_joins`, `test_staging_table_is_analyzed`(reltuples가 -1이 아니다)
-- 처리됨(PR #TBD) LOW 9: `building.adm_cd10` FK는 RESTRICT라 행정동을 지우는 재적재(adm_dong)가 막힐 수 있다. 행정동 적재 뒤 건물을 다시 적재한다는 순서를 운영 문서에 적는다. → `docs/deploy.md` 5장(FK 오류 때 건물 표를 비우고 다시 적재하는 절차 포함)
-- 처리됨(PR #TBD) LOW 10: `apt_complex_jibun_idx`는 약 2,900행이라 쓰이지 않는다. 지운다. → 마이그레이션 `202611031200_building_review_followups.sql`, 테스트 `test_unused_apartment_jibun_index_is_dropped`
-- 처리됨(PR #TBD) LOW 11: 동 경계선 위의 점은 `min(adm_cd10)`으로 정해진다(결정적이지만 임의). → 동작은 그대로 두고 `_INSERT_BUILDINGS` 주석과 테스트 `test_point_on_a_dong_border_goes_to_the_smaller_dong_code`로 고정했다
-- 처리됨(PR #TBD) LOW 12: 체크섬의 `concat_ws`가 NULL을 건너뛰어 겹칠 수 있고 `match_confidence`·통계가 빠졌다. `coalesce`로 바꾸고 열을 더한다. → 열마다 `quote_nullable`(= `coalesce(quote_literal(x), 'NULL')`, 구분자도 따옴표 안에 갇힌다). 건물 체크섬에 `match_method`·`match_confidence`·`building_stats` 행, 단지 체크섬에 모든 열을 넣었다. 테스트 `test_checksum_covers_*`, `test_checksum_tells_where_a_null_is`
-- 처리됨(PR #TBD) LOW 13: `load_apartments`만 따로 돌리면 `building.geom`이 예전 단지 기준으로 남는다. `load`(단지 → 건물 → 점수 순서)로만 돌린다. → 아파트 건물이 있으면 `load_apartments`가 `AptLoadError(stale_buildings)`로 거부하고, `buildings load`만 `buildings_follow=True`로 부른다. 테스트 `test_apartments_alone_refuse_to_leave_building_points_stale`
-- 처리됨(PR #TBD) LOW 14: `graph_sha256`이 `building_station_walk` 행마다 반복된다(`building_score.inputs_version`에도 있다). → 같은 마이그레이션에서 `building_score.graph_sha256`(NOT NULL, 기존 행은 역 도보 값 → `inputs_version` 순서로 채우고 둘 다 없으면 점수 행을 지워 다음 계산이 다시 만든다)로 옮기고 역 도보 열을 지웠다. 테스트 `test_graph_version_is_stored_once_per_building`, `test_graph_version_migration_keeps_existing_points`
+- 처리됨(PR #51) MEDIUM 8: 임시 표(`s6a_building`, `s6a_contract`, `s6a_apt`)를 채운 뒤 `ANALYZE`한다. 테스트 `test_staging_tables_are_analyzed_before_the_insert_joins`, `test_staging_table_is_analyzed`(reltuples가 -1이 아니다)
+- 처리됨(PR #51) LOW 9: `building.adm_cd10` FK는 RESTRICT라 행정동을 지우는 재적재(adm_dong)가 막힐 수 있다. 행정동 적재 뒤 건물을 다시 적재한다는 순서를 운영 문서에 적는다. → `docs/deploy.md` 5장(FK 오류 때 건물 표를 비우고 다시 적재하는 절차 포함)
+- 처리됨(PR #51) LOW 10: `apt_complex_jibun_idx`는 약 2,900행이라 쓰이지 않는다. 지운다. → 마이그레이션 `202611031200_building_review_followups.sql`, 테스트 `test_unused_apartment_jibun_index_is_dropped`
+- 처리됨(PR #51) LOW 11: 동 경계선 위의 점은 `min(adm_cd10)`으로 정해진다(결정적이지만 임의). → 동작은 그대로 두고 `_INSERT_BUILDINGS` 주석과 테스트 `test_point_on_a_dong_border_goes_to_the_smaller_dong_code`로 고정했다
+- 처리됨(PR #51) LOW 12: 체크섬의 `concat_ws`가 NULL을 건너뛰어 겹칠 수 있고 `match_confidence`·통계가 빠졌다. `coalesce`로 바꾸고 열을 더한다. → 열마다 `quote_nullable`(= `coalesce(quote_literal(x), 'NULL')`, 구분자도 따옴표 안에 갇힌다). 건물 체크섬에 `match_method`·`match_confidence`·`building_stats` 행, 단지 체크섬에 모든 열을 넣었다. 테스트 `test_checksum_covers_*`, `test_checksum_tells_where_a_null_is`
+- 처리됨(PR #51) LOW 13: `load_apartments`만 따로 돌리면 `building.geom`이 예전 단지 기준으로 남는다. `load`(단지 → 건물 → 점수 순서)로만 돌린다. → 아파트 건물이 있으면 `load_apartments`가 `AptLoadError(stale_buildings)`로 거부하고, `buildings load`만 `buildings_follow=True`로 부른다. 테스트 `test_apartments_alone_refuse_to_leave_building_points_stale`
+- 처리됨(PR #51) LOW 14: `graph_sha256`이 `building_station_walk` 행마다 반복된다(`building_score.inputs_version`에도 있다). → 같은 마이그레이션에서 `building_score.graph_sha256`(NOT NULL, 기존 행은 역 도보 값 → `inputs_version` 순서로 채우고 둘 다 없으면 점수 행을 지워 다음 계산이 다시 만든다)로 옮기고 역 도보 열을 지웠다. 테스트 `test_graph_version_is_stored_once_per_building`, `test_graph_version_migration_keeps_existing_points`
 
 santa 리뷰에서 다른 PR로 넘긴 것:
 - (S6b PR에서) S6b 화면에서 역 도보 분을 "추정"으로 표시한다.
