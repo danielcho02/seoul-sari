@@ -1,5 +1,9 @@
 -- S6a DB 리뷰 후속(docs/tdd/s6a-buildings.tdd.md "남은 일" LOW 10·14).
 
+-- 운영 표를 ALTER한다. API 읽기가 잠금을 오래 쥐고 있으면 기다리지 않고 실패한다(다시 실행한다).
+-- SET LOCAL이라 이 적용 트랜잭션이 끝나면 사라진다.
+SET LOCAL lock_timeout = '5s';
+
 -- LOW 10: 단지 약 2,900행이라 플래너가 이 인덱스를 쓰지 않는다(건물 매칭은 해시 조인).
 DROP INDEX apt_complex_jibun_idx;
 
