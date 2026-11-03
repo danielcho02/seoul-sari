@@ -723,3 +723,66 @@ def test_logs_never_contain_destination(api, caplog, monkeypatch):
     assert "37.48" not in text and "126.95" not in text
     ok = [r.getMessage() for r in caplog.records if "buildings ok" in r.getMessage()]
     assert ok and "latency_ms=" in ok[0] and "results=" in ok[0]
+
+
+# ── 보안 리뷰 MEDIUM 1·LOW 2: 깨진 예측 파일이 요청마다 다시 읽히지 않는다 ─────
+
+
+def _broken_folder(tmp_path):
+    apt = bx.BY_KEY["1162059500100100000-apt"]
+    folder = bx.write_predictions(tmp_path, bx.prediction_rows(apt))
+    (folder / PREDICTIONS_FILE).write_text(bx.HEADER + "\n", encoding="utf-8")  # sha 불일치
+    return folder
+
+
+def test_prediction_load_failure_is_remembered_until_the_retry_interval(monkeypatch, tmp_path):
+    from sari.api import predictions as pred_mod
+
+    monkeypatch.setenv("SARI_RENT_MODEL_DIR", str(_broken_folder(tmp_path)))
+    calls = []
+    real = pred_mod.read_file
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(pred_mod, "read_file", counting)
+    now = [1000.0]
+    store = PredictionStore(clock=lambda: now[0])
+
+    assert store.get() is None and store.get() is None
+    assert len(calls) == 1  # 두 번째 요청은 파일을 읽지 않는다
+    now[0] += api_buildings.PREDICTION_RETRY_S + 1
+    assert store.get() is None
+    assert len(calls) == 2  # 재시도 간격이 지나면 다시 읽는다
+
+
+def test_oversized_prediction_file_is_refused_before_reading(monkeypatch, tmp_path, caplog):
+    from sari.api import predictions as pred_mod
+
+    apt = bx.BY_KEY["1162059500100100000-apt"]
+    folder = bx.write_predictions(tmp_path, bx.prediction_rows(apt))
+    monkeypatch.setattr(pred_mod, "MAX_PREDICTIONS_BYTES", 10)
+    monkeypatch.setenv("SARI_RENT_MODEL_DIR", str(folder))
+    caplog.set_level(logging.ERROR)
+
+    assert PredictionStore().get() is None
+    assert any("rent model load failed" in r.getMessage() for r in caplog.records)
+
+
+def test_csv_module_error_falls_back_instead_of_500(monkeypatch, tmp_path):
+    import csv
+
+    from sari.api import predictions as pred_mod
+
+    apt = bx.BY_KEY["1162059500100100000-apt"]
+    monkeypatch.setenv(
+        "SARI_RENT_MODEL_DIR", str(bx.write_predictions(tmp_path, bx.prediction_rows(apt)))
+    )
+
+    def boom(*a, **k):
+        raise csv.Error("field larger than field limit")
+
+    monkeypatch.setattr(pred_mod, "parse_predictions", boom)
+
+    assert PredictionStore().get() is None

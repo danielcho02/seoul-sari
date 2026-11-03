@@ -27,6 +27,9 @@ PredictionSource = Literal["model", "baseline"]
 SOURCES: tuple[PredictionSource, ...] = ("model", "baseline")
 BANDS = ("le33", "33to60", "gt60")
 MAX_MAN = 1_000_000  # 보증금·월세 상식 상한(만원). 넘으면 파일이 깨진 것으로 본다
+# 읽기 전에 크기를 본다. 파싱은 파일 크기의 약 6~7배 메모리를 쓴다(37MB → 약 245MB, 보안 리뷰).
+# Lambda 512MB를 지키려고 32MB(건물 × 구간 약 9만 개)에서 끊는다.
+MAX_PREDICTIONS_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,9 @@ def parse_predictions(data: bytes) -> dict[tuple[str, str], Prediction]:
 def load_predictions(folder: Path) -> RentPredictions:
     """manifest를 읽고 predictions.csv의 sha256을 확인한 뒤 읽는다."""
     manifest = read_manifest(folder)
+    size = (folder / PREDICTIONS_FILE).stat().st_size
+    if size > MAX_PREDICTIONS_BYTES:
+        raise ValueError(f"predictions.csv가 {size}바이트로 상한 {MAX_PREDICTIONS_BYTES}을 넘는다")
     data = read_file(folder, manifest, PREDICTIONS_FILE)
     return RentPredictions(
         as_of=str(manifest["collected"]),

@@ -4,10 +4,11 @@
 함께 계산한다. 예상 월세는 S7a 내보내기(SARI_RENT_MODEL_DIR)가 있으면 그 값, 없으면 최근 중앙값이다.
 """
 
+import csv
 import logging
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -69,6 +70,7 @@ from sari.recommend_buildings import DongRent as DongRentFacts
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+PREDICTION_RETRY_S = 300  # 예측 파일 읽기에 실패하면 이만큼 기다렸다 다시 읽는다
 Steps = tuple[tuple[float, float], ...]
 Estimate = tuple[ExpectedSource, Steps]
 
@@ -80,24 +82,35 @@ class PredictionStore:
     """SARI_RENT_MODEL_DIR(derived/rent-model/<수집일>/)의 예측을 처음 쓸 때 읽어 둔다.
 
     없거나 읽지 못하면 최근 중앙값으로 답하고(expected.source = recent_median, 응답에 드러난다)
-    오류 로그를 남긴다. 실패는 기억하지 않는다(다음 요청이 다시 읽는다).
+    오류 로그를 남긴다. 실패는 PREDICTION_RETRY_S 동안 기억한다. 깨진 큰 파일을 요청마다 다시
+    읽고 파싱하면 지연·메모리가 요청마다 들고 오류 로그가 쌓인다(보안 리뷰 MEDIUM 1).
     shortcut: 로컬 경로만 읽는다. S3 derived/에서 받는 방법은 통근 그래프와 같이 인프라에서 정한다.
     """
 
-    def __init__(self, data: RentPredictions | None = None) -> None:
+    def __init__(
+        self, data: RentPredictions | None = None, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._data = data
+        self._clock = clock
+        self._failed_at: float | None = None
 
     def get(self) -> RentPredictions | None:
-        if self._data is None:
-            folder = os.environ.get("SARI_RENT_MODEL_DIR")
-            if not folder:
-                return None
-            try:
-                self._data = load_predictions(Path(folder))
-            except (OSError, ValueError, KeyError, TypeError) as e:
-                # 설정 경로와 파일 이야기라 요청 값이 섞이지 않는다.
-                logger.error("rent model load failed: %s: %s", type(e).__name__, e)
-                return None
+        if self._data is not None:
+            return self._data
+        folder = os.environ.get("SARI_RENT_MODEL_DIR")
+        if not folder:
+            return None
+        now = self._clock()
+        if self._failed_at is not None and now - self._failed_at < PREDICTION_RETRY_S:
+            return None
+        try:
+            self._data = load_predictions(Path(folder))
+        except (OSError, ValueError, KeyError, TypeError, csv.Error) as e:
+            self._failed_at = now
+            # 운영 설정 경로의 파일 이야기라 요청 값이 섞이지 않는다. 종류만 남긴다(경로 없음).
+            logger.error("rent model load failed: %s", type(e).__name__)
+            return None
+        self._failed_at = None
         return self._data
 
 
