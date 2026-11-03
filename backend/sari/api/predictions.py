@@ -19,10 +19,11 @@ from typing import Literal, cast
 from sari.data.snapshot import read_file, read_manifest
 
 PREDICTIONS_FILE = "predictions.csv"
-COLUMNS = (
-    "building_key", "beop_cd10", "housing_type", "area_band", "deposit_man", "rent_pred_man",
-    "source",
-)  # fmt: skip
+# API가 읽는 열. 열 이름으로 찾으므로 S7a EXPORT_COLUMNS의 다른 열(beop_cd10·housing_type·
+# baseline_level 등)과 순서는 상관없다(테스트가 부분집합임을 묶는다).
+COLUMNS = ("building_key", "area_band", "deposit_man", "rent_pred_man", "source")
+# 있으면 읽는다: 잘리기 전 예측이 0 이하라 0으로 잘린 단계(True). 그 단계는 보여 주지 않는다.
+EXTRAPOLATED = "extrapolated"
 PredictionSource = Literal["model", "baseline"]
 SOURCES: tuple[PredictionSource, ...] = ("model", "baseline")
 BANDS = ("le33", "33to60", "gt60")
@@ -59,24 +60,42 @@ def _number(text: str) -> float:
     return value
 
 
+def _flag(text: str) -> bool:
+    value = text.strip().lower()
+    if value not in ("true", "false", "1", "0", ""):
+        raise ValueError("predictions.csv의 extrapolated 값을 모른다")
+    return value in ("true", "1")
+
+
 def parse_predictions(data: bytes) -> dict[tuple[str, str], Prediction]:
-    """CSV 바이트 → 예측. 열·출처·구간·숫자가 하나라도 이상하면 ValueError(파일 전체를 버린다)."""
+    """CSV 바이트 → 예측. 열·출처·구간·숫자가 하나라도 이상하면 ValueError(파일 전체를 버린다).
+
+    열은 이름으로 찾는다. extrapolated 단계와 0만원 예측은 건너뛴다(0만원을 보여 주지 않는다).
+    남는 단계가 없는 건물 × 구간은 예측이 없는 것으로 본다(API는 최근 중앙값으로 답한다).
+    """
     reader = csv.reader(io.StringIO(data.decode("utf-8")))
     header = next(reader, None)
-    if header is None or tuple(header) != COLUMNS:
-        raise ValueError("predictions.csv 열이 S7a EXPORT_COLUMNS와 다르다")
+    if header is None or len(set(header)) != len(header) or not set(COLUMNS) <= set(header):
+        raise ValueError(f"predictions.csv 열에 {COLUMNS}가 모두 있어야 한다")
+    at = {name: i for i, name in enumerate(header)}
+    flag_at = at.get(EXTRAPOLATED)
     grouped: dict[tuple[str, str], tuple[PredictionSource, list[tuple[float, float]]]] = {}
     for row in reader:
-        if len(row) != len(COLUMNS):
+        if len(row) != len(header):
             raise ValueError("predictions.csv 행의 열 수가 다르다")
-        key, _beop, _type, band, deposit, rent, source = row
+        key, band, deposit, rent, source = (row[at[c]] for c in COLUMNS)
         if source not in SOURCES or band not in BANDS:
             raise ValueError("predictions.csv에 모르는 source·area_band가 있다")
         prev_source, steps = grouped.setdefault((key, band), (cast(PredictionSource, source), []))
         if prev_source != source:
             raise ValueError("한 건물 × 구간에 source가 섞였다")
-        steps.append((_number(deposit), _number(rent)))
-    return {k: Prediction(src, tuple(sorted(steps))) for k, (src, steps) in grouped.items()}
+        step = (_number(deposit), _number(rent))
+        extrapolated = flag_at is not None and _flag(row[flag_at])
+        if not extrapolated and step[1] > 0:
+            steps.append(step)
+    return {
+        k: Prediction(src, tuple(sorted(steps))) for k, (src, steps) in grouped.items() if steps
+    }
 
 
 def load_predictions(folder: Path) -> RentPredictions:

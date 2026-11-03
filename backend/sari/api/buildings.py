@@ -40,6 +40,7 @@ from sari.api.schemas import (
     Reason,
     Recent,
     RentModelSource,
+    RentModelStatus,
 )
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.data.rent import type_mask
@@ -94,24 +95,28 @@ class PredictionStore:
         self._clock = clock
         self._failed_at: float | None = None
 
-    def get(self) -> RentPredictions | None:
+    def load(self) -> tuple[RentPredictions | None, RentModelStatus]:
+        """(예측, 상태). 상태는 meta.sources.rent_model_status로 응답에 드러난다."""
         if self._data is not None:
-            return self._data
+            return self._data, "ok"
         folder = os.environ.get("SARI_RENT_MODEL_DIR")
         if not folder:
-            return None
+            return None, "not_configured"
         now = self._clock()
         if self._failed_at is not None and now - self._failed_at < PREDICTION_RETRY_S:
-            return None
+            return None, "unavailable"
         try:
             self._data = load_predictions(Path(folder))
         except (OSError, ValueError, KeyError, TypeError, csv.Error) as e:
             self._failed_at = now
             # 운영 설정 경로의 파일 이야기라 요청 값이 섞이지 않는다. 종류만 남긴다(경로 없음).
             logger.error("rent model load failed: %s", type(e).__name__)
-            return None
+            return None, "unavailable"
         self._failed_at = None
-        return self._data
+        return self._data, "ok"
+
+    def get(self) -> RentPredictions | None:
+        return self.load()[0]
 
 
 _predictions = PredictionStore()
@@ -277,7 +282,7 @@ def _recommend(
             if types
             else {}
         )
-    predictions = prediction_store.get()
+    predictions, model_status = prediction_store.load()
     _log_stale(rows)
     no_walk = [c for c in codes if c not in commute.dongs]
     if no_walk:  # S4와 같은 경고(그래프·대표점 재빌드 필요). 그 동의 동 기준 건물은 빠진다
@@ -317,6 +322,7 @@ def _recommend(
             rent_model=None
             if predictions is None
             else RentModelSource(as_of=predictions.as_of, base_date=predictions.base_date),
+            rent_model_status=model_status,
         ),
         commute=BuildingCommuteMeta(
             mode="subway",

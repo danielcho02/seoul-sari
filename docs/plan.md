@@ -781,7 +781,7 @@ S4·S5·S6b·S7b가 같이 쓰는 초안이다. S4부터는 커밋된 `docs/api/
   "meta": {
     "rent_period": "2025-09~2026-08",
     "sources": { "rent": "2026-09-01", "conversion_rate": { "as_of": "2026-07", "stale": false, "rate_pct": 5.8 },
-                 "scores": "2026-09-01", "rent_model": null },
+                 "scores": "2026-09-01", "rent_model": null, "rent_model_status": "not_configured" },
     "commute": { "mode": "subway", "dest_far_from_station": false, "building_basis": 1, "dong_basis": 2 },
     "candidates": 3, "min_candidates": 5, "detached_dong_only": false
   }
@@ -791,7 +791,7 @@ S4·S5·S6b·S7b가 같이 쓰는 초안이다. S4부터는 커밋된 `docs/api/
 - 후보는 S6a 건물(아파트·오피스텔·연립다세대, D2)이고 모두 하드 필터를 통과한다: 요청 유형 → 선호 면적 구간 통계가 있음 → 최근 12개월 월세·보증금 중앙값이 예산 안 → 건축연도 하한 → 통근 상한. `funnel`은 단계마다 남은 수, `shortage_reason`은 후보가 `min_candidates`(5) 미만일 때 처음으로 그 밑이 된 단계다(`FEW_BUILDINGS`·`FEW_IN_AREA_BAND`·`FEW_IN_BUDGET`·`FEW_IN_BUILD_YEAR`·`FEW_IN_COMMUTE`, 요청 유형이 단독다가구뿐이면 `NO_BUILDING_TYPE`).
 - `commute.basis`·`station.basis`: 좌표가 저장된 건물(D1: OA-15818 아파트)은 `building_station_walk`로 새로 계산한 `building`, 나머지는 동 대표점 값인 `dong`이다. 화면은 `dong`을 "동 기준"으로 밝힌다. `location`은 저장된 좌표뿐이고, 없으면 프런트가 `address`로 브라우저에서 지오코딩해 표시만 한다(규칙 1).
 - `recent.small_sample`(표본 10건 미만)이면 같은 동의 `rent`(같은 유형·면적 구간의 S1b 동 시세)와 나란히 보여 준다.
-- `expected.source`: S7a 내보내기가 있으면 `model`·`baseline`(보증금 단계별), 없으면 `recent_median`(최근 중앙값 한 단계). `meta.sources.rent_model`이 어느 내보내기를 썼는지 밝힌다.
+- `expected.source`: S7a 내보내기가 있으면 `model`·`baseline`(보증금 단계별), 없으면 `recent_median`(최근 중앙값 한 단계). `meta.sources.rent_model`이 어느 내보내기를 썼는지, `rent_model_status`(`ok`·`not_configured`·`unavailable`)가 설정은 있는데 읽지 못했는지를 밝힌다. 0 이하라 잘린 예측 단계(`extrapolated`)는 보여 주지 않는다.
 - `score`·`breakdown`은 같은 요청의 모든 후보 건물 안 백분위의 가중합이다(S4와 같은 방식). 여러 대상 동에 걸친 건물(공유 법정동)은 동마다 나오지만 백분위에서는 같은 값을 한 번만 센다. `meta.candidates`는 동별 `candidates`의 합이다.
 
 `POST /v1/explanations`: 입력 `{"items": [{"id": "…", "facts": {"adm_cd10": "1111051500", "station_id": "…", "median_rent": 55, "commute_min": 34, "walk_min": 6, "budget_fit_share": 0.42}}]}`(항목 최대 10개), 출력 `{"items": [{"id": "…", "text": "…", "source": "llm" | "template"}]}`. `facts`에는 범위가 정해진 숫자와 알려진 코드 값만 들어간다.
@@ -838,3 +838,4 @@ S4·S5·S6b 수락 기준에서 쓰는 고정 입력이다. 목적지는 역 좌
 | 2026-10-29 | 리뷰 반영: 부록 A 예시를 앞뒤가 맞게 고침(관악구 낙성대동 → 동작, 2호선 낙성대-사당 1정거장, 4호선 사당-총신대입구(이수)-동작 2정거장, `nearest_station.walk_min` = 첫 걷기 7분, 요청 목적지 = 동작역 좌표, 합계 25분) | #36 |
 | 2026-10-29 | 리뷰 반영: D7을 잠정(S0 점검 ①·②·⑤·⑥ 대기)으로 표시, S0에 점검 ⑥(S3 퍼블릭 웹사이트 허용) 추가, 3장 그림·S0·S1b·S7b·8장 위험표를 D7(EventBridge 규칙, S3 웹사이트 기본)에 맞춤, CLAUDE.md 확정 스택 2줄 수정. 1장 요약을 "D1~D6 결정, D7 잠정"으로, S0 점검 Lambda 문장을 `EnableEnvCheck` 플래그에 맞춤 | #37 |
 | 2026-11-03 | S6b 구현에 맞춰 부록 A `POST /v1/recommendations/buildings` 계약을 고침: 동별 묶음(`dongs[]`의 `rent`·`commute`·`candidates`·`funnel`·`shortage_reason`), 건물의 `station`·`commute`에 `basis`(`building`·`dong`), `expected.source`(`model`·`baseline`·`recent_median`), `recent.small_sample`, `address`·`location`·`area_band`·`breakdown`·`rank`, `meta`. `station_walk_min`·`commute_min`은 `station.walk_min`·`commute.minutes`로 옮김 | (이 PR) |
+| 2026-11-03 | 적대 리뷰 X2 반영: 부록 A 건물 추천 `meta.sources.rent_model_status` 추가, S7a 내보내기를 열 이름으로 읽고 `extrapolated` 단계는 보여 주지 않음 | (이 PR) |

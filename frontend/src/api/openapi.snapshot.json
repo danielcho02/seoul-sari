@@ -1047,6 +1047,16 @@
               }
             ],
             "description": "예상 월세에 쓴 S7a 내보내기. 없으면 null(모든 expected가 recent_median)"
+          },
+          "rent_model_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_configured",
+              "unavailable"
+            ],
+            "title": "Rent Model Status",
+            "description": "ok = 내보내기를 읽었다, not_configured = 설정이 없다, unavailable = 설정은 있지만 읽지 못했다(파일 없음·깨짐, 모든 expected가 recent_median)"
           }
         },
         "type": "object",
@@ -1054,7 +1064,8 @@
           "rent",
           "conversion_rate",
           "scores",
-          "rent_model"
+          "rent_model",
+          "rent_model_status"
         ],
         "title": "BuildingSources"
       },

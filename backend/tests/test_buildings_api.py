@@ -505,7 +505,8 @@ def test_s7a_key_matches_the_model_export_key():
         "1162059500", "0012", "0003", "아파트"
     )
     assert s7a_key("1162059500", True, 12, 3, "아파트") is None
-    assert tuple(rent_model.EXPORT_COLUMNS) == COLUMNS
+    # 열 이름으로 읽는다: API가 쓰는 열은 모델 내보내기 열의 부분집합이어야 한다(7열·9열 모두).
+    assert set(COLUMNS) <= set(rent_model.EXPORT_COLUMNS)
 
 
 def test_prediction_file_from_env_loads_once(client, seeded_dsn, monkeypatch, tmp_path):
@@ -552,6 +553,7 @@ def test_broken_s7a_export_falls_back_to_the_median_and_is_logged(
     assert res.status_code == 200
     assert _building(res, bx.CHEONGRYONG, apt.key)["expected"]["source"] == "recent_median"
     assert res.json()["meta"]["sources"]["rent_model"] is None
+    assert res.json()["meta"]["sources"]["rent_model_status"] == "unavailable"
     assert any("rent model load failed" in r.getMessage() for r in caplog.records)
 
 
@@ -864,3 +866,64 @@ def test_shared_building_is_counted_once_in_the_cost_percentile(api):
     assert len(seen) == both.json()["meta"]["candidates"] - 1
     assert abs(sum(seen.values()) / len(seen) - 50) < 0.1
     assert one.status_code == 200
+
+
+# ── 적대 리뷰 X2: S7a 내보내기 9열(#51)과 extrapolated ───────────────────
+
+HEADER9 = bx.HEADER + ",extrapolated,baseline_level"
+
+
+def test_nine_column_export_is_read_by_column_name_and_skips_extrapolated_steps(api, tmp_path):
+    apt = bx.BY_KEY["1162059500100100000-apt"]
+    rows = [f"{r},False," for r in bx.prediction_rows(apt)]
+    rows[-1] = rows[-1].rsplit(",", 3)[0].rsplit(",", 1)[0] + ",0.0,model,True,"  # 0으로 잘림
+    _with_predictions(api, bx.write_predictions(tmp_path, rows, HEADER9))
+
+    res = _post(api, body())
+
+    got = _building(res, bx.CHEONGRYONG, apt.key)
+    assert got["expected"]["source"] == "model"
+    deposits = [s["deposit"] for s in got["expected"]["steps"]]
+    assert deposits == list(bx.DEPOSIT_STEPS[:-1])  # 0만원으로 보이지 않는다
+    assert all(s["rent"] > 0 for s in got["expected"]["steps"])
+
+
+def test_columns_may_come_in_any_order():
+    rows = ["model,le33,1000,55,k", "model,le33,500,60,k"]
+    header = "source,area_band,deposit_man,rent_pred_man,building_key"
+
+    got = parse_predictions("\n".join([header, *rows]).encode())
+
+    assert got[("k", "le33")].steps == ((500.0, 60.0), (1000.0, 55.0))
+
+
+def test_missing_required_column_rejects_the_file():
+    with pytest.raises(ValueError, match="열"):
+        parse_predictions(b"building_key,area_band,deposit_man,source\nk,le33,500,model\n")
+
+
+def test_building_with_only_extrapolated_steps_falls_back_to_the_median():
+    header = "building_key,area_band,deposit_man,rent_pred_man,source,extrapolated"
+
+    got = parse_predictions(f"{header}\nk,le33,5000,0.0,model,True\n".encode())
+
+    assert ("k", "le33") not in got
+
+
+@pytest.mark.parametrize(("configured", "status"), [(False, "not_configured"), (True, "ok")])
+def test_meta_reports_the_rent_model_status(
+    client, seeded_dsn, monkeypatch, tmp_path, configured, status
+):
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
+    if configured:
+        apt = bx.BY_KEY["1162059500100100000-apt"]
+        monkeypatch.setenv(
+            "SARI_RENT_MODEL_DIR", str(bx.write_predictions(tmp_path, bx.prediction_rows(apt)))
+        )
+    else:
+        monkeypatch.delenv("SARI_RENT_MODEL_DIR", raising=False)
+    app.dependency_overrides[get_prediction_store] = lambda: PredictionStore()
+
+    res = _post(client, body())
+
+    assert res.json()["meta"]["sources"]["rent_model_status"] == status
