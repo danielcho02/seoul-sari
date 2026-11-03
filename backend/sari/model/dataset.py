@@ -27,6 +27,14 @@ CATEGORICAL = ("gu", "housing_type")
 NUMERIC = ("beop_code", "area_m2", "build_year", "floor", DEPOSIT, "month_idx", "station_walk_min")
 FEATURES = CATEGORICAL + NUMERIC
 BUILDING_FEATURES = ("station_walk_min", "build_year")  # S6a가 건물 키별로 넘기는 값
+# 전환율(R-ONE 월간)은 수집이 늦으면 마지막 값을 이어 쓰되(S1b) 이만큼까지만 쓴다. 더 오래된 값은
+# 수집이 멈춘 것이라 실패한다.
+MAX_RATE_CARRY_MONTHS = 3
+# 건물 키가 있는 계약 중 S6a 건물 표와 맞은 비율이 이보다 낮으면 키 형식이 어긋난 것으로 본다.
+MIN_BUILDING_MATCH = 0.01
+
+Rates = Mapping[tuple[date, str], float]
+RATE_BANDS = ("le30", "30to60", "gt60")  # R-ONE 규모 구간
 
 _CONTRACTS = (
     "SELECT beop_cd10, housing_type, jibun_main, jibun_sub, floor, build_year, area_m2::float8,"
@@ -74,33 +82,86 @@ def rate_band(area: np.ndarray) -> np.ndarray:
     return np.select([area <= 30, area <= 60], ["le30", "30to60"], "gt60")
 
 
-def _attach_rates(frame: pd.DataFrame, rates: Mapping[tuple[date, str], float]) -> pd.DataFrame:
-    """계약월 이전의 마지막 전환율을 붙인다(S1b: 수집이 실패하면 마지막 값). 없으면 실패한다."""
+def month_idx(d: date) -> int:
+    return d.year * 12 + d.month - 1
+
+
+def month_label(idx: int) -> str:
+    return f"{idx // 12}-{idx % 12 + 1:02d}"
+
+
+def _rate_table(rates: Rates) -> pd.DataFrame:
     if not rates:
         raise ValueError("전환율(conversion_rate)이 비었다. R-ONE 전환율을 먼저 적재한다")
     table = pd.DataFrame(
-        [(m.year * 12 + m.month - 1, band, float(v)) for (m, band), v in rates.items()],
+        [(month_idx(m), band, float(v)) for (m, band), v in rates.items()],
         columns=["month_idx", "rate_band", "rate_pct"],
     ).astype({"month_idx": "int64"})
-    merged = pd.merge_asof(frame, table.sort_values("month_idx"), on="month_idx", by="rate_band")
-    missing = merged["rate_pct"].isna()
+    return table.assign(rate_month_idx=table["month_idx"]).sort_values("month_idx")
+
+
+def _attach_rates(frame: pd.DataFrame, rates: Rates) -> pd.DataFrame:
+    """계약월 이전의 마지막 전환율을 붙인다(S1b: 수집이 실패하면 마지막 값). 마지막 값은
+    MAX_RATE_CARRY_MONTHS개월 전까지만 쓰고, 없거나 더 오래됐으면 rate_pct를 비운다.
+    쓰는 창(학습~시험 끝)의 빈 값은 require_rates가 실패시킨다. 창 밖의 옛 계약까지 막지 않게
+    여기서는 실패하지 않는다. 쓴 전환율의 달은 rate_month_idx 열에 남긴다(보고서용)."""
+    merged = pd.merge_asof(
+        frame,
+        _rate_table(rates),
+        on="month_idx",
+        by="rate_band",
+        tolerance=MAX_RATE_CARRY_MONTHS,
+    )
+    return merged.astype({"rate_month_idx": "float64"})
+
+
+def require_rates(frame: pd.DataFrame) -> None:
+    """쓰려는 행에 전환율이 모두 붙었는지 확인한다. 빈 값이 있으면 실패한다."""
+    missing = frame["rate_pct"].isna()
     if bool(missing.any()):
-        months = sorted(merged.loc[missing, "contract_date"].dt.strftime("%Y-%m").unique())
+        months = sorted(frame.loc[missing, "contract_date"].dt.strftime("%Y-%m").unique())
         raise ValueError(
-            f"전환율이 없는 달의 계약이 있다: {months[:5]}. conversion_rate를 확인한다"
+            f"전환율이 없거나 {MAX_RATE_CARRY_MONTHS}개월보다 오래된 달의 계약이 있다:"
+            f" {months[:5]}. conversion_rate를 확인한다"
         )
-    return merged
+
+
+def rates_as_of(rates: Rates, end: date) -> dict[str, tuple[int, float]]:
+    """규모 구간 → (end가 속한 달까지의 마지막 전환율의 달, 값). conversion_rate 표에서 고른다.
+
+    어느 구간이든 그 값이 MAX_RATE_CARRY_MONTHS개월보다 오래됐으면 실패한다.
+    """
+    table = _rate_table(rates)
+    known = table.loc[table["month_idx"] <= month_idx(end)]
+    last = known.groupby("rate_band").tail(1)
+    out = {
+        str(band): (int(m), float(v))
+        for band, m, v in zip(last["rate_band"], last["month_idx"], last["rate_pct"], strict=True)
+    }
+    oldest = month_idx(end) - MAX_RATE_CARRY_MONTHS
+    stale = {b: month_label(m) for b, (m, _) in out.items() if m < oldest}
+    absent = sorted(set(RATE_BANDS) - set(out))
+    if absent:
+        raise ValueError(f"전환율 표에 규모 구간이 없다: {absent}. conversion_rate를 확인한다")
+    if stale:
+        raise ValueError(
+            f"{month_label(month_idx(end))} 기준 전환율이 없거나 {MAX_RATE_CARRY_MONTHS}개월보다"
+            f" 오래됐다: {stale}. conversion_rate를 확인한다"
+        )
+    return out
 
 
 def build_frame(
     contracts: pd.DataFrame,
-    rates: Mapping[tuple[date, str], float],
+    rates: Rates,
     buildings: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """월세 계약에 특징과 환산월세(월세 + 보증금 × 전환율 ÷ 12)를 붙인다. 계약일 순으로 정렬한다.
 
     buildings: S6a 건물 표(인덱스 = building_key). station_walk_min은 특징이 되고, build_year는
-    계약의 건축연도가 비었을 때만 채운다. 입력은 바꾸지 않는다.
+    계약의 건축연도가 비었을 때만 채운다. 입력은 바꾸지 않는다. 건물 표와 맞았는지는
+    building_matched 열에 남기고(building_match로 센다), 건물 키가 있는 계약 중 맞은 비율이
+    MIN_BUILDING_MATCH보다 낮으면 키 형식이 어긋난 것으로 보고 실패한다.
     """
     if contracts.empty:
         raise ValueError("월세 계약이 없다")
@@ -114,7 +175,7 @@ def build_frame(
         contract_date=when,
         gu=c["beop_cd10"].str[:5],
         beop_code=c["beop_cd10"].astype("int64"),
-        month_idx=(when.dt.year * 12 + when.dt.month - 1).astype("int64"),
+        month_idx=(when.dt.year * 12 + when.dt.month - 1).astype("int64"),  # month_idx()와 같다
         area_band=area_band(c["area_m2"].to_numpy()),
         rate_band=rate_band(c["area_m2"].to_numpy()),
         building_key=[building_key(*k) for k in keys],
@@ -125,13 +186,32 @@ def build_frame(
         return frame.assign(station_walk_min=np.nan)
     if not buildings.index.is_unique:
         raise ValueError("건물 표의 building_key가 겹친다")
+    matched = frame["building_key"].isin(list(buildings.index))
+    keyed = int(frame["building_key"].notna().to_numpy(dtype=bool).sum())
+    hits = int(matched.to_numpy(dtype=bool).sum())
+    if keyed and hits / keyed < MIN_BUILDING_MATCH:
+        raise ValueError(
+            f"건물 키가 있는 계약 {keyed}건 중 S6a 건물 표와 매칭된 것이 {hits}건이다."
+            " 건물 키 형식(산 여부·PNU)을 맞춘다"
+        )
     extra = frame[["building_key"]].join(
         buildings.reindex(columns=list(BUILDING_FEATURES)), on="building_key"
     )
     return frame.assign(
         station_walk_min=extra["station_walk_min"].astype("float64"),
         build_year=frame["build_year"].fillna(extra["build_year"]),
+        building_matched=matched,
     )
+
+
+def building_match(frame: pd.DataFrame) -> dict[str, float | int] | None:
+    """건물 키가 있는 계약 중 S6a 건물 표와 맞은 수·비율. 건물 표 없이 만든 프레임이면 None."""
+    if "building_matched" not in frame:
+        return None
+    keyed = frame["building_key"].notna().to_numpy(dtype=bool)
+    hit_rows = frame["building_matched"].to_numpy(dtype=bool) & keyed
+    rows, hit = int(keyed.sum()), int(hit_rows.sum())
+    return {"rows": rows, "matched": hit, "rate": hit / rows if rows else 0.0}
 
 
 @dataclass(frozen=True)
