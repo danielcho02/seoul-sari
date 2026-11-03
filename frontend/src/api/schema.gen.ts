@@ -56,6 +56,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/recommendations/buildings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recommend Buildings
+         * @description 대상 행정동 안에서 하드 필터를 통과한 건물·단지를 동마다 적합도 순으로 돌려준다.
+         *
+         *     인증 없는 공개 API다. 요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).
+         */
+        post: operations["recommend_buildings_v1_recommendations_buildings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -192,6 +214,303 @@ export interface components {
              */
             max_rent: number;
         };
+        /** Building */
+        Building: {
+            /**
+             * Rank
+             * @description 그 동 안의 순위
+             */
+            rank: number;
+            /**
+             * Building Id
+             * @description S6a 건물 키(PNU 19자리 + '-' + 유형)
+             */
+            building_id: string;
+            /** Name */
+            name: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "apartment" | "officetel" | "rowhouse";
+            /**
+             * Address
+             * @description 지번 주소(구 법정동 [산]본번-부번). 좌표가 없으면 프런트가 이 주소로 브라우저에서 지오코딩해 표시만 한다(데이터 규칙 1)
+             */
+            address: string;
+            /** @description 저장된 좌표(D1: OA-15818 아파트만). 없으면 null */
+            location: components["schemas"]["Point"] | null;
+            /**
+             * Area Band
+             * @enum {string}
+             */
+            area_band: "le33" | "33to60" | "gt60";
+            /**
+             * Area M2
+             * @description 전용면적 중앙값(㎡). 적재 전 행이면 null
+             */
+            area_m2: number | null;
+            /**
+             * Build Year
+             * @description 가장 많이 적힌 건축연도. 모르면 null
+             */
+            build_year: number | null;
+            recent: components["schemas"]["Recent"];
+            expected: components["schemas"]["Expected"];
+            station: components["schemas"]["BuildingStation"];
+            commute: components["schemas"]["BuildingCommute"];
+            amenity: components["schemas"]["BuildingAmenity"];
+            /**
+             * Score
+             * @description Σ 중요도 × breakdown / Σ 중요도(0~100)
+             */
+            score: number;
+            breakdown: components["schemas"]["BuildingBreakdown"];
+            reason: components["schemas"]["Reason"];
+        };
+        /** BuildingAmenity */
+        BuildingAmenity: {
+            /**
+             * Counts
+             * @description 카테고리별 시설 수. null = 그 카테고리 자료가 없어 모른다
+             */
+            counts: {
+                [key: string]: number | null;
+            };
+            /**
+             * Basis
+             * @enum {string}
+             */
+            basis: "building" | "dong";
+        };
+        /**
+         * BuildingBreakdown
+         * @description 같은 요청의 모든 후보 건물 안 백분위(0~100). 후보끼리의 상대값이다.
+         */
+        BuildingBreakdown: {
+            /** Cost */
+            cost: number;
+            /** Commute */
+            commute: number;
+            /**
+             * Station
+             * @description null = 교통 점수를 모른다. 총점에는 50
+             */
+            station: number | null;
+            /**
+             * Amenity
+             * @description null = 생활편의 점수를 모른다. 총점에는 50
+             */
+            amenity: number | null;
+        };
+        /** BuildingCommute */
+        BuildingCommute: {
+            /** Minutes */
+            minutes: number;
+            /**
+             * Transfers
+             * @description walk_only면 0
+             */
+            transfers: number;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "subway" | "walk_only";
+            /**
+             * Basis
+             * @description building = 건물 좌표(D1: OA-15818 아파트) 기준으로 새로 계산, dong = 좌표가 없어 동 대표점 값(화면에 '동 기준'으로 밝힌다)
+             * @enum {string}
+             */
+            basis: "building" | "dong";
+        };
+        /** BuildingCommuteMeta */
+        BuildingCommuteMeta: {
+            /**
+             * Mode
+             * @constant
+             */
+            mode: "subway";
+            /** Dest Far From Station */
+            dest_far_from_station: boolean;
+            /**
+             * Building Basis
+             * @description 돌려준 건물 중 건물 좌표 기준 통근 수
+             */
+            building_basis: number;
+            /**
+             * Dong Basis
+             * @description 돌려준 건물 중 동 대표점 기준 통근 수
+             */
+            dong_basis: number;
+        };
+        /** BuildingData */
+        BuildingData: {
+            /**
+             * Dongs
+             * @description 요청한 adm_cd10s 순서
+             */
+            dongs: components["schemas"]["BuildingDong"][];
+        };
+        /** BuildingDong */
+        BuildingDong: {
+            /** Adm Cd10 */
+            adm_cd10: string;
+            /** Name */
+            name: string;
+            /** @description 동 시세. 같은 조건 계약이 서울 전체에도 없으면 null */
+            rent: components["schemas"]["DongRent"] | null;
+            /** @description 동 대표점 통근. 닿지 않으면 null */
+            commute: components["schemas"]["DongCommute"] | null;
+            /**
+             * Candidates
+             * @description 하드 필터를 모두 통과한 건물 수(limit 전)
+             */
+            candidates: number;
+            funnel: components["schemas"]["Funnel"];
+            /**
+             * Shortage Reason
+             * @description candidates가 5개 미만일 때만 값이 있다. 처음으로 5개 밑이 된 단계
+             */
+            shortage_reason: ("NO_BUILDING_TYPE" | "FEW_BUILDINGS" | "FEW_IN_AREA_BAND" | "FEW_IN_BUDGET" | "FEW_IN_BUILD_YEAR" | "FEW_IN_COMMUTE") | null;
+            /** Buildings */
+            buildings: components["schemas"]["Building"][];
+        };
+        /** BuildingEnvelope */
+        BuildingEnvelope: {
+            /**
+             * Success
+             * @constant
+             */
+            success: true;
+            data: components["schemas"]["BuildingData"];
+            /** Error */
+            error: null;
+            meta: components["schemas"]["BuildingMeta"];
+        };
+        /** BuildingMeta */
+        BuildingMeta: {
+            /**
+             * Rent Period
+             * @description 월세 통계 기간 YYYY-MM~YYYY-MM
+             */
+            rent_period: string;
+            sources: components["schemas"]["BuildingSources"];
+            commute: components["schemas"]["BuildingCommuteMeta"];
+            /**
+             * Candidates
+             * @description 모든 대상 동의 하드 필터 통과 건물 수 합
+             */
+            candidates: number;
+            /**
+             * Min Candidates
+             * @description 이보다 적은 동에 shortage_reason을 붙인다
+             */
+            min_candidates: number;
+            /**
+             * Detached Dong Only
+             * @description 요청에 단독다가구가 있다. 지번이 없어 건물 후보가 없고 동 시세에만 쓴다(D2)
+             */
+            detached_dong_only: boolean;
+        };
+        /**
+         * BuildingRequest
+         * @description 지역 추천(S4)과 같은 조건 + 대상 행정동 + 건축연도 하한. 검증은 AreaRequest를 그대로 쓴다.
+         *
+         *     선호 면적은 area_band(건물 × 면적 구간 통계로 거른다), limit은 동마다 돌려줄 건물 수다.
+         */
+        BuildingRequest: {
+            destination: components["schemas"]["Destination"];
+            budget: components["schemas"]["Budget"];
+            /**
+             * Max Commute Min
+             * @description 최대 통근시간(분)
+             */
+            max_commute_min: number;
+            /**
+             * Mode
+             * @description D4: 지하철+도보만(버스는 2단계)
+             * @default subway
+             * @constant
+             */
+            mode: "subway";
+            weights: components["schemas"]["Weights"];
+            /**
+             * Area Band
+             * @description 전용면적 구간: ≤33㎡, 33~60㎡, >60㎡
+             * @enum {string}
+             */
+            area_band: "le33" | "33to60" | "gt60";
+            /** Housing Types */
+            housing_types?: ("apartment" | "officetel" | "rowhouse" | "detached")[];
+            /**
+             * Limit
+             * @default 10
+             */
+            limit: number;
+            /**
+             * Adm Cd10S
+             * @description 대상 행정동(1~10개, 겹치면 거부). 모르는 코드는 422
+             */
+            adm_cd10s: string[];
+            /**
+             * Min Build Year
+             * @description 건축연도 하한. 값이 있으면 건축연도를 모르는 건물도 뺀다
+             */
+            min_build_year?: number | null;
+        };
+        /** BuildingSources */
+        BuildingSources: {
+            /**
+             * Rent
+             * @description 월세 통계 계산일(YYYY-MM-DD)
+             */
+            rent: string;
+            conversion_rate: components["schemas"]["ConversionRateSource"];
+            /**
+             * Scores
+             * @description 생활편의·교통 점수 계산일. 점수가 없으면 null
+             */
+            scores: string | null;
+            /** @description 예상 월세에 쓴 S7a 내보내기. 없으면 null(모든 expected가 recent_median) */
+            rent_model: components["schemas"]["RentModelSource"] | null;
+            /**
+             * Rent Model Status
+             * @description ok = 내보내기를 읽었다, not_configured = 설정이 없다, unavailable = 설정은 있지만 읽지 못했다(파일 없음·깨짐, 모든 expected가 recent_median)
+             * @enum {string}
+             */
+            rent_model_status: "ok" | "not_configured" | "unavailable";
+        };
+        /** BuildingStation */
+        BuildingStation: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Lines */
+            lines: string[];
+            /**
+             * Walk Min
+             * @description 직선거리 × 우회계수 ÷ 보행속도로 낸 추정 도보 분
+             */
+            walk_min: number;
+            /**
+             * Distance M
+             * @description 가장 가까운 역까지 직선거리(m)
+             */
+            distance_m: number;
+            /**
+             * Far From Station
+             * @description D4: 1km 안에 역이 없다
+             */
+            far_from_station: boolean;
+            /**
+             * Basis
+             * @description building = 건물 좌표 기준, dong = 동 대표점 기준
+             * @enum {string}
+             */
+            basis: "building" | "dong";
+        };
         /** Commute */
         Commute: {
             /** Minutes */
@@ -268,6 +587,35 @@ export interface components {
              */
             lng: number;
         };
+        /** DongCommute */
+        DongCommute: {
+            /** Minutes */
+            minutes: number;
+            /** Transfers */
+            transfers: number;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "subway" | "walk_only";
+        };
+        /**
+         * DongRent
+         * @description 같은 유형(단독다가구 제외)·면적 구간의 동 시세(S1b rent_stats). 건물 값과 나란히 본다.
+         */
+        DongRent: {
+            /** Median Rent */
+            median_rent: number;
+            /** Median Deposit */
+            median_deposit: number;
+            /** N */
+            n: number;
+            /**
+             * Fallback
+             * @enum {string}
+             */
+            fallback: "dong" | "gu" | "seoul";
+        };
         /** ErrorBody */
         ErrorBody: {
             /**
@@ -299,6 +647,58 @@ export interface components {
             /** Meta */
             meta: null;
         };
+        /** Expected */
+        Expected: {
+            /**
+             * Source
+             * @description model·baseline = S7a 내보내기(보증금 단계별), recent_median = S7a 결과가 없어 최근 중앙값(단계 하나)
+             * @enum {string}
+             */
+            source: "model" | "baseline" | "recent_median";
+            /**
+             * Steps
+             * @description 보증금 오름차순
+             */
+            steps: components["schemas"]["ExpectedStep"][];
+        };
+        /** ExpectedStep */
+        ExpectedStep: {
+            /**
+             * Deposit
+             * @description 보증금(만원)
+             */
+            deposit: number;
+            /**
+             * Rent
+             * @description 그 보증금일 때 예상 월세(만원)
+             */
+            rent: number;
+        };
+        /**
+         * Funnel
+         * @description 하드 필터 단계별로 남은 건물 수(앞 단계를 통과한 것 중).
+         */
+        Funnel: {
+            /**
+             * Buildings
+             * @description 요청 유형의 후보 건물(S6a 후보 기준 통과)
+             */
+            buildings: number;
+            /** Area Band */
+            area_band: number;
+            /**
+             * Budget
+             * @description 최근 중앙값이 보증금·월세 상한 안
+             */
+            budget: number;
+            /** Build Year */
+            build_year: number;
+            /**
+             * Commute
+             * @description = candidates
+             */
+            commute: number;
+        };
         /** NearestStation */
         NearestStation: {
             /** Id */
@@ -315,6 +715,13 @@ export interface components {
              */
             far_from_station: boolean;
         };
+        /** Point */
+        Point: {
+            /** Lat */
+            lat: number;
+            /** Lng */
+            lng: number;
+        };
         /** Reason */
         Reason: {
             /** Text */
@@ -325,6 +732,35 @@ export interface components {
              * @constant
              */
             source: "template";
+        };
+        /**
+         * Recent
+         * @description 건물 × 선호 면적 구간의 최근 12개월 월세 신규 계약(S6a building_stats).
+         */
+        Recent: {
+            /** Median Rent */
+            median_rent: number;
+            /** Median Deposit */
+            median_deposit: number;
+            /** Rent P25 */
+            rent_p25: number;
+            /** Rent P75 */
+            rent_p75: number;
+            /**
+             * N
+             * @description 표본 수. 인기 지표가 아니다(2025-09-30 이후 공개 건수 감소)
+             */
+            n: number;
+            /**
+             * Latest Contract
+             * @description 가장 최근 계약일(YYYY-MM-DD)
+             */
+            latest_contract: string;
+            /**
+             * Small Sample
+             * @description 표본이 적어 중앙값이 흔들릴 수 있다. 동 시세(dongs[].rent)와 나란히 본다
+             */
+            small_sample: boolean;
         };
         /** Rent */
         Rent: {
@@ -353,6 +789,19 @@ export interface components {
              * @constant
              */
             source: "median";
+        };
+        /** RentModelSource */
+        RentModelSource: {
+            /**
+             * As Of
+             * @description S7a 원본 수집일(YYYY-MM-DD)
+             */
+            as_of: string;
+            /**
+             * Base Date
+             * @description S7a 학습 마지막 날(YYYY-MM-DD)
+             */
+            base_date: string;
         };
         /** RideLeg */
         RideLeg: {
@@ -515,6 +964,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AreaEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recommend_buildings_v1_recommendations_buildings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BuildingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildingEnvelope"];
                 };
             };
             /** @description Request Entity Too Large */
