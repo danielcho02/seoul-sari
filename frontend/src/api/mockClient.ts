@@ -1,8 +1,23 @@
 import { PRESET_DESTINATIONS } from '../lib/form'
 import { FACTORS } from '../lib/weights'
-import { fromEnvelope } from './envelope'
+import { fromBuildingEnvelope, fromEnvelope } from './envelope'
 import { COMMUTES, DONGS, MOCK_META, UNREACHABLE, type DongFixture } from './fixtures'
-import type { Area, AreaBand, AreaClient, AreaRequest, AreaResponse, CommuteLeg, CommuteMode, EmptyReason, LatLng, RecommendAreas } from './types'
+import { BAND_FACTOR, buildingsEnvelope, commuteScore, KNOWN_DONG_CODES, NEUTRAL_SCORE, weighted } from './mockBuildings'
+import type {
+  Area,
+  AreaBand,
+  AreaClient,
+  AreaRequest,
+  AreaResponse,
+  BuildingRequest,
+  BuildingResponse,
+  CommuteLeg,
+  CommuteMode,
+  EmptyReason,
+  LatLng,
+  RecommendAreas,
+  RecommendBuildings,
+} from './types'
 
 // S4 계약을 흉내 내는 목업 클라이언트. 실제 클라이언트(httpClient)와 같은 AreaClient이고, 어느 쪽을 쓸지는 config.ts가 고른다.
 // recommendNow는 계약 모양의 봉투를 내고(contract.test.ts가 검사), recommend는 실제 클라이언트와 같은 fromEnvelope를 지난다.
@@ -13,12 +28,6 @@ export const MOCK_DELAY_MS = 400
 // S4 sari.commute.build.SEOUL_BBOX(위도 최소·최대, 경도 최소·최대). 같은지 contract.test가 스냅숏으로 확인한다.
 export const SEOUL_BBOX = [37.413, 37.715, 126.734, 127.27] as const
 
-const BAND_FACTOR: Record<AreaBand, { rent: number; deposit: number }> = {
-  le33: { rent: 1, deposit: 1 },
-  '33to60': { rent: 1.4, deposit: 1.5 },
-  gt60: { rent: 1.9, deposit: 2.5 },
-}
-
 const FALLBACK_TEXT = { dong: '', gu: ' 표본이 적어 구 단위 값을 썼습니다.', seoul: ' 표본이 적어 서울 전체 값을 썼습니다.' }
 
 export const VALIDATION_ERROR_FIXTURE = {
@@ -28,7 +37,7 @@ export const VALIDATION_ERROR_FIXTURE = {
   meta: null,
 } as const satisfies AreaResponse
 
-const validationError = (message: string, fields: string[]): AreaResponse => ({
+const validationError = (message: string, fields: string[]): Extract<AreaResponse, { success: false }> => ({
   success: false,
   data: null,
   error: { code: 'VALIDATION_ERROR', message, fields },
@@ -46,20 +55,11 @@ function nearestDestination({ lat, lng }: LatLng): number {
   return dist.indexOf(Math.min(...dist))
 }
 
-// S4 점수: 모르는 교통·생활편의 점수(null)는 중간 백분위 50으로 넣고, 분모는 늘 중요도 전체 합이다.
-// (S4는 아는 동끼리만 백분위를 낸다. 목업 점수는 지어낸 고정값이라 백분위 계산은 흉내 내지 않는다.)
-const NEUTRAL_SCORE = 50
-function weighted(breakdown: Area['breakdown'], weights: AreaRequest['weights'], total: number): number {
-  return FACTORS.reduce((s, k) => s + (breakdown[k] ?? NEUTRAL_SCORE) * weights[k], 0) / total
-}
-
 const UNKNOWN_LABELS = { station: '교통', amenity: '생활편의' } as const
 function unknownScoreText(dong: DongFixture): string {
   const missing = [dong.stationScore === null && UNKNOWN_LABELS.station, dong.amenityScore === null && UNKNOWN_LABELS.amenity].filter(Boolean)
   return missing.length ? ` ${missing.join('·')} 점수 자료가 없어 총점에서 중간값(${NEUTRAL_SCORE})으로 계산했습니다.` : ''
 }
-
-const commuteScore = (minutes: number) => Math.max(0, Math.min(100, Math.round(100 - (minutes - 5) * 2)))
 
 // 분·환승 수·mode는 경로 구간에서만 낸다(구간이 단일 출처).
 function toArea(dong: DongFixture, legs: CommuteLeg[], band: AreaBand) {
@@ -153,23 +153,53 @@ export function recommendNow(req: AreaRequest): AreaResponse {
   }
 }
 
+// S6b 건물 추천. 지역 조건 검증은 S4와 같은 recommendNow로 하고(API도 S4 검증기를 쓴다), 대상 동·건축연도를 더 본다.
+const ADM_CD10 = /^11\d{8}$/
+const BUILD_YEAR = [1900, 2100] as const
+const MAX_DONGS = 10
+export function recommendBuildingsNow(req: BuildingRequest): BuildingResponse {
+  const { adm_cd10s: codes, min_build_year: floor, ...area } = req
+  const base = recommendNow(area)
+  if (!base.success) return base
+  if (codes.length < 1 || codes.length > MAX_DONGS || new Set(codes).size !== codes.length)
+    return validationError('대상 행정동은 서로 다른 1~10개여야 합니다.', ['adm_cd10s'])
+  const bad = codes.findIndex((cd) => !ADM_CD10.test(cd) || !KNOWN_DONG_CODES.has(cd))
+  if (bad >= 0) return validationError('알 수 없는 행정동 코드입니다.', [`adm_cd10s.${bad}`])
+  if (floor != null && (!Number.isInteger(floor) || floor < BUILD_YEAR[0] || floor > BUILD_YEAR[1]))
+    return validationError('건축연도 하한은 1900~2100 사이여야 합니다.', ['min_build_year'])
+  return buildingsEnvelope(req, COMMUTES[nearestDestination(req.destination)])
+}
+
 const abortError = () => new DOMException('요청이 취소되었습니다.', 'AbortError')
 
 // API처럼 실패는 422 봉투로 낸다(목업이 내는 오류는 입력 검증뿐이다).
-const statusOf = (res: AreaResponse) => (res.success ? 200 : 422)
+const statusOf = (res: { success: boolean }) => (res.success ? 200 : 422)
+
+// 목업 지연. 실제 클라이언트처럼 호출자가 취소하면 AbortError로 reject한다.
+function delayed<T>(delayMs: number, signal: AbortSignal | undefined, make: () => T): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError())
+    const timer = setTimeout(() => resolve(make()), delayMs)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(abortError())
+    })
+  })
+}
 
 export function createMockRecommend(delayMs: number): RecommendAreas {
   return (req, signal) =>
-    new Promise((resolve, reject) => {
-      if (signal?.aborted) return reject(abortError())
-      const timer = setTimeout(() => {
-        const res = recommendNow(req)
-        resolve(fromEnvelope(statusOf(res), res))
-      }, delayMs)
-      signal?.addEventListener('abort', () => {
-        clearTimeout(timer)
-        reject(abortError())
-      })
+    delayed(delayMs, signal, () => {
+      const res = recommendNow(req)
+      return fromEnvelope(statusOf(res), res)
+    })
+}
+
+export function createMockRecommendBuildings(delayMs: number): RecommendBuildings {
+  return (req, signal) =>
+    delayed(delayMs, signal, () => {
+      const res = recommendBuildingsNow(req)
+      return fromBuildingEnvelope(statusOf(res), res)
     })
 }
 
@@ -182,4 +212,9 @@ export async function countCandidates(req: AreaRequest, signal?: AbortSignal): P
 }
 
 // 추천과 후보 수를 한 객체로 묶어 실제 클라이언트와 함께 바꿔 끼운다. 숫자는 지어낸 값이라 isSample이다.
-export const mockClient: AreaClient = { isSample: true, recommend: createMockRecommend(MOCK_DELAY_MS), countCandidates }
+export const mockClient: AreaClient = {
+  isSample: true,
+  recommend: createMockRecommend(MOCK_DELAY_MS),
+  countCandidates,
+  recommendBuildings: createMockRecommendBuildings(MOCK_DELAY_MS),
+}
