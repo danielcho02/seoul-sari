@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { layoutPins, pillSize } from './pins'
+import { dropCovered, layoutPins, pillSize, stackDots } from './pins'
 
 describe('pillSize', () => {
   it('grows with the label and keeps a fixed height', () => {
@@ -27,5 +27,39 @@ describe('layoutPins', () => {
     // 2는 1의 알약과 겹쳐 점이 된다. 3의 알약은 1과 겹치지 않지만 2의 점을 덮는 자리다.
     const expanded = layoutPins([pin('1', 100, 100), pin('2', 150, 90), pin('3', 180, 120)], new Set())
     expect([...expanded]).toEqual(['1'])
+  })
+})
+
+// PR B(QA Q3·Q4·Q5): 점끼리 겹치지 않게 묶고, 건물 핀을 피하고, 핀에 가린 역 이름은 뺀다.
+describe('stackDots', () => {
+  const pin = (id: string, x: number, y: number) => ({ id, x, y, label: `${id} · 50만` })
+
+  it('hides a dot that would sit on another dot and counts it on that dot', () => {
+    const pins = [pin('1', 100, 100), pin('2', 300, 300), pin('3', 304, 302), pin('4', 306, 300), pin('5', 500, 300)]
+    const pills = new Set(['1', '5'])
+    const { hidden, extra } = stackDots(pins, pills)
+    expect([...hidden].sort()).toEqual(['3', '4'])
+    expect(extra.get('2')).toBe(2)
+  })
+
+  it('hides a dot covered by an obstacle (a building pin) without counting it on a dot', () => {
+    const { hidden, extra } = stackDots([pin('1', 0, 0), pin('2', 200, 200)], new Set(['1']), [{ id: 'b', x: 190, y: 190, w: 28, h: 28 }])
+    expect([...hidden]).toEqual(['2'])
+    expect(extra.size).toBe(0)
+  })
+})
+
+describe('layoutPins with obstacles', () => {
+  it('collapses a pill that would cover a building pin', () => {
+    const p = (id: string, x: number, y: number) => ({ id, x, y, label: `${id} · 50만` })
+    const pills = layoutPins([p('1', 100, 100), p('2', 400, 400)], new Set(), [{ id: 'b', x: 390, y: 360, w: 28, h: 28 }])
+    expect([...pills]).toEqual(['1'])
+  })
+})
+
+describe('dropCovered', () => {
+  it('drops labels that a marker covers and keeps the rest', () => {
+    const labels = [{ id: '낙성대', x: 0, y: 0, w: 40, h: 12 }, { id: '사당', x: 100, y: 0, w: 30, h: 12 }]
+    expect([...dropCovered(labels, [{ id: 'pin', x: 10, y: 2, w: 28, h: 28 }])]).toEqual(['사당'])
   })
 })

@@ -1,0 +1,86 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
+import guRaw from '../public/data/gu_20260701.geojson?raw'
+import subwayRaw from '../public/data/subway_osm.geojson?raw'
+import App from './App'
+import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
+
+// PR B(QA Q3·Q4): 멀리 본 지도에서 접힌 점끼리 겹치지 않고(겹치면 묶음 "외 n곳"), 건물 핀은 동·역 단계에서
+// 가까이 볼 때만 보인다(결정 3). 지도 칸 크기만 1000×900으로 주고, 데스크톱 폭·움직임 줄이기로 본다.
+beforeEach(() => {
+  window.history.replaceState(null, '')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) =>
+      url.endsWith('.geojson')
+        ? new Response(url.includes('/subway_') ? subwayRaw : url.includes('/gu_') ? guRaw : geoRaw)
+        : Response.json({ status: 'ok' }),
+    ),
+  )
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+  const original = HTMLElement.prototype.getBoundingClientRect
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('map-frame') ? DOMRect.fromRect({ x: 0, y: 0, width: 1000, height: 900 }) : original.call(this)
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+// 넓은 예산: 결과 동의 저장 좌표 아파트가 건물 핀으로 나온다.
+async function searchWide(user: UserEvent) {
+  render(<App client={{ ...mockClient, recommend: createMockRecommend(0), recommendBuildings: createMockRecommendBuildings(0) }} />)
+  await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '서울대입구역 (2호선)')
+  for (const [name, value] of [
+    ['최대 보증금 (만원)', '50000'],
+    ['최대 월세 (만원)', '500'],
+    ['최대 통근시간 (분)', '90'],
+  ]) {
+    const box = screen.getByRole('textbox', { name })
+    await user.clear(box)
+    await user.type(box, value)
+  }
+  await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+  return within(await screen.findByRole('list', { name: '추천 동 순위' })).getAllByRole('button')
+}
+
+const where = (i: number) => within(screen.getByRole('group', { name: '지도 범위' })).getAllByRole('button')[i]
+
+// 접힌 점의 화면 자리(px). li의 transform: translate(x, y)
+function dotCenters(): [number, number][] {
+  return [...document.querySelectorAll<HTMLElement>('.pins li')]
+    .filter((li) => li.querySelector('.is-dot'))
+    .map((li) => (li.style.transform.match(/-?[\d.]+/g) ?? []).map(Number) as [number, number])
+}
+
+describe('pin layout at a distance', () => {
+  it('never lets two collapsed dots sit on each other at the 서울 level, and names the merged ones', async () => {
+    const user = userEvent.setup()
+    const rail = await searchWide(user)
+    await user.click(rail[0])
+    await user.click(where(0))
+    const dots = dotCenters()
+    for (let i = 0; i < dots.length; i++)
+      for (let j = i + 1; j < dots.length; j++) expect(Math.hypot(dots[i][0] - dots[j][0], dots[i][1] - dots[j][1])).toBeGreaterThanOrEqual(14)
+    const pins = within(screen.getByRole('list', { name: '지도 핀' })).getAllByRole('button')
+    expect(pins.some((p) => /외 \d+곳/.test(p.getAttribute('aria-label') ?? ''))).toBe(true)
+  })
+
+  it('shows building pins only when a dong is opened up close', async () => {
+    const user = userEvent.setup()
+    const rail = await searchWide(user)
+    await user.click(rail[0])
+    expect(await screen.findByRole('list', { name: '건물 핀' })).toBeInTheDocument()
+    await user.click(where(1))
+    expect(screen.queryByRole('list', { name: '건물 핀' })).not.toBeInTheDocument()
+    await user.click(where(2))
+    expect(screen.getByRole('list', { name: '건물 핀' })).toBeInTheDocument()
+    // 동 단계에서도 직접 멀리 물러나면 숨긴다.
+    for (let i = 0; i < 4; i++) await user.click(screen.getByRole('button', { name: '지도 축소' }))
+    expect(screen.queryByRole('list', { name: '건물 핀' })).not.toBeInTheDocument()
+  })
+})
