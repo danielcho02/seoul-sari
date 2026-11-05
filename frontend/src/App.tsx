@@ -90,6 +90,9 @@ export default function App({ client = mockClient }: Props) {
   const [sentDest, setSentDest] = useState<MapDestination | null>(null)
   // 결과를 낸 지역 요청과 건축연도 하한. 건물 요청은 이 둘 + 결과 동으로 만든다(목적지 좌표는 메모리에만).
   const [sentRequest, setSentRequest] = useState<AreaRequest | null>(null)
+  // 지도를 포커스로 다시 맞추라는 신호. 사용자가 지도를 직접 움직였어도 새 검색·위치 줄·전체 보기 때는 다시 맞춘다(결정 2).
+  const [refocusKey, setRefocusKey] = useState(0)
+  const refocus = () => setRefocusKey((n) => n + 1)
   const [buildYear, setBuildYear] = useState<number | null>(null)
 
   // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
@@ -179,6 +182,7 @@ export default function App({ client = mockClient }: Props) {
       setSentDest({ name: placeName(label), ...request.destination })
       setSentRequest(request)
       setBuildYear(buildYearOf(sent))
+      setRefocusKey((n) => n + 1)
       setSelectedId(null)
       setCityView(false)
       if (stepOf(window.history.state) === 'detail') window.history.replaceState({ [HISTORY_KEY]: 'results' }, '')
@@ -298,10 +302,15 @@ export default function App({ client = mockClient }: Props) {
           onSelect={select}
           onRailHover={setRailHover}
           onMapHover={setMapHover}
-          onClearZoom={() => (selected ? setLevel('seoul') : setCityView(true))}
+          onClearZoom={() => {
+            refocus()
+            if (selected) setLevel('seoul')
+            else setCityView(true)
+          }}
           onCloseDetail={closeDetail}
           onPreviewLevel={setPreview}
           onLockLevel={(lv) => {
+            refocus()
             setLevel(lv)
             setPreview(null)
           }}
@@ -313,6 +322,7 @@ export default function App({ client = mockClient }: Props) {
           onApply={apply}
           buildings={buildings.state}
           onRetryBuildings={buildings.retry}
+          refocusKey={refocusKey}
         />
       )}
 

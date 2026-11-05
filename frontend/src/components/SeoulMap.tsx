@@ -1,14 +1,16 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from 'react'
 import type { Area } from '../api/types'
 import { useDongMap } from '../hooks/useDongMap'
-import { useReducedMotion, useViewBoxTween } from '../hooks/useMotion'
+import { useMapCamera } from '../hooks/useMapCamera'
+import { useReducedMotion } from '../hooks/useMotion'
 import { useSubway } from '../hooks/useSubway'
 import { scoreBucket } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
-import { fitToSafeArea, focusBox, focusCodes, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
 import type { BuildingPin } from '../lib/buildings'
 import { layoutPins } from '../lib/pins'
 import { drawRoute, projectSubway } from '../lib/subwayLayer'
+import './SeoulMap.css'
 import { RouteLayer, StationLabels, Stations, SubwayLines } from './SubwayLayers'
 
 // 목적지 표시(검은 핀 + 이름 알약). 화면 상태로만 받고 어디에도 남기지 않는다.
@@ -33,9 +35,18 @@ export interface MapProps {
   buildingPins?: BuildingPin[]
   selectedBuildingId?: string | null
   onSelectBuilding?: (buildingId: string) => void
+  // 위치 줄·"전체 보기"·새 검색 때 바뀐다. 바뀌면 사용자가 움직인 보기를 버리고 포커스로 다시 맞춘다.
+  refocusKey?: number
 }
 
 const PIN_COUNT = 9
+// 가장 많이 확대했을 때의 지도 폭(지도 좌표, 전체 약 1000). 역 단계(45)보다 조금 더 들어간다.
+const MIN_VIEW_W = 30
+// 가장 많이 축소했을 때: '서울' 단계 맞춤보다 이만큼 더 넓게.
+const MAX_ZOOM_OUT = 1.3
+const ZOOM_STEP = 1.5
+const WIDE_QUERY = '(min-width: 1024px)'
+const isWide = () => typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
 const DEST_ID = 'destination'
 const quantize = (n: number) => Math.exp(Math.round(Math.log(n) / 0.02) * 0.02)
 
@@ -54,6 +65,7 @@ export default function SeoulMap(props: MapProps) {
 function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSelect, onHover, onClear, ...b }: MapProps & { map: ProjectedMap }) {
   const frame = useRef<HTMLDivElement>(null)
   const size = useElementSize(frame)
+  const sized = size.w > 0 && size.h > 0
   const clipId = useId()
   const reduced = useReducedMotion()
   const subwayState = useSubway()
@@ -74,10 +86,21 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   }, [subway, layer, map, selected, origin, lat, lng])
 
   // 크기를 알면 지도 위에 뜬 것들이 덮는 가장자리를 빼고 맞춘다(테스트 환경처럼 크기를 모르면 그대로).
-  // 선택한 동을 볼 때는 경로 전체(목적지 포함)가 들어오게 넓힌다.
-  const insets = size.w && size.h ? overlayInsets(!!selectedId) : null
+  // 선택한 동을 볼 때는 경로 전체(목적지 포함)가 들어오게 넓힌다. 맞춤 여백은 단계마다 다르고(서울 단계는 넓게),
+  // 핀 숨김·이동 한계에는 전체 여백(insets)을 쓴다.
+  const wide = isWide()
+  const insets = sized ? overlayInsets({ wide, panelOpen: !!selectedId }) : null
+  const fitInsets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level }) : null
   const box = route && target.level === 'dong' && target.code === selectedId ? routeFocusBox(map, target.code, route.box) : focusBox(map, target)
-  const vb = useViewBoxTween(insets ? fitToSafeArea(box, size, insets) : box)
+  const whole: Box = [0, 0, map.width, map.height]
+  const overview = sized ? fitToSafeArea(whole, size, overlayInsets({ wide, panelOpen: !!selectedId, level: 'seoul' })) : whole
+  const { vb, moved, zoomBy } = useMapCamera({
+    frame,
+    target: fitInsets ? fitToSafeArea(box, size, fitInsets) : box,
+    size,
+    limits: { bounds: whole, minW: MIN_VIEW_W, maxW: overview[2] * MAX_ZOOM_OUT, insets: insets ?? { top: 0, right: 0, bottom: 0, left: 0 } },
+    refocusKey: b.refocusKey ?? 0,
+  })
   // 지도 좌표 1px의 크기(선 굵기·글자 크기를 화면 px로 맞출 때). 크기를 모르면 1.
   // 확대 중 매 프레임 바뀌지 않게 2% 단위로 끊는다(역 392개 memo가 맞도록).
   const unit = size.w && size.h ? quantize(1 / Math.min(size.w / vb[2], size.h / vb[3])) : 1
@@ -106,7 +129,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         new Set([DEST_ID, ...pinned]),
       )
     : null
-  const zoomed = target.level !== 'seoul'
+  const zoomed = target.level !== 'seoul' || moved
 
   const codeOf = (e: MouseEvent | PointerEvent) => (e.target as Element).getAttribute('data-code')
   const handleClick = (e: MouseEvent) => {
@@ -119,7 +142,15 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   }
 
   return (
-    <div ref={frame} className="map-frame">
+    <div
+      ref={frame}
+      className="map-frame"
+      // application: 스크린 리더가 방향키·+/−를 지도로 넘긴다(지도 조작용). 안의 핀·버튼은 Tab으로 그대로 간다.
+      role="application"
+      aria-roledescription="지도"
+      tabIndex={0}
+      aria-label="지도 — 방향키로 이동, +와 −로 확대·축소, 끌어서 이동, 두 번 눌러 확대"
+    >
       <svg
         className={bright.length ? 'map-svg is-focused' : 'map-svg'}
         role="img"
@@ -200,6 +231,15 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
           전체 보기
         </button>
       )}
+      {/* 끌기·두 손가락 없이 쓰는 확대·축소(WCAG 2.5.7). 이동은 방향키·더블클릭·위치 줄로도 한다. */}
+      <div className="map-zoom" role="group" aria-label="확대·축소">
+        <button type="button" className="icon-button" aria-label="지도 확대" onClick={() => zoomBy(ZOOM_STEP)}>
+          +
+        </button>
+        <button type="button" className="icon-button" aria-label="지도 축소" onClick={() => zoomBy(1 / ZOOM_STEP)}>
+          −
+        </button>
+      </div>
 
       {/* 점수 색은 결과가 있을 때만 뜻이 있다. 경로를 그리면 도보·지하철 표시를 더한다(노선별 색 범례는 두지 않는다). */}
       {areas.length > 0 && (
@@ -317,15 +357,6 @@ function GuLabels({ gus, scale }: { gus: GuShape[]; scale: number }) {
         ))}
     </g>
   )
-}
-
-// 지도 위에 뜬 것들이 덮는 가장자리(px). 데스크톱: 위 요약 줄·제목·정렬(136), 아래 순위 띠와 범례(200), 열린 상세 패널(오른쪽 420).
-// 모바일: 지도 칸 안에는 위의 "전체 보기"와 아래 범례만 뜬다.
-const WIDE_QUERY = '(min-width: 1024px)'
-function overlayInsets(panelOpen: boolean): Insets {
-  const wide = typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
-  // 아래 가장자리는 범례(점수·경로 두 줄, 약 56px)까지 덮인 것으로 본다: 핀 알약이 범례를 가리지 않게.
-  return wide ? { top: 136, right: panelOpen ? 420 : 24, bottom: 200, left: 24 } : { top: 64, right: 16, bottom: 76, left: 16 }
 }
 
 // 핀은 SVG 밖 HTML 버튼이라 viewBox 변환을 직접 계산한다(meet: 짧은 쪽에 맞추고 가운데 정렬).

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { clampCamera, panBy, zoomAt, type CameraLimits, type Point, type Size } from '../lib/camera'
 import type { Box, Insets } from '../lib/mapFocus'
-import { MOTION, tween } from '../lib/motion'
+import { MOTION, prefersReducedMotion, tween } from '../lib/motion'
 
 // 이만큼(px) 넘게 움직이면 끌기다. 끌기를 끝낸 클릭은 핀으로 가지 않는다(모바일 오클릭).
 export const DRAG_PX = 5
@@ -38,14 +38,20 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
   })
 
   const key = target.join(' ')
+  // 움직임 줄이기면 트윈이 없으니 포커스 상자를 렌더 중에 바로 쓴다(효과를 한 번 더 기다리지 않는다).
+  const still = prefersReducedMotion()
   useEffect(() => {
     if (moved) return
+    if (still) {
+      current.current = key.split(' ').map(Number) as Box
+      return
+    }
     // 다시 맞출 때는 사용자가 두고 간 자리에서 출발한다.
     return tween(current.current, key.split(' ').map(Number), MOTION.normal, (v) => {
       current.current = v as Box
       setShown(v as Box)
     })
-  }, [key, moved])
+  }, [key, moved, still])
 
   const move = useCallback<Move>((next) => {
     const { size: s, limits: l, refocusKey: k } = live.current
@@ -62,7 +68,7 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
   }, [frame, move])
 
   const zoomBy = useCallback((factor: number) => move((vb, s) => zoomAt(vb, s, centerOf(s, live.current.limits.insets), factor)), [move])
-  return { vb: shown, moved, zoomBy }
+  return { vb: moved || !still ? shown : target, moved, zoomBy }
 }
 
 const pointOf = (el: HTMLElement, e: MouseEvent): Point => {
