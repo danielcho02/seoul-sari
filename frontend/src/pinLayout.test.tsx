@@ -52,7 +52,7 @@ const where = (i: number) => within(screen.getByRole('group', { name: '지도 �
 
 // 접힌 점의 화면 자리(px). li의 transform: translate(x, y)
 function dotCenters(): [number, number][] {
-  return [...document.querySelectorAll<HTMLElement>('.pins li')]
+  return Array.from(document.querySelectorAll<HTMLElement>('.pins li'))
     .filter((li) => li.querySelector('.is-dot'))
     .map((li) => (li.style.transform.match(/-?[\d.]+/g) ?? []).map(Number) as [number, number])
 }

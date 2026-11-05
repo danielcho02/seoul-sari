@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { placeLabels } from '../lib/geo'
+import { placeLabels, type LabelBox } from '../lib/geo'
+import { dropCovered } from '../lib/pins'
 import { badgeInk, lineStyle } from '../lib/lines'
 import type { RouteDrawing, SubwayLayer } from '../lib/subwayLayer'
 
@@ -79,13 +80,15 @@ export function RouteLayer({ route, unit, drawing }: { route: RouteDrawing; unit
 const LABEL_PX = 12
 
 // 경로의 승차·환승·하차 역 이름. 겹치면 뒤의 것을 뺀다.
-export function StationLabels({ route, unit }: { route: RouteDrawing; unit: number }) {
+// covers: 핀·알약이 덮는 자리(지도 좌표). 그 밑의 이름표는 읽을 수 없으니 뺀다(QA Q5).
+export function StationLabels({ route, unit, covers = [] }: { route: RouteDrawing; unit: number; covers?: LabelBox[] }) {
   const size = LABEL_PX * unit
   const boxes = route.labels.map((l) => {
     const w = [...l.name].length * size
     return { id: l.name, x: l.at[0] + 6 * unit, y: l.at[1] - size / 2, w, h: size }
   })
-  const kept = placeLabels(boxes)
+  const open = dropCovered(boxes, covers)
+  const kept = new Set([...placeLabels(boxes.filter((b) => open.has(b.id)))])
   return (
     <g className="station-labels" aria-hidden="true" style={{ fontSize: size }}>
       {route.labels

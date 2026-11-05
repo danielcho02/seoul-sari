@@ -92,14 +92,20 @@ export function fitToSafeArea([x, y, w, h]: Box, size: { w: number; h: number },
 // (덮인 가장자리는 끌어서 본다). 핀 숨김·이동 한계에는 level 없이 부른 전체 여백을 쓴다.
 const WIDE_INSETS = { top: 136, bottom: 200, left: 24 } as const
 const OVERVIEW_INSETS = { top: 56, bottom: 64 } as const
-const NARROW_INSETS: Insets = { top: 64, right: 16, bottom: 76, left: 16 }
+// 오른쪽은 확대·축소 버튼 칸(40px)까지 덮인 것으로 본다(버튼이 핀을 가리지 않게).
+const ZOOM_BUTTONS_PX = 40
+const NARROW_INSETS: Insets = { top: 64, right: 16 + ZOOM_BUTTONS_PX, bottom: 76, left: 16 }
 const PANEL_PX = 420
+// 서울 단계의 핀 숨김 아래 여백: 실제로 덮는 순위 띠(약 106px)만큼. 범례(오른쪽 아래)는 핀이 그 위에 떠도 된다.
+const RAIL_PX = 112
 const EDGE_PX = 24
 
-export function overlayInsets({ wide, panelOpen, level }: { wide: boolean; panelOpen: boolean; level?: MapFocus['level'] }): Insets {
+// pins: 핀을 숨길 가장자리(맞춤용이 아니라). 서울 단계는 맞춤이 위아래 막대 밑까지 쓰므로 핀도 순위 띠 밑에서만 숨긴다.
+export function overlayInsets({ wide, panelOpen, level, pins }: { wide: boolean; panelOpen: boolean; level?: MapFocus['level']; pins?: boolean }): Insets {
   if (!wide) return NARROW_INSETS
-  const right = panelOpen ? PANEL_PX : EDGE_PX
-  return level === 'seoul' ? { ...WIDE_INSETS, ...OVERVIEW_INSETS, right } : { ...WIDE_INSETS, right }
+  const right = (panelOpen ? PANEL_PX : EDGE_PX) + ZOOM_BUTTONS_PX
+  if (level !== 'seoul') return { ...WIDE_INSETS, right }
+  return pins ? { ...WIDE_INSETS, bottom: RAIL_PX, right } : { ...WIDE_INSETS, ...OVERVIEW_INSETS, right }
 }
 
 // 초점 단계에서 진하게 남길 동. 나머지는 흐려진다(서울·역 단계는 흐리지 않는다).

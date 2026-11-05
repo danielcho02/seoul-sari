@@ -42,6 +42,13 @@ describe('stackDots', () => {
     expect(extra.get('2')).toBe(2)
   })
 
+  it('folds a dot that a pill covers into that pill (브라우저 QA: 알약 글자를 점이 가렸다)', () => {
+    // 1의 알약(가운데 100,100 위로 떠 있음) 밑에 2의 점이 깔린다.
+    const { hidden, extra } = stackDots([pin('1', 100, 100), pin('2', 100, 70)], new Set(['1']))
+    expect([...hidden]).toEqual(['2'])
+    expect(extra.get('1')).toBe(1)
+  })
+
   it('hides a dot covered by an obstacle (a building pin) without counting it on a dot', () => {
     const { hidden, extra } = stackDots([pin('1', 0, 0), pin('2', 200, 200)], new Set(['1']), [{ id: 'b', x: 190, y: 190, w: 28, h: 28 }])
     expect([...hidden]).toEqual(['2'])

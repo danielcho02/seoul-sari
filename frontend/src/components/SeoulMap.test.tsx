@@ -259,10 +259,14 @@ describe('SeoulMap', () => {
     expect(pins()[0]).not.toHaveClass('is-dot')
     expect(pins()[0]).toHaveTextContent(`1 · ${AREAS[0].rent.median_rent}만`)
 
-    const name = dots[0].getAttribute('aria-label')!
-    await user.click(dots[0])
+    // 묶음 점(외 n곳)은 확대로 펼친다(pinLayout.test). 여기서는 묶이지 않은 점의 펼치기·고르기를 본다.
+    const plain = dots.find((d) => !d.classList.contains('is-stack'))!
+    const name = plain.getAttribute('aria-label')!
+    await user.click(plain)
     expect(onSelect).not.toHaveBeenCalled()
-    const revealed = within(list).getByRole('button', { name })
+    // 펼친 알약이 그 밑의 점을 묶으면 이름 뒤에 "외 n곳"이 붙는다. 순위·동 이름으로 찾는다.
+    const prefix = name.split(',')[0].replace(/ 외 \d+곳.*$/, '')
+    const revealed = within(list).getAllByRole('button').find((b) => b.getAttribute('aria-label')?.startsWith(prefix))!
     expect(revealed).not.toHaveClass('is-dot')
     await user.click(revealed)
     expect(onSelect).toHaveBeenCalledTimes(1)
