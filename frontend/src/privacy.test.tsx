@@ -185,6 +185,8 @@ describe('destination privacy', () => {
     expect(decodeURIComponent(window.location.href)).not.toMatch(GEO_TRACE)
     // 건물 요청 본문·모든 fetch(URL·본문)에 지오코더 결과가 없다. 지오코더에는 우리 데이터의 지번 주소만 들어갔다.
     expect(JSON.stringify(recommendBuildings.mock.calls.map(([req]) => req))).not.toMatch(GEO_TRACE)
+    // 목적지 장소 이름·주소도 건물 요청에 없다(좌표만 나간다).
+    expect(JSON.stringify(recommendBuildings.mock.calls.map(([req]) => req))).not.toMatch(/우리 회사|세종대로/)
     expect(JSON.stringify(fetchMock.mock.calls)).not.toMatch(GEO_TRACE)
     expect(addressSearch.mock.calls.every(([a]) => /^서울특별시 /.test(a))).toBe(true)
   })
@@ -194,8 +196,14 @@ describe('destination privacy', () => {
     expect(files).toContain('./App.tsx')
     expect(files.some((f) => f.includes('.test.'))).toBe(false)
     const banned =
-      /\bconsole\.|localStorage|sessionStorage|indexedDB|document\.cookie|location\.(hash|search)|location\.(href|assign|replace)\s*[=(]|sendBeacon|BroadcastChannel|dangerouslySetInnerHTML|innerHTML/
+      /\bconsole\.|localStorage|sessionStorage|indexedDB|document\.cookie|location\.(hash|search)|location\.(href|assign|replace)\s*[=(+]|sendBeacon|BroadcastChannel|dangerouslySetInnerHTML|innerHTML|XMLHttpRequest|WebSocket|EventSource|postMessage|window\.open|window\.name|navigator\.clipboard|new Image\b/
     expect(files.filter((f) => banned.test(SOURCES[f]))).toEqual([])
+  })
+
+  it('calls fetch only from the API client and the static map/health loaders', () => {
+    // API 요청은 httpClient(globalThis.fetch)만, 나머지 fetch는 같은 출처의 정적 파일·/health다.
+    const allowed = ['./components/AreaMap.tsx', './components/HealthStatus.tsx', './lib/geo.ts', './lib/subwayLayer.ts']
+    expect(Object.keys(SOURCES).filter((f) => /\bfetch\(/.test(SOURCES[f])).sort()).toEqual(allowed)
   })
 
   it('only App.tsx touches history, always with a fixed step key and no URL argument', () => {

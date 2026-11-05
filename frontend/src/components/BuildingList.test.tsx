@@ -93,6 +93,13 @@ describe('BuildingList', () => {
     expect(screen.getByText(/예상 월세 모델을 읽지 못해/)).toBeInTheDocument()
   })
 
+  it('says so and offers a retry when the answer has no entry for this dong', async () => {
+    const { onRetry, user } = setup(success(), '1111053000')
+    expect(screen.getByText('이 동의 건물 후보를 받지 못했어요.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '건물 후보 다시 시도' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
   it('announces loading politely', () => {
     setup({ status: 'loading' })
     expect(screen.getByRole('status')).toHaveTextContent('건물 후보를 찾는 중…')

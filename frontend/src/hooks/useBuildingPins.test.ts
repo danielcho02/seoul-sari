@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { recommendBuildingsNow } from '../api/mockClient'
 import type { Building } from '../api/types'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toBuildingRequest, toRequest } from '../lib/form'
-import { useBuildingPins } from './useBuildingPins'
+import { GEOCODE_TIMEOUT_MS, useBuildingPins } from './useBuildingPins'
 
 // S6b 요구 5: 저장 좌표가 있으면 그 자리, 없으면 브라우저에서 카카오 Geocoder로 주소를 찾아 표시만 한다.
 const kakao = vi.hoisted(() => ({ key: '', load: vi.fn() }))
@@ -79,6 +79,47 @@ describe('useBuildingPins', () => {
     await waitFor(() => expect(result.current.missing.size + result.current.pins.length).toBe(BUILDINGS.length))
     expect(result.current.pins).toHaveLength(located.length + 1)
     expect(result.current.missing.size).toBe(unlocated.length - 1)
+  })
+
+  it('retries an address after a transient geocoder ERROR, but not after ZERO_RESULT', async () => {
+    kakao.key = 'js-key'
+    const first = unlocated[0]
+    const second = unlocated[1]
+    const answers = new Map<string, Answer[]>([
+      [first.address, ['ERROR', [{ x: '126.95', y: '37.48' }]]],
+      [second.address, ['ZERO_RESULT', [{ x: '126.95', y: '37.48' }]]],
+    ])
+    const { sdk, addressSearch } = fakeSdk((a) => answers.get(a)?.shift() ?? 'ZERO_RESULT')
+    kakao.load.mockResolvedValue(sdk)
+    const { result, rerender } = renderHook((props: { list: Building[] }) => useBuildingPins(props.list), { initialProps: { list: [first, second] } })
+    await waitFor(() => expect(result.current.missing).toEqual(new Set([first.building_id, second.building_id])))
+    // 다른 동을 열었다가 돌아오면 일시 오류였던 주소만 다시 묻는다.
+    rerender({ list: [] })
+    rerender({ list: [first, second] })
+    await waitFor(() => expect(result.current.pins.map((p) => p.id)).toEqual([first.building_id]))
+    expect(addressSearch.mock.calls.filter(([a]) => a === second.address)).toHaveLength(1)
+    expect(addressSearch.mock.calls.filter(([a]) => a === first.address)).toHaveLength(2)
+  })
+
+  it('gives up on an address whose geocoder callback never comes', async () => {
+    vi.useFakeTimers()
+    try {
+      kakao.key = 'js-key'
+      const addressSearch = vi.fn()
+      kakao.load.mockResolvedValue({ maps: { services: { Geocoder: function Geocoder() { return { addressSearch } }, Status: { OK: 'OK', ZERO_RESULT: 'ZERO_RESULT', ERROR: 'ERROR' } } } })
+      const { result } = renderHook(() => useBuildingPins([unlocated[0]]))
+      await vi.advanceTimersByTimeAsync(GEOCODE_TIMEOUT_MS)
+      expect(result.current.missing).toEqual(new Set([unlocated[0].building_id]))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not pin a stored location outside Seoul', () => {
+    const odd = { ...located[0], location: { lat: 35.1, lng: 129.0 } }
+    const { result } = renderHook(() => useBuildingPins([odd]))
+    expect(result.current.pins).toHaveLength(0)
+    expect(result.current.missing).toEqual(new Set([odd.building_id]))
   })
 
   it('treats an SDK that fails to load like no SDK', async () => {
