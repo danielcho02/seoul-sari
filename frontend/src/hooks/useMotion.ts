@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { Box } from '../lib/mapFocus'
 import { MOTION, prefersReducedMotion, REDUCED_MOTION_QUERY, tween } from '../lib/motion'
 
 // OS의 "동작 줄이기" 설정을 따라간다(세션 중에 바꿔도 바로 반영). matchMedia가 없으면 줄인 것으로 본다.
@@ -34,23 +33,6 @@ export function useExit(onClose: () => void): [closing: boolean, close: () => vo
   }, [])
 
   return [closing, close]
-}
-
-// 지도 viewBox를 목표 상자로 옮긴다(rAF 트윈, 새 목표나 언마운트 때 취소). 동작 줄이기면 바로 바뀐다.
-export function useViewBoxTween(target: Box): Box {
-  const [box, setBox] = useState<Box>(target)
-  const current = useRef<Box>(target)
-  const key = target.join(' ')
-
-  useEffect(() => {
-    const to = key.split(' ').map(Number)
-    return tween(current.current, to, MOTION.normal, (v) => {
-      current.current = v as Box
-      setBox(v as Box)
-    })
-  }, [key])
-
-  return prefersReducedMotion() ? target : box
 }
 
 // 숫자가 바뀌면 이전 값에서 세어 올라간다. 동작 줄이기면 바로 새 값.

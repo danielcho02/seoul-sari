@@ -57,6 +57,8 @@ interface Props {
   // 동 상세의 건물 후보(결과 동 전체를 한 요청으로 받은 상태)
   buildings: BuildingsState
   onRetryBuildings: () => void
+  // 지도를 포커스로 다시 맞추는 신호(위치 줄·전체 보기·새 검색)
+  refocusKey: number
 }
 
 function statusText(state: RecommendationState, shown: number): string {
@@ -146,6 +148,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         buildingPins={buildingPins}
         selectedBuildingId={selectedBuildingId}
         onSelectBuilding={selectBuilding}
+        refocusKey={p.refocusKey}
       />
 
       {state.status === 'error' && <ErrorLine error={state.error} messageRef={errorRef} onRetry={p.onRetry} onEdit={p.onEditConditions} />}

@@ -22,5 +22,9 @@ export default defineConfig([
       ecmaVersion: 2023,
       globals: globals.browser,
     },
+    rules: {
+      // 지도(role="application")는 방향키·+/−를 받는 위젯이라 Tab으로 닿아야 한다. 기본값(tabpanel)에 더한다.
+      'jsx-a11y-x/no-noninteractive-tabindex': ['error', { tags: [], roles: ['tabpanel', 'application'], allowExpressionValues: true }],
+    },
   },
 ])

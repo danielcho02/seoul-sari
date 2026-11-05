@@ -38,7 +38,7 @@ async function search(user: UserEvent) {
 }
 
 const viewBox = () => (screen.getByRole('img', { name: '서울 행정동 지도' }).getAttribute('viewBox') ?? '').split(' ').map(Number)
-const mapRegion = () => screen.getByRole('group', { name: /지도 — 방향키로 이동/ })
+const mapRegion = () => screen.getByRole('application', { name: /지도 — 방향키로 이동/ })
 
 describe('map camera in the app', () => {
   it('zooms with the + and − buttons', async () => {
@@ -80,7 +80,8 @@ describe('map camera in the app', () => {
     await user.click(rail[0])
     fireEvent.keyDown(mapRegion(), { key: 'ArrowLeft' })
     const moved = viewBox()
-    await user.click(within(screen.getByRole('group', { name: '지도 범위' })).getByRole('button', { name: /^동/ }))
+    // 위치 줄: 서울특별시 · 구 · 동 · 역 차례
+    await user.click(within(screen.getByRole('group', { name: '지도 범위' })).getAllByRole('button')[2])
     expect(viewBox()).not.toEqual(moved)
   })
 

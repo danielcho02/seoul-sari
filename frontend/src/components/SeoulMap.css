@@ -1,0 +1,55 @@
+/* 지도 카메라(직접 확대·이동). app.css보다 먼저 들어올 수 있어 app.css 규칙을 덮는 곳은 클래스 둘로 쓴다. */
+
+/* 손가락 끌기·두 손가락은 페이지가 아니라 지도가 받는다(페이지 확대·스크롤 대신 지도 이동·확대). */
+.map .map-frame {
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+
+.map .map-frame:active {
+  cursor: grabbing;
+}
+
+/* 키보드로 지도에 왔을 때만 테두리를 보인다(마우스로 누를 때는 보이지 않는다). */
+.map .map-frame:focus-visible {
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+
+.map .map-zoom {
+  position: absolute;
+  top: 168px;
+  right: 16px;
+  z-index: 4;
+  display: grid;
+  gap: 4px;
+}
+
+.map .map-zoom .icon-button {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stage:has(.detail) .map .map-zoom {
+  right: 412px;
+}
+
+@media (max-width: 1023px) {
+  .map .map-zoom {
+    top: 60px;
+    right: 12px;
+  }
+
+  .stage:has(.detail) .map .map-zoom {
+    right: 12px;
+  }
+}
