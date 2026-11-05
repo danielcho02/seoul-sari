@@ -82,6 +82,24 @@ describe('useBuildingOverlays', () => {
     }
   })
 
+  it('keeps the view on the chosen pin: no fit over it, no re-pan when other pins arrive (santa 2라운드)', () => {
+    vi.useFakeTimers()
+    try {
+      reduceMotion(false)
+      const { drawn, map } = fakeMap()
+      const { rerender } = renderHook((p: Props) => useBuildingOverlays(drawn, p.pins, p.selected, () => {}), {
+        initialProps: { pins: [pin('a', 1)], selected: 'a' } as Props,
+      })
+      expect(map.panTo).toHaveBeenCalledTimes(1)
+      rerender({ pins: [pin('a', 1), pin('b', 2)], selected: 'a' })
+      vi.advanceTimersByTime(FIT_DELAY_MS * 2)
+      expect(map.setBounds).not.toHaveBeenCalled()
+      expect(map.panTo).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('pans to the chosen pin, or jumps there with reduced motion', () => {
     reduceMotion(false)
     const smooth = fakeMap()
