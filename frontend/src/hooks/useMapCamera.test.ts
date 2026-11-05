@@ -328,6 +328,37 @@ describe('useMapCamera', () => {
     expect(result.current.vb[2]).toBeCloseTo(100)
   })
 
+  // 2차 리뷰: 사용자가 움직인 뒤 포커스가 좁아져도(다른 동 고르기) 지금 보기보다 좁게 막지 않는다.
+  it('never zooms in on "zoom out" after the user moved and the focus target got narrower', () => {
+    const { result, rerender } = setup(undefined, { ...LIMITS, maxW: 80 })
+    act(() => result.current.zoomBy(1))
+    expect(result.current.moved).toBe(true)
+    rerender({ target: [40, 20, 20, 10], refocusKey: 0 })
+    act(() => result.current.zoomBy(1 / 1.5))
+    expect(result.current.vb[2]).toBeCloseTo(100)
+  })
+
+  it('does not drift on a double click at the zoom limit', () => {
+    const { result } = setup()
+    act(() => result.current.zoomBy(1000))
+    const x = result.current.vb[0]
+    pointer('dblclick', 170, 30)
+    expect(result.current.vb[0]).toBeCloseTo(x)
+  })
+
+  it('does not drift when two fingers spread at the zoom limit', () => {
+    const { result } = setup()
+    act(() => result.current.zoomBy(1000))
+    const x = result.current.vb[0]
+    pointer('pointerdown', 150, 30, 1)
+    pointer('pointerdown', 170, 30, 2)
+    pointer('pointermove', 140, 30, 1)
+    pointer('pointermove', 180, 30, 2)
+    expect(result.current.vb[0]).toBeCloseTo(x)
+    pointer('pointerup', 140, 30, 1)
+    pointer('pointerup', 180, 30, 2)
+  })
+
   it('does nothing before the map has a size', () => {
     const { result } = renderHook(() => useMapCamera({ frame: { current: frame }, target: TARGET, size: { w: 0, h: 0 }, limits: LIMITS, refocusKey: 0 }))
     act(() => result.current.zoomBy(2))
