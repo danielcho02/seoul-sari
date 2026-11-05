@@ -67,6 +67,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   const size = useElementSize(frame)
   const sized = size.w > 0 && size.h > 0
   const clipId = useId()
+  const helpId = useId()
   const reduced = useReducedMotion()
   const subwayState = useSubway()
   const subway = subwayState.status === 'ready' ? subwayState.subway : null
@@ -145,12 +146,15 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
     <div
       ref={frame}
       className="map-frame"
-      // application: 스크린 리더가 방향키·+/−를 지도로 넘긴다(지도 조작용). 안의 핀·버튼은 Tab으로 그대로 간다.
-      role="application"
-      aria-roledescription="지도"
+      // 이름 붙은 영역이라 스크린 리더가 둘러보기 모드에서 범례·핀을 그대로 읽는다. 조작 안내는 설명으로 따로 둔다.
+      role="region"
+      aria-label="지도"
+      aria-describedby={helpId}
       tabIndex={0}
-      aria-label="지도 — 방향키로 이동, +와 −로 확대·축소, 끌어서 이동, 두 번 눌러 확대"
     >
+      <p id={helpId} className="sr-only">
+        방향키로 이동, +와 −로 확대·축소. 끌거나 두 손가락으로 움직이고, 두 번 눌러 확대합니다.
+      </p>
       <svg
         className={bright.length ? 'map-svg is-focused' : 'map-svg'}
         role="img"

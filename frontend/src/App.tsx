@@ -92,7 +92,6 @@ export default function App({ client = mockClient }: Props) {
   const [sentRequest, setSentRequest] = useState<AreaRequest | null>(null)
   // 지도를 포커스로 다시 맞추라는 신호. 사용자가 지도를 직접 움직였어도 새 검색·위치 줄·전체 보기 때는 다시 맞춘다(결정 2).
   const [refocusKey, setRefocusKey] = useState(0)
-  const refocus = () => setRefocusKey((n) => n + 1)
   const [buildYear, setBuildYear] = useState<number | null>(null)
 
   // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
@@ -303,14 +302,14 @@ export default function App({ client = mockClient }: Props) {
           onRailHover={setRailHover}
           onMapHover={setMapHover}
           onClearZoom={() => {
-            refocus()
+            setRefocusKey((n) => n + 1)
             if (selected) setLevel('seoul')
             else setCityView(true)
           }}
           onCloseDetail={closeDetail}
           onPreviewLevel={setPreview}
           onLockLevel={(lv) => {
-            refocus()
+            setRefocusKey((n) => n + 1)
             setLevel(lv)
             setPreview(null)
           }}
