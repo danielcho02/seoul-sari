@@ -5,6 +5,7 @@ import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
 import guRaw from '../public/data/gu_20260701.geojson?raw'
 import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
+import { clientError } from './api/envelope'
 import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
 import type { BuildingResult, RecommendBuildings } from './api/types'
 import { SERVER_FIELD_ERROR } from './lib/form'
@@ -108,6 +109,22 @@ describe('building candidates in the dong detail', () => {
     // 시트의 다시 찾기 지연(300 ms)이 지난 뒤에도 늘지 않아야 한다.
     await new Promise((r) => setTimeout(r, 400))
     expect(recommend).toHaveBeenCalledTimes(2)
+  })
+
+  it('searches the area again when "결과 보기" is pressed with unchanged conditions after a failed search', async () => {
+    const { user, recommend } = setup()
+    await searchP1(user)
+    recommend.mockImplementationOnce(async () => ({ ok: false, error: clientError('network') }))
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기/ }))
+    const rent = within(screen.getByRole('dialog', { name: '조건' })).getByRole('textbox', { name: '최대 월세 (만원)' })
+    await user.clear(rent)
+    await user.type(rent, '70')
+    await user.click(within(screen.getByRole('dialog', { name: '조건' })).getByRole('button', { name: '결과 보기' }))
+    expect(await screen.findByText(clientError('network').message)).toBeInTheDocument()
+    // 실패한 조건 그대로 다시 누르면 지역을 다시 찾는다(같은 조건이라고 건너뛰지 않는다).
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기/ }))
+    await user.click(within(screen.getByRole('dialog', { name: '조건' })).getByRole('button', { name: '결과 보기' }))
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(3))
   })
 
   it('puts a building 422 on min_build_year back on the field in the condition sheet', async () => {
