@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fieldErrorsFromApi, INITIAL_FORM, PRESET_DESTINATIONS, SERVER_FIELD_ERROR, toRequest, validateForm, type FormValues } from './form'
+import { fieldErrorsFromApi, INITIAL_FORM, parseBuildYear, PRESET_DESTINATIONS, sameField, SERVER_FIELD_ERROR, toRequest, validateForm, type FormValues } from './form'
 
 const snu = PRESET_DESTINATIONS[0]
 
@@ -93,5 +93,43 @@ describe('fieldErrorsFromApi', () => {
 
   it('writes Korean messages that do not echo the value', () => {
     for (const message of Object.values(SERVER_FIELD_ERROR)) expect(message).toMatch(/[가-힣]/)
+  })
+})
+
+// S6b 선호 건축연도(요구 7). 건물 요청에만 들어가고, 비우면 보내지 않는다.
+describe('minBuildYear', () => {
+  const thisYear = new Date().getFullYear()
+
+  it('starts empty and is optional', () => {
+    expect(INITIAL_FORM.minBuildYear).toBe('')
+    expect(validateForm(values())).toEqual({})
+    expect(parseBuildYear('')).toBeNull()
+    expect(parseBuildYear('  ')).toBeNull()
+  })
+
+  it('accepts a four-digit year from 1900 to this year', () => {
+    expect(validateForm(values({ minBuildYear: '2010' }))).toEqual({})
+    expect(validateForm(values({ minBuildYear: String(thisYear) }))).toEqual({})
+    expect(parseBuildYear(' 2010 ')).toBe(2010)
+  })
+
+  it.each(['1899', String(thisYear + 1), '20a0', '2010.5', '-2000'])('rejects %s with a Korean message', (input) => {
+    const errors = validateForm(values({ minBuildYear: input }))
+    expect(errors.minBuildYear).toMatch(/건축연도/)
+    expect(errors.minBuildYear).not.toContain(input)
+  })
+
+  it('never enters the area request', () => {
+    expect(toRequest(values({ minBuildYear: '2010' }))).not.toHaveProperty('min_build_year')
+  })
+
+  it('maps a 422 on min_build_year back to the field', () => {
+    expect(fieldErrorsFromApi(['min_build_year'])).toEqual({ minBuildYear: SERVER_FIELD_ERROR.minBuildYear })
+    expect(SERVER_FIELD_ERROR.minBuildYear).toMatch(/[가-힣]/)
+  })
+
+  it('compares the field for the open-server-error check', () => {
+    expect(sameField(values({ minBuildYear: '2010' }), values({ minBuildYear: '2010' }), 'minBuildYear')).toBe(true)
+    expect(sameField(values({ minBuildYear: '2010' }), values({ minBuildYear: '2011' }), 'minBuildYear')).toBe(false)
   })
 })
