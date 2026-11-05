@@ -305,6 +305,10 @@ describe('createHttpClient — buildings', () => {
     ['a dong with an unknown shortage reason', withDong((d) => ({ ...d, shortage_reason: 'FEW_SOMETHING' }))],
     ['a dong whose rent has no sample count', withDong((d) => ({ ...d, rent: { median_rent: 50, median_deposit: 1000, fallback: 'dong' } }))],
     ['a dong without a candidate count', withDong((d) => ({ ...d, candidates: undefined }))],
+    // basis를 모르면 '동 기준' 꼬리표가 소리 없이 빠지므로 받지 않는다(santa 2라운드).
+    ...(['station', 'commute', 'amenity'] as const).map(
+      (part) => [`a building whose ${part} basis is unknown`, withBuilding((b) => ({ ...b, [part]: { ...(b[part] as object), basis: 'centroid' } }))] as [string, string],
+    ),
   ])('treats %s on the building path as a bad response', async (_, text) => {
     const { api } = client(() => Promise.resolve(new Response(text, { status: 200 })))
     expect(await api.recommendBuildings(B1)).toMatchObject({ ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status: 200 } })

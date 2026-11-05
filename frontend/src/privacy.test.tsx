@@ -182,8 +182,13 @@ describe('destination privacy', () => {
     await user.click(within(rail).getAllByRole('button')[0])
     await waitFor(() => expect(addressSearch).toHaveBeenCalled())
     await waitFor(() => expect(overlays.some((o) => JSON.stringify(o.position).includes('37.4321987'))).toBe(true))
-    // 지오코딩한 핀을 누르고 상세를 닫아 저장·기록할 기회를 모두 준다.
+    // 지오코딩한 핀을 누르고, 핀이 있는 채로 건축연도를 바꿔 건물 요청을 한 번 더 보내고, 상세를 닫아 저장·기록할 기회를 모두 준다.
     overlays.find((o) => JSON.stringify(o.position).includes('37.4321987'))!.content.click()
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기/ }))
+    await user.click(within(screen.getByRole('dialog', { name: '조건' })).getByRole('button', { name: '더 보기' }))
+    await user.type(within(screen.getByRole('dialog', { name: '조건' })).getByRole('textbox', { name: '최소 건축연도 (년 이후)' }), '2010')
+    await waitFor(() => expect(recommendBuildings).toHaveBeenCalledTimes(2))
+    await user.keyboard('{Escape}')
     await user.click(screen.getByRole('button', { name: '닫기' }))
 
     expectNothingLeaked(sinks)
