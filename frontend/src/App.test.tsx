@@ -220,7 +220,10 @@ describe('results (personas on the mock API)', () => {
     ])
     expect(detail).toHaveTextContent('표본 812건 · 동 단위 값 · 2025-08~2026-07')
     expect(within(detail).getByText('근거').closest('details')).not.toHaveAttribute('open')
-    expect(within(detail).getByRole('region', { name: '건물 후보' })).toHaveTextContent('준비 중')
+    // S6b: 자리표시(준비 중) 대신 건물 후보 목록이 온다.
+    const buildings = within(detail).getByRole('region', { name: '건물 후보' })
+    expect(buildings).not.toHaveTextContent('준비 중')
+    expect(await within(buildings).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
   })
 
   it('shows the subway route of the chosen dong as a strip and on the map, ending at the destination pin', async () => {
