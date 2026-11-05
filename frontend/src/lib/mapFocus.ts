@@ -86,6 +86,22 @@ export function fitToSafeArea([x, y, w, h]: Box, size: { w: number; h: number },
   return [x - inset.left / s - (freeW / s - w) / 2, y - inset.top / s - (freeH / s - h) / 2, size.w / s, size.h / s]
 }
 
+// 지도 위에 뜬 것들이 덮는 가장자리(px). 데스크톱: 위 요약 줄·제목·정렬(136), 아래 순위 띠와 범례(200), 열린 상세 패널(오른쪽 420).
+// 모바일: 지도 칸 안에는 위의 "전체 보기"와 아래 범례만 뜬다. 아래 가장자리는 범례(약 56px)까지 덮인 것으로 본다.
+// level을 주면 그 단계에 맞출 때 쓰는 여백이다: '서울' 단계는 도시 전체를 크게 보이는 것이 먼저라 위아래 막대 밑까지 쓴다
+// (덮인 가장자리는 끌어서 본다). 핀 숨김·이동 한계에는 level 없이 부른 전체 여백을 쓴다.
+const WIDE_INSETS = { top: 136, bottom: 200, left: 24 } as const
+const OVERVIEW_INSETS = { top: 56, bottom: 64 } as const
+const NARROW_INSETS: Insets = { top: 64, right: 16, bottom: 76, left: 16 }
+const PANEL_PX = 420
+const EDGE_PX = 24
+
+export function overlayInsets({ wide, panelOpen, level }: { wide: boolean; panelOpen: boolean; level?: MapFocus['level'] }): Insets {
+  if (!wide) return NARROW_INSETS
+  const right = panelOpen ? PANEL_PX : EDGE_PX
+  return level === 'seoul' ? { ...WIDE_INSETS, ...OVERVIEW_INSETS, right } : { ...WIDE_INSETS, right }
+}
+
 // 초점 단계에서 진하게 남길 동. 나머지는 흐려진다(서울·역 단계는 흐리지 않는다).
 export function focusCodes(map: ProjectedMap, focus: MapFocus): string[] {
   if (focus.level === 'gu') return map.shapes.filter((s) => sggOf(s.code) === focus.sgg).map((s) => s.code)
