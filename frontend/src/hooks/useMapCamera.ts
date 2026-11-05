@@ -42,7 +42,7 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
   const stopTween = useRef<() => void>(() => {})
   const live = useRef({ size, limits, refocusKey })
   useEffect(() => {
-    // 처음 맞춘 보기보다 좁게 막지 않는다(그러면 "지도 축소"가 오히려 확대한다).
+    // 축소 한계를 지금 포커스에 맞춘 보기보다 좁게 두지 않는다(그러면 "지도 축소"가 오히려 확대한다).
     live.current = { size, limits: { ...limits, maxW: Math.max(limits.maxW, target[2]) }, refocusKey }
   })
 
@@ -65,9 +65,11 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
   }, [key, moved, still])
 
   const move = useCallback<Move>((next) => {
-    const { size: s, limits: l, refocusKey: k } = live.current
+    const { size: s, limits: liveLimits, refocusKey: k } = live.current
     if (!s.w || !s.h) return
     stopTween.current()
+    // 사용자가 움직인 뒤 포커스가 좁아져도 지금 보기보다 좁게 막지 않는다(움직임 하나가 보기를 확대하지 않게).
+    const l = { ...liveLimits, maxW: Math.max(liveLimits.maxW, current.current[2]) }
     const box = clampCamera(next(current.current, s, l), s, l)
     current.current = box
     setShown(box)
