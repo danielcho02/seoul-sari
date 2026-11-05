@@ -52,19 +52,7 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, select
   }, [jsKey])
 
   useEffect(() => {
-    if (status !== 'ready') return
-    const scores = new Map(areas.map((a) => [a.adm_cd10, a.score]))
-    for (const [cd, parts] of polygons.current) {
-      const score = scores.get(cd)
-      const selected = cd === selectedId
-      for (const p of parts)
-        p.setOptions({
-          fillColor: score === undefined ? NEUTRAL_FILL : scoreFill(score),
-          fillOpacity: score === undefined ? 0.25 : 0.75,
-          strokeColor: selected ? '#1d1b16' : '#8a8273',
-          strokeWeight: selected ? 3 : 1,
-        })
-    }
+    if (status === 'ready') paintDongs(polygons.current, areas, selectedId)
   }, [areas, selectedId, status])
 
   useBuildingOverlays(drawn, buildingPins, selectedBuildingId ?? null, (id) => current.current.onSelectBuilding?.(id))
@@ -77,6 +65,22 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, select
       <ScoreLegend />
     </section>
   )
+}
+
+// 추천 동은 점수 색, 고른 동은 굵은 테두리로 칠한다.
+function paintDongs(polygons: Map<string, KakaoPolygon[]>, areas: Props['areas'], selectedId: string | null) {
+  const scores = new Map(areas.map((a) => [a.adm_cd10, a.score]))
+  for (const [cd, parts] of polygons) {
+    const score = scores.get(cd)
+    const selected = cd === selectedId
+    for (const p of parts)
+      p.setOptions({
+        fillColor: score === undefined ? NEUTRAL_FILL : scoreFill(score),
+        fillOpacity: score === undefined ? 0.25 : 0.75,
+        strokeColor: selected ? '#1d1b16' : '#8a8273',
+        strokeWeight: selected ? 3 : 1,
+      })
+  }
 }
 
 function drawDongs(

@@ -1,4 +1,4 @@
-import { ERROR_CODES, type ApiError, type AreaResponse, type AreaResult, type BuildingResponse, type BuildingResult, type ErrorBody, type ErrorCode, type FailedResult } from './types'
+import { ERROR_CODES, FUNNEL_STEPS, SHORTAGE_REASONS, type ApiError, type AreaResponse, type AreaResult, type BuildingResponse, type BuildingResult, type ErrorBody, type ErrorCode, type FailedResult } from './types'
 
 type AreaEnvelope = Extract<AreaResponse, { success: true }>
 type BuildingEnvelope = Extract<BuildingResponse, { success: true }>
@@ -49,9 +49,17 @@ const isBuilding = (v: unknown) =>
   isObject(v.amenity.counts) &&
   isObject(v.reason) &&
   isStr(v.reason.text)
-const FUNNEL_KEYS = ['buildings', 'area_band', 'budget', 'build_year', 'commute'] as const
+const isDongRent = (v: unknown) => v === null || (hasNums(v, ['median_rent', 'median_deposit', 'n']) && isStr((v as Record<string, unknown>).fallback))
+const isShortage = (v: unknown) => v === null || (SHORTAGE_REASONS as readonly unknown[]).includes(v)
 const isBuildingDong = (v: unknown) =>
-  isObject(v) && isStr(v.adm_cd10) && hasNums(v.funnel, FUNNEL_KEYS) && Array.isArray(v.buildings) && v.buildings.every(isBuilding)
+  isObject(v) &&
+  isStr(v.adm_cd10) &&
+  isNum(v.candidates) &&
+  hasNums(v.funnel, FUNNEL_STEPS) &&
+  isShortage(v.shortage_reason) &&
+  isDongRent(v.rent) &&
+  Array.isArray(v.buildings) &&
+  v.buildings.every(isBuilding)
 const isBuildingSuccess = (body: Record<string, unknown>) =>
   isObject(body.data) &&
   Array.isArray(body.data.dongs) &&

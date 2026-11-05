@@ -29,11 +29,10 @@
 | `frontend/src/lib/form.ts`, `components/ConditionForm.tsx` | `minBuildYear`(선택, 1900~올해), `parseBuildYear`, `toBuildingRequest`(값이 있을 때만 `min_build_year`), 422 `min_build_year` → 칸 |
 | `frontend/src/hooks/useBuildings.ts` | 동 상세가 처음 열릴 때 결과 동 전체를 한 요청으로, 같은 내용이면 다시 안 부름, 바뀌면 취소, 다시 시도 |
 | `frontend/src/hooks/useBuildingPins.ts` | 저장 좌표 → 핀, 없으면 지번 주소를 카카오 Geocoder로 하나씩(메모리에만), 실패·키 없음 → 핀 없이 목록에만 |
-| `frontend/src/components/BuildingList.tsx`, `lib/buildings.ts`, `lib/apiErrors.ts` | 목록·상태·문구. 오류 문구 표는 Stage와 같이 쓴다 |
+| `frontend/src/components/BuildingList.tsx`, `BuildingList.css`, `lib/buildings.ts`, `lib/apiErrors.ts` | 목록·상태·문구와 모양(건물 핀 모양 포함, 이미 큰 `app.css`에 넣지 않았다). 오류 문구 표는 Stage와 같이 쓴다 |
 | `frontend/src/components/SeoulMap.tsx`, `AreaMap.tsx`, `hooks/useBuildingOverlays.ts`, `lib/kakao.ts` | SVG 지도의 건물 핀 버튼, 카카오 지도의 DOM 버튼 오버레이(바뀐 핀만 갈아 끼움·동의 핀에 맞춤·고른 핀으로 이동), `Geocoder`·`CustomOverlay`·`LatLngBounds` 타입 |
 | `frontend/src/lib/seoul.ts` | 서울 경계 상자(목업 검증과 핀 좌표 검사가 같이 쓴다) |
 | `frontend/src/App.tsx`, `components/Stage.tsx`, `components/DetailPanel.tsx` | 연결: 결과를 낸 지역 요청 + 건축연도 + 결과 동 → 건물 요청, 고른 건물은 지도·목록이 함께 쓴다 |
-| `frontend/src/app.css` | 목록·퍼널·"동 기준" 꼬리표·건물 핀 |
 
 계약(`docs/api/openapi.json`)·생성 파일은 바꾸지 않았다(`npm run gen:api` 뒤 차이 없음).
 
@@ -57,7 +56,7 @@
 | 7 | 선호 건축연도: 조건 폼에, 클라이언트 검사, 값이 있을 때만 전송, 422 `fields` → 칸 | `form.test.ts` › `minBuildYear`(10개), `ConditionForm.test.tsx` › 건축연도 3개, `buildingsFlow.test.tsx` › `asks for buildings again with min_build_year when only the build year changes…`, `puts a building 422 on min_build_year back on the field…`, `sends one request …`(`min_build_year` 없음) | unit/component/integration | PASS |
 | 8 | 목업: basis 건물·동, small_sample, 부족, `expected.source` 셋, 좌표 없는 건물 | `mockBuildings.test.ts`(16개), `contract.test.ts` › `mock building responses against the S6b openapi snapshot`(요청·200·422 계약 일치, nullable 칸마다 null 한 번 이상) | unit/contract | PASS |
 | 9 | 로딩·빈 결과·오류(봉투 + 다시 시도)·429, 동작 하나에 요청 하나 | `useBuildings.test.ts`(7개), `httpClient.test.ts` › `createHttpClient — buildings`(18개), `BuildingList.test.tsx` › loading·error·429·422 이름, `buildingsFlow.test.tsx` › `sends one request for every result dong when a detail opens, and none when switching dongs`, `shows a building error in the panel and retries the same request` | unit/integration | PASS |
-| 10 | 접근성: 진짜 목록 + 제목, 핀 이름, "동 기준"이 색만이 아님, 움직임 줄이기 | `BuildingList.test.tsx` › `is a real list of headed items, one per candidate`, `selects a building from its row button…`(aria-pressed), 2번 행, `buildingsFlow.test.tsx` 핀 이름(`^\d+위 `). 스크롤은 `prefersReducedMotion()`이면 `behavior: 'auto'` | component/integration | PASS(움직임 줄이기 분기는 코드 확인만) |
+| 10 | 접근성: 진짜 목록 + 제목, 핀 이름, "동 기준"이 색만이 아님, 움직임 줄이기 | `BuildingList.test.tsx` › `is a real list of headed items, one per candidate`, `selects a building from its row button…`(aria-pressed), `scrolls the chosen row into view (reduced motion %s → %s)`(smooth/auto), 2번 행, `buildingsFlow.test.tsx` 핀 이름(`^\d+위 `), `useBuildingOverlays.test.ts` › `pans to the chosen pin, or jumps there with reduced motion`·`names each pin…` | component/integration/unit | PASS |
 | S6b-1 | 페르소나 3개 × 상위 3개 동(9곳) 중 7곳 이상에서 예산 안 후보 5개 이상, 모자란 곳은 이유 표시 | 이유 표시는 4번. 9곳 측정은 실데이터 필요 | — | **미검증(실데이터)** |
 | S6b-2 | 모든 후보가 하드 필터를 만족 | 서버: PR #53. 목업: `mockBuildings.test.ts` › `keeps only candidates inside every filter for %s`(3개) | unit | PASS(목업) |
 | S6b-3 | 좌표 없는 건물은 동 대표점 값 + 화면에 "동 기준" | 2번 | component | PASS |
@@ -83,12 +82,14 @@
 | GREEN R1 | `400d59c` fix: 리뷰 반영(TS·보안) | 37개 파일 473개 통과(이 실행에서는 타이밍 테스트도 통과). 응답 없는 지오코더 테스트는 처음에 가짜 타이머가 SDK 불러오기보다 먼저 흘러 실패해서, 테스트에서 마이크로태스크를 먼저 비우게 고쳤다 |
 | RED R2 | `b8385f8` test: 리뷰 지적(React) | 4개 실패(다른 동을 열고 돌아와도 고른 건물이 남음, 지오코딩 핀이 올 때마다 오버레이를 다시 만듦(6개 대신 8개)·`clickable` 없음·지도 맞춤 없음, 동을 바꾸는 사이 끝난 지오코딩을 버림, 대기 상태에 "찾는 중") |
 | GREEN R2 | `08837b4` fix: 리뷰 반영(React) | 37개 파일 475개 통과 + 타이밍 테스트 1개 실패 |
+| 증명 보강 | `5a07006` test: 움직임 줄이기·오버레이 수명 | santa 리뷰 C 지적(요구 10의 움직임 줄이기에 테스트 없음). 지금 코드로 통과하는 테스트라서, 두 분기(`prefersReducedMotion()`)를 지운 변형을 돌려 2개가 실패함을 확인하고 되돌렸다 |
+| santa 1라운드 반영 | (아래 커밋) fix: 함수 크기·CSS 분리·동 모양 검사·지도 맞춤 | 새 봉투 테스트 3개(모르는 부족 사유·표본 수 없는 동 시세·후보 수 없음)는 고치기 전 `envelope.ts`로 돌려 실패를 확인했다. 지도 맞춤 테스트는 잇달아 오는 핀에 `setBounds`가 한 번만. 38개 파일 485개 통과 + 타이밍 테스트 1개 실패 |
 
 **Windows 타이밍**: `App.test.tsx` › `announces loading politely, moves focus to the results, then to the error message`는 이 PC에서 첫 단언(`계산 중…`, 756행)에서 실패한다. 이 변경을 뺀(stash) 코드로 단독 실행해도 같은 줄에서 실패했다. 50ms 시간 초과가 단언보다 먼저 지나가는 타이밍 문제이고, CI(Linux)에서 판정한다.
 
 ## 7. 리뷰
 
-TypeScript·React·보안 리뷰 에이전트 셋을 따로 돌렸다(각자 코드와 규칙만 받고 내 결론은 받지 않았다). 셋 다 CRITICAL·HIGH는 없었다. 그 뒤 같은 채점표를 받은 독립 리뷰어 둘로 santa-method 확인을 한 번 더 했다(PR 설명에 결과).
+TypeScript·React·보안 리뷰 에이전트 셋을 따로 돌렸다(각자 코드와 규칙만 받고 내 결론은 받지 않았다). 셋 다 CRITICAL·HIGH는 없었다. 그 뒤 같은 채점표(R1 완성도·R2 테스트 증명·R3 규칙 1·R4 정확성·R5 제약·R6 문서 정확성)를 받은 독립 리뷰어 둘로 santa-method 확인을 했다(아래 표 끝).
 
 | 리뷰 | 등급 | 내용 | 처리 |
 |---|---|---|---|
@@ -108,11 +109,15 @@ TypeScript·React·보안 리뷰 에이전트 셋을 따로 돌렸다(각자 코
 | React | MEDIUM 6 | 다른 동을 열거나 새 검색 뒤 돌아오면 예전 선택이 남는다 | 고침: `selected`가 바뀌면 렌더 중에 선택을 비운다 |
 | React | LOW | 대기 상태에 "찾는 중", 고른 핀이 색으로만 구분 | 고침: 대기는 빈 문장, 고른 핀에 바깥 고리 |
 | React | LOW | 지오코딩 결과가 세션 동안 메모리에 남는다 | 남김: 저장이 아니라 메모리이고(규칙 1과 맞다) 같은 주소를 다시 묻지 않으려는 것이다. 새로고침하면 사라진다 |
+| santa 1라운드 B·C | FAIL | R5: 함수 50줄 넘음(`Facts` 67, `draft` 52, `useBuildingPins`·`useBuildingOverlays` 51), 이미 큰 `app.css`에 255줄 추가. R6: 문서 표가 오래됨(C는 커밋 전 문서를 봤다). C의 R2: 움직임 줄이기에 테스트 없음 | 고침: 함수 나눔(`RentFacts`·`PlaceFacts`·`recentOf`·`placePins`·`syncOverlays`·`paintDongs`), 스타일을 `BuildingList.css`로(app.css는 원래보다 짧아짐), 테스트 추가(`5a07006`), 문서 갱신. 이 브랜치 전부터 50줄을 넘던 컴포넌트 본문(`App`·`Stage`·`MapCanvas`·`ConditionForm`)은 그대로 뒀다 |
+| santa 1라운드 B·C | 제안 | 모르는 `shortage_reason`이면 그리다 멈춘다, 지오코딩 핀이 올 때마다 지도가 다시 맞춰진다, 테스트의 'm'·'예상' 같은 느슨한 문자열 | 고침: 동의 부족 사유·시세·후보 수까지 봉투에서 확인, 지도 맞춤은 핀이 300ms 잠잠해진 뒤 한 번, 값까지 보는 단언 |
+| santa 1라운드 C | 제안 | 동을 바꾸는 사이 묻던 주소를 다음 실행이 한 번 더 물을 수 있다 / SVG 지도에서 안전 영역 밖이라 안 보이는 핀은 "핀 없음"이 아니다 | 남김: 카카오 호출 한 번이 겹칠 뿐이다 / 지도를 옮기면 보이는 핀이라 "없음"이 아니다 |
+| santa 1라운드 B | 제안 | `indexedDB.open` 실행 중 감시 | 남김: jsdom에 `indexedDB`가 없다. 정적 검사가 소스 전체에서 `indexedDB`를 막는다 |
 
 ## 8. 확인한 것과 못 한 것
 
-- 확인(2026-11-05, 로컬 Windows·Node 24.21.0, CI는 Linux·Node 24, 리뷰 반영 뒤 `08837b4`): `npm ci` · `npm run lint`(경고 0) · `npx tsc -b` · `npm run coverage`(위 타이밍 테스트 1개 실패. 그 테스트 하나만 뺀 `npx vitest run --coverage -t …`은 37개 파일 475개 통과·1개 제외, 구문 97.5%·분기 91.93%·함수 98.44%·줄 98.6%, 기준 80%) · `npm run build`(JS 351.92kB, gzip 109.61kB) · `npm run check:bundle` 통과 · `npm run gen:api` 뒤 `git status` 차이 없음.
-- 브라우저(목업, Vite 개발 서버): P1으로 낙성대동 상세 → 건물 6곳, 연립다세대 "114-3"에 "지도 핀 없음"·표본 6건과 동 시세(월세 48만·보증금 700만)·"동 기준" 꼬리표 셋·예상 월세 "최근 중앙값". 375px에서 `scrollWidth = 375`(가로 넘침 없음).
+- 확인(2026-11-05, 로컬 Windows·Node 24.21.0, CI는 Linux·Node 24, 리뷰 반영 뒤 `08837b4`. santa 1라운드 반영 뒤에는 38개 파일 486개 중 485개 통과(타이밍 테스트 1개 실패), lint·tsc 통과, JS 352.29kB·gzip 109.83kB): `npm ci` · `npm run lint`(경고 0) · `npx tsc -b` · `npm run coverage`(위 타이밍 테스트 1개 실패. 그 테스트 하나만 뺀 `npx vitest run --coverage -t …`은 37개 파일 475개 통과·1개 제외, 구문 97.5%·분기 91.93%·함수 98.44%·줄 98.6%, 기준 80%) · `npm run build`(JS 351.92kB, gzip 109.61kB) · `npm run check:bundle` 통과 · `npm run gen:api` 뒤 `git status` 차이 없음.
+- 브라우저(목업, Vite 개발 서버): P1으로 낙성대동 상세 → 건물 6곳, 연립다세대 "114-3"에 "지도 핀 없음"·표본 6건과 동 시세(월세 48만·보증금 700만)·"동 기준" 꼬리표 셋·예상 월세 "최근 중앙값". 375px에서 `scrollWidth = 375`(가로 넘침 없음). 스타일을 `BuildingList.css`로 옮긴 뒤 넓은 예산으로 다시 열어 SVG 지도에 건물 핀 2개, 핀을 누르면 그 행이 강조되고 꼬리표·행 모양이 그대로인지 확인했다.
 - 미검증(배포본): 실제 카카오 키로 지오코딩 핀이 제자리에 찍히는지, 카카오 오버레이 모양·겹침, 실제 API로 건물 요청(CORS·스로틀 429 빈도), 따뜻한 상태 p95.
 - 미검증(실데이터): S6b 수락 기준 1(9곳 중 7곳 이상 5개 이상).
 - 미검증(사람): 스크린 리더로 목록·핀 읽기 순서, 움직임 줄이기 설정에서 스크롤.

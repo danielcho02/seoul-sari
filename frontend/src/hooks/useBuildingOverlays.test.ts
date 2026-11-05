@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BuildingPin } from '../lib/buildings'
-import { useBuildingOverlays, type DrawnMap } from './useBuildingOverlays'
+import { FIT_DELAY_MS, useBuildingOverlays, type DrawnMap } from './useBuildingOverlays'
 
 // 카카오 지도 건물 핀 오버레이의 수명(요구 5·10): 바뀐 핀만 갈아 끼움, 지도 맞춤, 고른 핀으로 이동(움직임 줄이기면 바로), 정리.
 function fakeMap() {
@@ -38,7 +38,7 @@ describe('useBuildingOverlays', () => {
   it('adds only new pins, replaces moved ones and keeps the rest (focus survives)', () => {
     const { drawn, overlays } = fakeMap()
     const { rerender } = renderHook((p: Props) => useBuildingOverlays(drawn, p.pins, p.selected, () => {}), {
-      initialProps: { pins: [pin('a', 1)], selected: null },
+      initialProps: { pins: [pin('a', 1)], selected: null } as Props,
     })
     const first = overlays[0]
     rerender({ pins: [pin('a', 1), pin('b', 2)], selected: null })
@@ -54,7 +54,7 @@ describe('useBuildingOverlays', () => {
     const { drawn, overlays } = fakeMap()
     const onPick = vi.fn()
     const { rerender } = renderHook((p: Props) => useBuildingOverlays(drawn, p.pins, p.selected, onPick), {
-      initialProps: { pins: [pin('a', 1), pin('b', 2)], selected: null },
+      initialProps: { pins: [pin('a', 1), pin('b', 2)], selected: null } as Props,
     })
     expect(overlays.map((o) => o.content.getAttribute('aria-label'))).toEqual(['1위 건물a', '2위 건물b'])
     overlays[1].content.click()
@@ -63,13 +63,31 @@ describe('useBuildingOverlays', () => {
     expect(overlays.map((o) => o.content.getAttribute('aria-pressed'))).toEqual(['false', 'true'])
   })
 
-  it('fits the map to the pins and pans to the chosen pin, or jumps there with reduced motion', () => {
+  it('fits the map once the pins settle, not on every arriving pin', () => {
+    vi.useFakeTimers()
+    try {
+      const { drawn, map } = fakeMap()
+      const { rerender } = renderHook((p: Props) => useBuildingOverlays(drawn, p.pins, p.selected, () => {}), {
+        initialProps: { pins: [pin('a', 1)], selected: null } as Props,
+      })
+      vi.advanceTimersByTime(FIT_DELAY_MS - 1)
+      rerender({ pins: [pin('a', 1), pin('b', 2)], selected: null })
+      vi.advanceTimersByTime(FIT_DELAY_MS - 1)
+      rerender({ pins: [pin('a', 1), pin('b', 2), pin('c', 3)], selected: null })
+      expect(map.setBounds).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(FIT_DELAY_MS)
+      expect(map.setBounds).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pans to the chosen pin, or jumps there with reduced motion', () => {
     reduceMotion(false)
     const smooth = fakeMap()
     const { rerender } = renderHook((p: Props) => useBuildingOverlays(smooth.drawn, p.pins, p.selected, () => {}), {
-      initialProps: { pins: [pin('a', 1)], selected: null },
+      initialProps: { pins: [pin('a', 1)], selected: null } as Props,
     })
-    expect(smooth.map.setBounds).toHaveBeenCalledTimes(1)
     rerender({ pins: [pin('a', 1)], selected: 'a' })
     expect(smooth.map.panTo).toHaveBeenCalledTimes(1)
     expect(smooth.map.setCenter).not.toHaveBeenCalled()

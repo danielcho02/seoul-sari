@@ -96,31 +96,27 @@ function draft(dong: DongFixture, t: Template, i: number, band: AreaBand, legs: 
       area_band: band,
       area_m2: Math.round((t.area + BAND_AREA[band]) * 10) / 10,
       build_year: t.year,
-      recent: {
-        median_rent: rent,
-        median_deposit: deposit,
-        rent_p25: Math.max(1, rent - 3),
-        rent_p75: rent + 4,
-        n: t.n,
-        latest_contract: `2026-08-${String(10 + i).padStart(2, '0')}`,
-        small_sample: t.n < SMALL_SAMPLE,
-      },
+      recent: recentOf(t, i, rent, deposit),
       expected: expected(t.source, rent, deposit),
-      station: {
-        id: `mock:${dong.station}`,
-        name: dong.station,
-        lines: dong.lines,
-        walk_min: walk,
-        distance_m: walk * 70,
-        far_from_station: t.located ? walk > 15 : dong.far,
-        basis,
-      },
+      station: { id: `mock:${dong.station}`, name: dong.station, lines: dong.lines, walk_min: walk, distance_m: walk * 70, far_from_station: t.located ? walk > 15 : dong.far, basis },
       // 닿지 않는 동은 퍼널의 통근 단계에서 빠진다(아래 minutes가 없으면 후보가 아니다).
       commute: { minutes: minutes ?? 0, transfers: legs?.filter((l) => l.mode === 'transfer').length ?? 0, mode: legs?.some((l) => l.mode === 'ride') ? 'subway' : 'walk_only', basis },
       amenity: t.located
         ? { counts: { convenience_store: Math.ceil(store / 4) + i, cafe: Math.ceil(cafe / 4), clinic: clinic === null ? null : Math.ceil(clinic / 3) }, basis }
         : { counts: { convenience_store: store, cafe, clinic }, basis },
     },
+  }
+}
+
+function recentOf(t: Template, i: number, rent: number, deposit: number): Building['recent'] {
+  return {
+    median_rent: rent,
+    median_deposit: deposit,
+    rent_p25: Math.max(1, rent - 3),
+    rent_p75: rent + 4,
+    n: t.n,
+    latest_contract: `2026-08-${String(10 + i).padStart(2, '0')}`,
+    small_sample: t.n < SMALL_SAMPLE,
   }
 }
 

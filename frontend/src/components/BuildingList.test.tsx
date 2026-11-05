@@ -42,7 +42,12 @@ describe('BuildingList', () => {
   it('shows every PRD 5.3 field for a building', () => {
     setup(success())
     const li = item('관악 청솔')
-    for (const text of ['아파트', '최근 실거래', '월세', '보증금', '예상', '전용면적', '㎡', '건축', '2016년', '서울대입구역', 'm', '통근', '편의점', '카페', '적합도']) expect(li).toHaveTextContent(text)
+    for (const text of ['아파트', '최근 실거래', '전용면적', '29.8㎡', '건축', '2016년', '통근', '편의점', '카페', '적합도']) expect(li).toHaveTextContent(text)
+    // 값까지 본다: 실거래(월세·보증금·사분위·표본), 예상 월세와 출처, 역 이름·도보·직선거리, 적합도 점수.
+    expect(li).toHaveTextContent(/최근 실거래월세 \d+만 · 보증금 [\d,]+만 \(월세 \d+~\d+만 · 표본 18건/)
+    expect(li).toHaveTextContent(/예상 월세월 \d+만 \(보증금 [\d,]+만\) 학습 모델/)
+    expect(li).toHaveTextContent('서울대입구역 도보 3분 · 210m')
+    expect(li).toHaveTextContent(/적합도[\d.]+점/)
     expect(li).toHaveTextContent(/최근 12개월 월세 중앙값/)
   })
 
