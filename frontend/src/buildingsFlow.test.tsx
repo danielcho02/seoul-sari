@@ -154,6 +154,8 @@ describe('building candidates in the dong detail', () => {
     await user.click(within(buildingRegion()).getByRole('button', { name: '건물 후보 다시 시도' }))
     expect(await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
     expect(buildings.mock.calls[1][0]).toEqual(buildings.mock.calls[0][0])
+    // 누른 버튼이 사라져도 초점은 패널 안(건물 후보 제목)에 남는다: Esc로 상세를 닫을 수 있어야 한다.
+    expect(within(buildingRegion()).getByRole('heading', { level: 3, name: '건물 후보' })).toHaveFocus()
   })
 })
 

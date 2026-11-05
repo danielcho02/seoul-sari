@@ -233,7 +233,15 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
       {subwayState.status === 'failed' && <p className="map-note map-note-corner">노선도를 불러오지 못했습니다</p>}
 
       {zoomed && (
-        <button type="button" className="map-reset" onClick={onClear}>
+        <button
+          type="button"
+          className="map-reset"
+          // 누르면 이 버튼이 사라질 수 있다(서울 단계). 초점을 지도에 남긴다.
+          onClick={() => {
+            frame.current?.focus()
+            onClear()
+          }}
+        >
           전체 보기
         </button>
       )}
