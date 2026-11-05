@@ -34,18 +34,26 @@ interface Props {
 // 동 상세의 건물 후보(S6b). 목록은 순위 순서의 진짜 목록이고, 행의 버튼으로 고르면 지도 핀이 같이 강조된다.
 export default function BuildingList({ state, admCd10, selectedId, onSelect, missingPins, onRetry, onEditConditions }: Props) {
   const headingId = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
   const dong = state.status === 'success' ? state.dongs.find((d) => d.adm_cd10 === admCd10) : undefined
+  // 다시 시도하면 누른 버튼이 사라진다. 초점을 제목에 옮겨 패널 안에 남긴다(body로 떨어지면 Esc가 듣지 않는다).
+  const retry = () => {
+    heading.current?.focus()
+    onRetry()
+  }
   return (
     <section className="buildings" aria-labelledby={headingId}>
-      <h3 id={headingId}>건물 후보</h3>
+      <h3 id={headingId} ref={heading} tabIndex={-1}>
+        건물 후보
+      </h3>
       <p role="status" aria-live="polite" className="buildings-status">
         {state.status === 'loading' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
       </p>
-      {state.status === 'error' && <BuildingsError error={state.error} onRetry={onRetry} onEditConditions={onEditConditions} />}
+      {state.status === 'error' && <BuildingsError error={state.error} onRetry={retry} onEditConditions={onEditConditions} />}
       {state.status === 'success' && !dong && (
         <div className="buildings-missing">
           <p>이 동의 건물 후보를 받지 못했어요.</p>
-          <button type="button" className="button-secondary" aria-label="건물 후보 다시 시도" onClick={onRetry}>
+          <button type="button" className="button-secondary" aria-label="건물 후보 다시 시도" onClick={retry}>
             다시 시도
           </button>
         </div>
