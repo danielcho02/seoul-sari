@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DongFeature } from '../lib/geo'
 import { NEUTRAL_FILL, SCORE_FILLS, scoreFill } from '../lib/format'
-import { kakaoJsKey, loadKakao, type KakaoPolygon, type KakaoSdk } from '../lib/kakao'
+import type { BuildingPin } from '../lib/buildings'
+import { kakaoJsKey, loadKakao, type KakaoCustomOverlay, type KakaoPolygon, type KakaoSdk } from '../lib/kakao'
 import SeoulMap, { type MapProps } from './SeoulMap'
 
 type Props = MapProps
@@ -18,14 +19,15 @@ export default function AreaMap(props: Props) {
   return <KakaoAreaMap {...props} jsKey={key} />
 }
 
-function KakaoAreaMap({ areas, selectedId, onSelect, jsKey }: Props & { jsKey: string }) {
+function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, selectedBuildingId, onSelectBuilding }: Props & { jsKey: string }) {
   const container = useRef<HTMLDivElement>(null)
   const polygons = useRef(new Map<string, KakaoPolygon[]>())
-  const current = useRef({ areas, onSelect })
+  const [drawn, setDrawn] = useState<{ sdk: KakaoSdk; map: unknown } | null>(null)
+  const current = useRef({ areas, onSelect, onSelectBuilding })
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
 
   useEffect(() => {
-    current.current = { areas, onSelect }
+    current.current = { areas, onSelect, onSelectBuilding }
   })
 
   useEffect(() => {
@@ -37,9 +39,10 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey }: Props & { jsKey: s
     Promise.all([loadKakao(jsKey), boundaries])
       .then(([sdk, geo]) => {
         if (controller.signal.aborted || !container.current) return
-        drawDongs(sdk, container.current, geo.features, polygons.current, (cd) => {
+        const map = drawDongs(sdk, container.current, geo.features, polygons.current, (cd) => {
           if (current.current.areas.some((a) => a.adm_cd10 === cd)) current.current.onSelect(cd)
         })
+        setDrawn({ sdk, map })
         setStatus('ready')
       })
       .catch(() => {
@@ -64,6 +67,8 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey }: Props & { jsKey: s
     }
   }, [areas, selectedId, status])
 
+  useBuildingOverlays(drawn, buildingPins, selectedBuildingId ?? null, (id) => current.current.onSelectBuilding?.(id))
+
   return (
     <section className="map" aria-label="추천 동 지도">
       <div ref={container} className="map-canvas" />
@@ -80,7 +85,7 @@ function drawDongs(
   features: DongFeature[],
   out: Map<string, KakaoPolygon[]>,
   onClick: (admCd10: string) => void,
-) {
+): unknown {
   const { maps } = sdk
   const map = new maps.Map(el, { center: new maps.LatLng(SEOUL_CENTER.lat, SEOUL_CENTER.lng), level: 9 })
   const toPath = (rings: Ring[]) => rings.map((ring) => ring.map(([lng, lat]) => new maps.LatLng(lat, lng)))
@@ -102,6 +107,42 @@ function drawDongs(
     })
     out.set(cd, parts)
   }
+  return map
+}
+
+// 건물 핀을 카카오 HTML 오버레이로 찍는다. 내용은 DOM API로 만든 버튼(이름 = "n위 건물명")이고 HTML 문자열은 넣지 않는다.
+// 핀 목록이 바뀌면 이전 오버레이를 지운다. 고른 건물은 버튼의 누름 상태로 알린다.
+function useBuildingOverlays(drawn: { sdk: KakaoSdk; map: unknown } | null, pins: BuildingPin[] | undefined, selectedId: string | null, onPick: (id: string) => void) {
+  const buttons = useRef(new Map<string, HTMLButtonElement>())
+  const pick = useRef(onPick)
+  useEffect(() => {
+    pick.current = onPick
+  })
+  const pinsKey = JSON.stringify(pins ?? [])
+  useEffect(() => {
+    if (!drawn) return
+    const { maps } = drawn.sdk
+    const overlays: KakaoCustomOverlay[] = []
+    const made = new Map<string, HTMLButtonElement>()
+    for (const pin of JSON.parse(pinsKey) as BuildingPin[]) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'building-pin'
+      button.textContent = String(pin.rank)
+      button.setAttribute('aria-label', pin.label)
+      button.addEventListener('click', () => pick.current(pin.id))
+      overlays.push(new maps.CustomOverlay({ map: drawn.map, position: new maps.LatLng(pin.lat, pin.lng), content: button, yAnchor: 1 }))
+      made.set(pin.id, button)
+    }
+    buttons.current = made
+    return () => {
+      for (const overlay of overlays) overlay.setMap(null)
+      buttons.current = new Map()
+    }
+  }, [drawn, pinsKey])
+  useEffect(() => {
+    for (const [id, button] of buttons.current) button.setAttribute('aria-pressed', String(id === selectedId))
+  }, [drawn, pinsKey, selectedId])
 }
 
 function ScoreLegend() {

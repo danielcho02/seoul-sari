@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { FUNNEL_STEPS, type ApiError, type Basis, type Building, type BuildingDong, type BuildingMeta } from '../api/types'
 import type { BuildingsState } from '../hooks/useBuildings'
 import { apiFieldLabel, ERROR_LABEL } from '../lib/apiErrors'
@@ -15,6 +15,7 @@ import {
 } from '../lib/buildings'
 import { AMENITY_LABELS, FALLBACK_LABELS } from '../lib/format'
 import { fieldErrorsFromApi } from '../lib/form'
+import { prefersReducedMotion } from '../lib/motion'
 
 interface Props {
   state: BuildingsState
@@ -22,13 +23,15 @@ interface Props {
   admCd10: string
   selectedId: string | null
   onSelect: (buildingId: string) => void
+  // 핀을 찍지 못한 건물(저장 좌표 없음 + 지오코딩 실패·SDK 없음). 목록에는 그대로 두고 그렇다고 밝힌다.
+  missingPins?: ReadonlySet<string>
   onRetry: () => void
   // 422가 폼에서 고칠 수 있는 칸(건축연도 등)을 가리키면 조건 시트로 가는 버튼을 보인다.
   onEditConditions?: () => void
 }
 
 // 동 상세의 건물 후보(S6b). 목록은 순위 순서의 진짜 목록이고, 행의 버튼으로 고르면 지도 핀이 같이 강조된다.
-export default function BuildingList({ state, admCd10, selectedId, onSelect, onRetry, onEditConditions }: Props) {
+export default function BuildingList({ state, admCd10, selectedId, onSelect, missingPins, onRetry, onEditConditions }: Props) {
   const headingId = useId()
   const dong = state.status === 'success' ? state.dongs.find((d) => d.adm_cd10 === admCd10) : undefined
   return (
@@ -38,7 +41,7 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, onR
         {state.status === 'loading' || state.status === 'idle' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
       </p>
       {state.status === 'error' && <BuildingsError error={state.error} onRetry={onRetry} onEditConditions={onEditConditions} />}
-      {state.status === 'success' && dong && <Candidates dong={dong} meta={state.meta} selectedId={selectedId} onSelect={onSelect} />}
+      {state.status === 'success' && dong && <Candidates dong={dong} meta={state.meta} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
     </section>
   )
 }
@@ -70,11 +73,18 @@ interface CandidatesProps {
   dong: BuildingDong
   meta: BuildingMeta
   selectedId: string | null
+  missingPins?: ReadonlySet<string>
   onSelect: (buildingId: string) => void
 }
 
-function Candidates({ dong, meta, selectedId, onSelect }: CandidatesProps) {
+function Candidates({ dong, meta, selectedId, missingPins, onSelect }: CandidatesProps) {
   const note = RENT_MODEL_NOTES[meta.sources.rent_model_status]
+  const list = useRef<HTMLUListElement>(null)
+  // 지도 핀으로 고르면 그 행이 보이게 스크롤한다(움직임 줄이기면 바로).
+  useEffect(() => {
+    const row = Array.from(list.current?.children ?? []).find((li) => (li as HTMLElement).dataset.building === selectedId)
+    row?.scrollIntoView?.({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  }, [selectedId])
   return (
     <>
       {note && <p className="buildings-note">{note}</p>}
@@ -82,9 +92,16 @@ function Candidates({ dong, meta, selectedId, onSelect }: CandidatesProps) {
       {dong.buildings.length === 0 ? (
         <p className="buildings-empty">조건에 맞는 건물 후보가 없어요.</p>
       ) : (
-        <ul className="building-list" aria-label="건물 후보 목록">
+        <ul ref={list} className="building-list" aria-label="건물 후보 목록">
           {dong.buildings.map((b) => (
-            <BuildingItem key={b.building_id} building={b} dong={dong} selected={b.building_id === selectedId} onSelect={onSelect} />
+            <BuildingItem
+              key={b.building_id}
+              building={b}
+              dong={dong}
+              selected={b.building_id === selectedId}
+              noPin={!!missingPins?.has(b.building_id)}
+              onSelect={onSelect}
+            />
           ))}
         </ul>
       )}
@@ -116,10 +133,11 @@ interface ItemProps {
   building: Building
   dong: BuildingDong
   selected: boolean
+  noPin: boolean
   onSelect: (buildingId: string) => void
 }
 
-function BuildingItem({ building: b, dong, selected, onSelect }: ItemProps) {
+function BuildingItem({ building: b, dong, selected, noPin, onSelect }: ItemProps) {
   return (
     <li className={selected ? 'building is-selected' : 'building'} data-building={b.building_id}>
       <h4 className="building-name">
@@ -129,6 +147,7 @@ function BuildingItem({ building: b, dong, selected, onSelect }: ItemProps) {
       </h4>
       <p className="building-sub">
         {BUILDING_TYPE_LABELS[b.type]} · {b.address}
+        {noPin && <span className="tag">지도 핀 없음</span>}
       </p>
       <Facts building={b} dong={dong} />
       <p className="building-reason">{b.reason.text}</p>

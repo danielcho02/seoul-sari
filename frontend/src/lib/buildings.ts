@@ -51,3 +51,13 @@ export function expectedStep(b: Building): Building['expected']['steps'][number]
 }
 
 export const won = (n: number) => `${n.toLocaleString('ko-KR')}만`
+
+// 지도에 찍을 건물 핀. 좌표는 저장된 OA-15818 좌표이거나 브라우저 지오코딩 결과(메모리에만, 데이터 규칙 1)다.
+export interface BuildingPin {
+  id: string
+  rank: number
+  // "1위 관악 청솔" — 핀 버튼의 접근 가능한 이름
+  label: string
+  lat: number
+  lng: number
+}

@@ -1,5 +1,6 @@
 import { useState, type Ref } from 'react'
 import type { ApiError, Area, EmptyReason } from '../api/types'
+import { useBuildingPins } from '../hooks/useBuildingPins'
 import type { BuildingsState } from '../hooks/useBuildings'
 import type { RecommendationState } from '../hooks/useRecommendation'
 import { apiFieldLabel, ERROR_LABEL } from '../lib/apiErrors'
@@ -80,6 +81,10 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const selectBuilding = (id: string) => {
     if (selected) setPick({ dong: selected.adm_cd10, id })
   }
+  // 열린 동의 건물만 지도에 찍는다. 저장 좌표가 없으면 브라우저에서 지오코딩해 표시만 한다(메모리에만).
+  const dongBuildings =
+    p.buildings.status === 'success' && selected ? (p.buildings.dongs.find((d) => d.adm_cd10 === selected.adm_cd10)?.buildings ?? null) : null
+  const { pins: buildingPins, missing: missingPins } = useBuildingPins(dongBuildings)
 
   return (
     <main id="main" tabIndex={-1} className={`stage is-${state.status} view-${p.view}`} aria-labelledby="results-title">
@@ -135,6 +140,9 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         onSelect={p.onSelect}
         onHover={p.onMapHover}
         onClear={p.onClearZoom}
+        buildingPins={buildingPins}
+        selectedBuildingId={selectedBuildingId}
+        onSelectBuilding={selectBuilding}
       />
 
       {state.status === 'error' && <ErrorLine error={state.error} messageRef={errorRef} onRetry={p.onRetry} onEdit={p.onEditConditions} />}
@@ -163,6 +171,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
           buildings={p.buildings}
           selectedBuildingId={selectedBuildingId}
           onSelectBuilding={selectBuilding}
+          missingPins={missingPins}
           onRetryBuildings={p.onRetryBuildings}
           onEditConditions={p.onEditConditions}
         />
