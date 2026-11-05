@@ -101,6 +101,23 @@ describe('useBuildingPins', () => {
     expect(addressSearch.mock.calls.filter(([a]) => a === first.address)).toHaveLength(2)
   })
 
+  it('keeps a geocode that lands after the dong switched and does not ask again (리뷰 React MEDIUM 5)', async () => {
+    kakao.key = 'js-key'
+    let reply!: () => void
+    const addressSearch = vi.fn((_a: string, cb: (r: unknown[], s: string) => void) => {
+      reply = () => cb([{ x: '126.95', y: '37.48' }], 'OK')
+    })
+    kakao.load.mockResolvedValue({ maps: { services: { Geocoder: function Geocoder() { return { addressSearch } }, Status: { OK: 'OK', ZERO_RESULT: 'ZERO_RESULT', ERROR: 'ERROR' } } } })
+    const b = unlocated[0]
+    const { result, rerender } = renderHook((props: { list: Building[] }) => useBuildingPins(props.list), { initialProps: { list: [b] } })
+    await waitFor(() => expect(addressSearch).toHaveBeenCalledTimes(1))
+    rerender({ list: [] })
+    await act(async () => reply())
+    rerender({ list: [b] })
+    expect(result.current.pins.map((p) => p.id)).toEqual([b.building_id])
+    expect(addressSearch).toHaveBeenCalledTimes(1)
+  })
+
   it('gives up on an address whose geocoder callback never comes', async () => {
     vi.useFakeTimers()
     try {

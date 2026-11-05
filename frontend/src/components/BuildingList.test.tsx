@@ -100,6 +100,11 @@ describe('BuildingList', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
+  it('says nothing while idle (no endless "찾는 중")', () => {
+    setup({ status: 'idle' })
+    expect(screen.getByRole('status')).toHaveTextContent('')
+  })
+
   it('announces loading politely', () => {
     setup({ status: 'loading' })
     expect(screen.getByRole('status')).toHaveTextContent('건물 후보를 찾는 중…')
