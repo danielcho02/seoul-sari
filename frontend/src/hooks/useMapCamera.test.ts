@@ -72,6 +72,23 @@ describe('useMapCamera', () => {
     expect(result.current.vb[0]).toBeLessThan(0)
   })
 
+  it('lets the next tap through when the browser sent no click after a drag (browser QA)', () => {
+    setup()
+    const pin = document.createElement('button')
+    frame.append(pin)
+    const onClick = vi.fn()
+    pin.addEventListener('click', onClick)
+    // 끌기(포인터를 잡으면 브라우저가 끝에 click을 보내지 않을 수 있다)
+    pointer('pointerdown', 100, 50, 1, pin)
+    pointer('pointermove', 140, 50, 1, pin)
+    pointer('pointerup', 140, 50, 1, pin)
+    // 다음 탭
+    pointer('pointerdown', 140, 50, 2, pin)
+    pointer('pointerup', 140, 50, 2, pin)
+    pointer('click', 140, 50, 2, pin)
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
   it('lets a tap through as a click (movement under the drag threshold)', () => {
     const { result } = setup()
     const pin = document.createElement('button')
