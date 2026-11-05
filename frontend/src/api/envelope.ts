@@ -33,6 +33,8 @@ const isStr = (v: unknown) => typeof v === 'string'
 const hasNums = (v: unknown, keys: readonly string[]) => isObject(v) && keys.every((k) => isNum(v[k]))
 const isLocation = (v: unknown) => v === null || hasNums(v, ['lat', 'lng'])
 const isExpected = (v: unknown) => isObject(v) && Array.isArray(v.steps) && v.steps.every((s) => hasNums(s, ['deposit', 'rent']))
+// basis를 모르면 '동 기준' 꼬리표가 빠지므로 계약 값만 받는다.
+const hasBasis = (v: unknown) => isObject(v) && (v.basis === 'building' || v.basis === 'dong')
 const isBuilding = (v: unknown) =>
   isObject(v) &&
   isStr(v.building_id) &&
@@ -44,7 +46,10 @@ const isBuilding = (v: unknown) =>
   hasNums(v.recent, ['median_rent', 'median_deposit', 'rent_p25', 'rent_p75', 'n']) &&
   isExpected(v.expected) &&
   hasNums(v.station, ['walk_min', 'distance_m']) &&
+  hasBasis(v.station) &&
   hasNums(v.commute, ['minutes', 'transfers']) &&
+  hasBasis(v.commute) &&
+  hasBasis(v.amenity) &&
   isObject(v.amenity) &&
   isObject(v.amenity.counts) &&
   isObject(v.reason) &&
