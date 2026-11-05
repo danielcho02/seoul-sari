@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { createMockRecommend, mockClient } from './api/mockClient'
+import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
 
 // 데이터 규칙 1: 목적지 좌표·주소는 요청 본문에만 쓰고 저장·기록하지 않는다.
 const SOURCES = import.meta.glob<string>(['./**/*.{ts,tsx}', '!./**/*.test.*', '!./test-setup.ts'], {
@@ -126,6 +126,67 @@ describe('destination privacy', () => {
     expect(fetchMock.mock.calls.map(([u]) => u).join(' ')).not.toMatch(/37\.56|126\.97|%EC%9A%B0/)
     expect(screen.getByRole('button', { name: /^조건 바꾸기: 우리 회사/ })).toBeInTheDocument()
     expectNothingLeaked(sinks)
+  })
+
+  it('keeps geocoder results in memory for pins only: never in storage, the URL, logs or any request (data rule 1)', async () => {
+    // 지오코더가 돌려주는 좌표·주소는 화면에서 볼 수 없는 고유한 값으로 둔다. 어디에 새어도 이 값으로 잡힌다.
+    const GEO = { x: '126.9876543', y: '37.4321987', address_name: '지오코더 전용 주소 99-9' }
+    const GEO_TRACE = /126\.9876543|37\.4321987|지오코더 전용/
+    const addressSearch = vi.fn((_a: string, cb: (r: unknown[], s: string) => void) => queueMicrotask(() => cb([GEO], 'OK')))
+    const overlays: { content: HTMLElement; position: unknown }[] = []
+    const sdk = {
+      maps: {
+        ...fakeSdk.maps,
+        LatLng: function LatLng(lat: number, lng: number) {
+          return { lat, lng, getLat: () => lat, getLng: () => lng }
+        },
+        CustomOverlay: function CustomOverlay(o: { content: HTMLElement; position: unknown }) {
+          overlays.push(o)
+          return { setMap() {} }
+        },
+        services: {
+          ...fakeSdk.maps.services,
+          Geocoder: function Geocoder() {
+            return { addressSearch }
+          },
+        },
+      },
+    }
+    kakao.key = 'js-key'
+    kakao.load.mockResolvedValue(sdk)
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => Response.json(url.endsWith('.geojson') ? { features: [] } : { status: 'ok' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const recommendBuildings = vi.fn(createMockRecommendBuildings(0))
+    const sinks = spyOnSinks()
+    const user = userEvent.setup()
+
+    render(<App client={{ ...mockClient, recommend: createMockRecommend(0), recommendBuildings }} />)
+    await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '우리 회사{Enter}')
+    await user.click(await screen.findByRole('button', { name: /우리 회사 선택/ }))
+    for (const [name, value] of [
+      ['최대 보증금 (만원)', '50000'],
+      ['최대 월세 (만원)', '500'],
+      ['최대 통근시간 (분)', '90'],
+    ]) {
+      await user.clear(screen.getByRole('textbox', { name }))
+      await user.type(screen.getByRole('textbox', { name }), value)
+    }
+    await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+    const rail = await screen.findByRole('list', { name: '추천 동 순위' })
+    await user.click(within(rail).getAllByRole('button')[0])
+    await waitFor(() => expect(addressSearch).toHaveBeenCalled())
+    await waitFor(() => expect(overlays.some((o) => JSON.stringify(o.position).includes('37.4321987'))).toBe(true))
+    // 지오코딩한 핀을 누르고 상세를 닫아 저장·기록할 기회를 모두 준다.
+    overlays.find((o) => JSON.stringify(o.position).includes('37.4321987'))!.content.click()
+    await user.click(screen.getByRole('button', { name: '닫기' }))
+
+    expectNothingLeaked(sinks)
+    expect(JSON.stringify(window.history.state)).not.toMatch(GEO_TRACE)
+    expect(decodeURIComponent(window.location.href)).not.toMatch(GEO_TRACE)
+    // 건물 요청 본문·모든 fetch(URL·본문)에 지오코더 결과가 없다. 지오코더에는 우리 데이터의 지번 주소만 들어갔다.
+    expect(JSON.stringify(recommendBuildings.mock.calls.map(([req]) => req))).not.toMatch(GEO_TRACE)
+    expect(JSON.stringify(fetchMock.mock.calls)).not.toMatch(GEO_TRACE)
+    expect(addressSearch.mock.calls.every(([a]) => /^서울특별시 /.test(a))).toBe(true)
   })
 
   it('keeps storage, console, URL and raw HTML APIs out of the app source', () => {

@@ -10,6 +10,10 @@ import type { BuildingResult, RecommendBuildings } from './api/types'
 import { SERVER_FIELD_ERROR } from './lib/form'
 
 // S6b 화면 통합: 동 상세를 열면 결과 동 전체를 한 건물 요청에 묶어 보낸다(요구 9, 스로틀 2 rps).
+// 카카오 키는 기본으로 비어 있다(SVG 지도). 지오코딩 경로만 가짜 SDK를 켠다.
+const kakao = vi.hoisted(() => ({ key: '', load: vi.fn() }))
+vi.mock('./lib/kakao', () => ({ kakaoJsKey: () => kakao.key, loadKakao: kakao.load }))
+
 beforeEach(() => {
   window.history.replaceState(null, '')
   vi.stubGlobal(
@@ -24,6 +28,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  kakao.key = ''
+  kakao.load.mockReset()
 })
 
 function setup(recommendBuildings: RecommendBuildings = createMockRecommendBuildings(0)) {
@@ -100,5 +106,148 @@ describe('building candidates in the dong detail', () => {
     await user.click(within(buildingRegion()).getByRole('button', { name: '건물 후보 다시 시도' }))
     expect(await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
     expect(buildings.mock.calls[1][0]).toEqual(buildings.mock.calls[0][0])
+  })
+})
+
+// 넓은 예산: 결과 동의 건물 템플릿이 모두 통과해 저장 좌표가 있는 아파트가 나온다.
+async function searchWide(user: UserEvent) {
+  await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '서울대입구역 (2호선)')
+  for (const [name, value] of [
+    ['최대 보증금 (만원)', '50000'],
+    ['최대 월세 (만원)', '500'],
+    ['최대 통근시간 (분)', '90'],
+  ]) {
+    const box = screen.getByRole('textbox', { name })
+    await user.clear(box)
+    await user.type(box, value)
+  }
+  await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+  return within(await screen.findByRole('list', { name: '추천 동 순위' })).getAllByRole('button')
+}
+
+const rowButton = (name: RegExp) => within(screen.getByRole('list', { name: '건물 후보 목록' })).getByRole('button', { name })
+
+describe('building pins (SVG map, no Kakao key)', () => {
+  it('pins stored coordinates with accessible names and syncs the selection with the list both ways', async () => {
+    const { user } = setup()
+    const rail = await searchWide(user)
+    await user.click(rail[0])
+    const pinList = await screen.findByRole('list', { name: '건물 핀' })
+    const pins = within(pinList).getAllByRole('button')
+    expect(pins.length).toBeGreaterThan(0)
+    for (const pin of pins) expect(pin).toHaveAccessibleName(/^\d+위 /)
+
+    // 핀 → 목록 행
+    const name = pins[0].getAttribute('aria-label')!.replace(/^\d+위 /, '')
+    await user.click(pins[0])
+    expect(pins[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(rowButton(new RegExp(name))).toHaveAttribute('aria-pressed', 'true')
+
+    // 목록 행(키보드) → 핀
+    const rows = within(screen.getByRole('list', { name: '건물 후보 목록' })).getAllByRole('button')
+    const other = rows.find((r) => r.getAttribute('aria-pressed') === 'false')!
+    other.focus()
+    await user.keyboard('{Enter}')
+    expect(other).toHaveAttribute('aria-pressed', 'true')
+    expect(pins[0]).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('keeps address-only buildings in the list and says they have no pin', async () => {
+    const { user } = setup()
+    const rail = await searchWide(user)
+    await user.click(rail[0])
+    await screen.findByRole('list', { name: '건물 핀' })
+    const list = screen.getByRole('list', { name: '건물 후보 목록' })
+    expect(within(list).getAllByText('지도 핀 없음').length).toBeGreaterThan(0)
+  })
+})
+
+const PLACE = { id: '1', place_name: '우리 학교', road_address_name: '', address_name: '서울 관악구 봉천동', x: '126.9527', y: '37.4812' }
+
+// 카카오 지도 + Geocoder 가짜. 오버레이 내용(버튼)은 실제 DOM 요소다.
+function fakeKakao(geocode: (address: string) => { x: string; y: string } | null) {
+  const overlays: { content: HTMLElement; position: { lat: number; lng: number }; map: unknown }[] = []
+  const addressSearch = vi.fn((address: string, cb: (r: unknown[], s: string) => void) => {
+    const hit = geocode(address)
+    queueMicrotask(() => (hit ? cb([hit], 'OK') : cb([], 'ZERO_RESULT')))
+  })
+  const sdk = {
+    maps: {
+      LatLng: function LatLng(lat: number, lng: number) {
+        return { lat, lng, getLat: () => lat, getLng: () => lng }
+      },
+      Map: function KakaoMap() {
+        return {}
+      },
+      Polygon: function Polygon() {
+        return { setOptions() {} }
+      },
+      LatLngBounds: function LatLngBounds() {
+        return { extend() {} }
+      },
+      CustomOverlay: function CustomOverlay(o: { content: HTMLElement; position: { lat: number; lng: number }; map: unknown }) {
+        const overlay = { ...o, setMap: (m: unknown) => (overlay.map = m) }
+        overlays.push(overlay)
+        return overlay
+      },
+      event: { addListener() {} },
+      services: {
+        Places: function Places() {
+          return { keywordSearch: (_q: string, cb: (d: unknown[], s: string) => void) => cb([PLACE], 'OK') }
+        },
+        Geocoder: function Geocoder() {
+          return { addressSearch }
+        },
+        Status: { OK: 'OK', ZERO_RESULT: 'ZERO_RESULT', ERROR: 'ERROR' },
+      },
+    },
+  }
+  return { sdk, overlays, addressSearch }
+}
+
+describe('building pins (Kakao map + browser geocoder)', () => {
+  async function searchByPlace(user: UserEvent) {
+    await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '우리 학교{Enter}')
+    await user.click(await screen.findByRole('button', { name: /우리 학교 선택/ }))
+    for (const [name, value] of [
+      ['최대 보증금 (만원)', '50000'],
+      ['최대 월세 (만원)', '500'],
+      ['최대 통근시간 (분)', '90'],
+    ]) {
+      const box = screen.getByRole('textbox', { name })
+      await user.clear(box)
+      await user.type(box, value)
+    }
+    await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+    return within(await screen.findByRole('list', { name: '추천 동 순위' })).getAllByRole('button')
+  }
+
+  it('geocodes address-only buildings, pins them as named buttons and drops the ones that fail', async () => {
+    kakao.key = 'js-key'
+    let n = 0
+    const { sdk, overlays, addressSearch } = fakeKakao(() => (++n === 1 ? null : { x: '126.951', y: '37.481' }))
+    kakao.load.mockResolvedValue(sdk)
+    const { user, buildings } = setup()
+    const rail = await searchByPlace(user)
+    await user.click(rail[0])
+    await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
+    const dong = (await buildings.mock.results[0].value) as BuildingResult
+    if (!dong.ok) throw new Error('목업이 실패했다')
+    const shown = dong.dongs.find((d) => d.buildings.length && screen.queryByRole('heading', { level: 4, name: new RegExp(d.buildings[0].name) }))!
+    const unlocated = shown.buildings.filter((b) => !b.location)
+    await waitFor(() => expect(addressSearch).toHaveBeenCalledTimes(unlocated.length))
+    expect(addressSearch.mock.calls.map(([a]) => a)).toEqual(unlocated.map((b) => b.address))
+    // 저장 좌표 + 지오코딩 성공(첫 주소만 실패)
+    await waitFor(() => expect(overlays.filter((o) => o.map)).toHaveLength(shown.buildings.length - 1))
+    const contents = overlays.filter((o) => o.map).map((o) => o.content)
+    for (const c of contents) expect(c.getAttribute('aria-label')).toMatch(/^\d+위 /)
+    expect(within(screen.getByRole('list', { name: '건물 후보 목록' })).getAllByText('지도 핀 없음')).toHaveLength(1)
+
+    // 오버레이 핀 → 목록 행
+    const target = contents[contents.length - 1]
+    target.click()
+    const name = target.getAttribute('aria-label')!.replace(/^\d+위 /, '')
+    await waitFor(() => expect(rowButton(new RegExp(name))).toHaveAttribute('aria-pressed', 'true'))
+    expect(target.getAttribute('aria-pressed')).toBe('true')
   })
 })
