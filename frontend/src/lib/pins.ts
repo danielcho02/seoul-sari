@@ -45,20 +45,35 @@ export function layoutPins(pins: PinPoint[], pinned: Set<string>, obstacles: rea
   return shown
 }
 
-// 접힌 점이 알약이나 먼저 자리 잡은 점과 겹치면 숨기고 그 수를 그 표지에 센다("외 n곳"으로 묶음이 된다).
-// 장애물(건물 핀)에 가린 점도 숨긴다(누를 수 없는 점을 두지 않는다). 숨긴 동은 순위 목록에 그대로 있다.
-export function stackDots(pins: PinPoint[], pills: ReadonlySet<string>, obstacles: readonly LabelBox[] = []) {
-  // 알약도 묶음의 주인이 된다: 알약 밑에 깔린 점은 숨기고 그 알약에 센다(점이 알약 글자를 가리지 않게).
+// 점끼리 두는 최소 간격(px). 보이는 점은 14px이지만 누르는 자리끼리 겹치지 않게 24px(WCAG 2.5.8)로 잰다.
+const DOT_SPACING = 24
+export const spacedBox = (p: PinPoint): LabelBox => ({ id: p.id, x: p.x - DOT_SPACING / 2, y: p.y - DOT_SPACING / 2, w: DOT_SPACING, h: DOT_SPACING })
+const dist2 = (a: LabelBox, p: PinPoint) => (a.x + a.w / 2 - p.x) ** 2 + (a.y + a.h / 2 - p.y) ** 2
+
+// 접힌 점이 알약이나 먼저 자리 잡은 점과 겹치면 숨기고 그 수를 그 표지에 센다("외 n곳" 묶음).
+// 동이 아닌 표지(목적지 알약)나 건물 핀에 가렸으면 가장 가까운 동 표지에 센다. 셀 곳이 없으면 숨기지 않는다.
+// dongIds를 주지 않으면 모든 표지를 동으로 본다. 숨긴 동은 순위 목록에 그대로 있다.
+export function stackDots(pins: PinPoint[], pills: ReadonlySet<string>, obstacles: readonly LabelBox[] = [], dongIds?: ReadonlySet<string>) {
+  const isDong = (id: string) => !dongIds || dongIds.has(id)
   const placed: LabelBox[] = pins.filter((p) => pills.has(p.id)).map(pillBox)
   const hidden = new Set<string>()
   const extra = new Map<string, number>()
   for (const p of pins) {
     if (pills.has(p.id)) continue
-    const box = dotBox(p)
+    const box = spacedBox(p)
     const host = placed.find((d) => overlaps(d, box))
-    if (host) extra.set(host.id, (extra.get(host.id) ?? 0) + 1)
-    if (host || obstacles.some((o) => overlaps(o, box))) hidden.add(p.id)
-    else placed.push(box)
+    if (!host && !obstacles.some((o) => overlaps(o, box))) {
+      placed.push(box)
+      continue
+    }
+    const dongs = placed.filter((d) => isDong(d.id))
+    const owner = host && isDong(host.id) ? host : dongs.sort((a, b) => dist2(a, p) - dist2(b, p))[0]
+    if (!owner) {
+      placed.push(box)
+      continue
+    }
+    hidden.add(p.id)
+    extra.set(owner.id, (extra.get(owner.id) ?? 0) + 1)
   }
   return { hidden, extra }
 }

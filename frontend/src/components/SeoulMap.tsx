@@ -105,7 +105,8 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
     frame,
     target: fitInsets ? fitToSafeArea(box, size, fitInsets) : box,
     size,
-    limits: { bounds: whole, minW: MIN_VIEW_W, maxW: overview[2] * MAX_ZOOM_OUT, insets: insets ?? { top: 0, right: 0, bottom: 0, left: 0 } },
+    // 이동 한계는 단계와 상관없는 전체 여백으로 잰다(핀 숨김 여백과 따로).
+    limits: { bounds: whole, minW: MIN_VIEW_W, maxW: overview[2] * MAX_ZOOM_OUT, insets: sized ? overlayInsets({ wide, panelOpen: !!selectedId }) : { top: 0, right: 0, bottom: 0, left: 0 } },
     refocusKey: b.refocusKey ?? 0,
   })
   // 지도 좌표 1px의 크기(선 굵기·글자 크기를 화면 px로 맞출 때). 크기를 모르면 1.
@@ -135,7 +136,10 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
     : []
   // 목적지 알약은 늘 보이고, 결과 핀이 그 자리와 건물 핀을 피한다. 겹치는 점은 묶는다.
   const destPoint = dest && destination ? { id: DEST_ID, x: dest.x ?? 0, y: dest.y ?? 0, label: destination.name } : null
-  const layout = placeMarkers(pins, buildings, destPoint, new Set([DEST_ID, ...pinned]))
+  // 올려 둔 묶음 점은 알약으로 펼치지 않는다(펼치면 자리가 움직여 누를 수 없다). 고르거나 펼친 핀만 늘 알약.
+  const base = placeMarkers(pins, buildings, destPoint, new Set([DEST_ID, ...[selectedId, revealed].filter((c): c is string => !!c)]))
+  const hoveredStack = !!hoveredId && !!base.extra.get(hoveredId) && !!base.pills && !base.pills.has(hoveredId)
+  const layout = hoveredStack ? base : placeMarkers(pins, buildings, destPoint, new Set([DEST_ID, ...pinned]))
   // 표지가 덮는 화면 자리를 지도 좌표로(그 밑의 역 이름표를 뺀다).
   const px = sized ? Math.min(size.w / vb[2], size.h / vb[3]) : 1
   const labelCovers: LabelBox[] = layout.covers.map((c) => {

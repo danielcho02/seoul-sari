@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import type { BuildingPin } from './buildings'
 import type { Area } from '../api/types'
 import type { LabelBox } from './geo'
-import { dotBox, layoutPins, pillBox, stackDots, type PinPoint } from './pins'
+import { layoutPins, pillBox, spacedBox, stackDots, type PinPoint } from './pins'
 
 // 지도 위 HTML 표지(동 핀·건물 핀)의 배치. SeoulMap이 화면 자리를 계산해 넘기고, MapPins가 그린다.
 
@@ -46,8 +46,12 @@ export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[],
     ...dongPins.map((p) => ({ id: p.area.adm_cd10, x: p.at.x ?? 0, y: p.at.y ?? 0, label: p.label })),
   ]
   const pills = layoutPins(points, pinned, obstacles)
-  const { hidden, extra } = stackDots(points, pills, obstacles)
-  const covers = [...points.filter((p) => !hidden.has(p.id)).map((p) => (pills.has(p.id) ? pillBox(p) : dotBox(p))), ...obstacles]
+  const dongIds = new Set(dongPins.map((p) => p.area.adm_cd10))
+  // 묶음을 가진 알약은 "+n"이 붙어 넓어진다. 넓어진 자리로 한 번 더 묶어 그린 모양과 충돌 상자를 맞춘다.
+  const first = stackDots(points, pills, obstacles, dongIds)
+  const drawn = points.map((p) => (pills.has(p.id) && first.extra.get(p.id) ? { ...p, label: `${p.label} +${first.extra.get(p.id)}` } : p))
+  const { hidden, extra } = stackDots(drawn, pills, obstacles, dongIds)
+  const covers = [...drawn.filter((p) => !hidden.has(p.id)).map((p) => (pills.has(p.id) ? pillBox(p) : spacedBox(p))), ...obstacles]
   return { pills, hidden, extra, covers }
 }
 
