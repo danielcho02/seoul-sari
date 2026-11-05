@@ -27,7 +27,7 @@ const isAreaSuccess = (body: Record<string, unknown>) =>
   typeof body.meta.candidates === 'number' &&
   isObject(body.meta.commute)
 
-// 건물 응답: 화면이 그리면서 읽는 칸은 모두 본다(빠지면 그리다 멈추므로 읽지 못한 응답으로 돌린다).
+// 건물 응답: 화면이 계산하는 칸(숫자·배열·편의시설 counts·basis)과 목록·핀이 쓰는 칸(id·이름·주소·이유 문장)은 본다. 표시만 하는 칸(type·면적·연도·역 이름·최근 계약·작은 표본·출처)은 보지 않는다(빠지면 그 자리만 비거나 undefined로 보인다).
 const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
 const isStr = (v: unknown) => typeof v === 'string'
 const hasNums = (v: unknown, keys: readonly string[]) => isObject(v) && keys.every((k) => isNum(v[k]))
