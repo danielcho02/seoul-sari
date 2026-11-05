@@ -154,7 +154,7 @@ describe('destination privacy', () => {
     }
     kakao.key = 'js-key'
     kakao.load.mockResolvedValue(sdk)
-    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => Response.json(url.endsWith('.geojson') ? { features: [] } : { status: 'ok' }))
+    const fetchMock = vi.fn(async (url: string) => Response.json(url.endsWith('.geojson') ? { features: [] } : { status: 'ok' }))
     vi.stubGlobal('fetch', fetchMock)
     const recommendBuildings = vi.fn(createMockRecommendBuildings(0))
     const sinks = spyOnSinks()

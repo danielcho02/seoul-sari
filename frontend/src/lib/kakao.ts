@@ -31,16 +31,40 @@ export interface KakaoPlace {
 
 export type KakaoSearchStatus = 'OK' | 'ZERO_RESULT' | 'ERROR'
 
+// Geocoder.addressSearch 결과 한 건. x = 경도, y = 위도(문자열). 표시에만 쓰고 저장하지 않는다(데이터 규칙 1).
+export interface KakaoAddress {
+  x: string
+  y: string
+  address_name: string
+}
+
+// 지도 위 HTML 오버레이(건물 핀). content는 우리가 만든 버튼이라 이름·누름 상태를 직접 단다.
+export interface KakaoCustomOverlayOptions {
+  map?: unknown
+  position: KakaoLatLng
+  content: HTMLElement
+  yAnchor?: number
+  zIndex?: number
+}
+
+export interface KakaoCustomOverlay {
+  setMap(map: unknown | null): void
+}
+
 export interface KakaoSdk {
   maps: {
     load(callback: () => void): void
     LatLng: new (lat: number, lng: number) => KakaoLatLng
     Map: new (container: HTMLElement, options: { center: KakaoLatLng; level: number }) => unknown
     Polygon: new (options: KakaoPolygonOptions) => KakaoPolygon
+    CustomOverlay: new (options: KakaoCustomOverlayOptions) => KakaoCustomOverlay
     event: { addListener(target: unknown, type: string, handler: () => void): void }
     services: {
       Places: new () => {
         keywordSearch(query: string, callback: (data: KakaoPlace[], status: KakaoSearchStatus) => void): void
+      }
+      Geocoder: new () => {
+        addressSearch(address: string, callback: (result: KakaoAddress[], status: KakaoSearchStatus) => void): void
       }
       Status: Record<KakaoSearchStatus, KakaoSearchStatus>
     }

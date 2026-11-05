@@ -25,6 +25,7 @@ interface Props {
   buildings: BuildingsState
   selectedBuildingId: string | null
   onSelectBuilding: (buildingId: string) => void
+  missingPins: ReadonlySet<string>
   onRetryBuildings: () => void
   onEditConditions: () => void
 }
@@ -184,6 +185,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
         admCd10={a.adm_cd10}
         selectedId={b.selectedBuildingId}
         onSelect={b.onSelectBuilding}
+        missingPins={b.missingPins}
         onRetry={b.onRetryBuildings}
         onEditConditions={b.onEditConditions}
       />
