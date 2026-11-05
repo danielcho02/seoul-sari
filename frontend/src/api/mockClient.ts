@@ -1,4 +1,5 @@
 import { PRESET_DESTINATIONS } from '../lib/form'
+import { inSeoul } from '../lib/seoul'
 import { FACTORS } from '../lib/weights'
 import { fromBuildingEnvelope, fromEnvelope } from './envelope'
 import { COMMUTES, DONGS, MOCK_META, UNREACHABLE, type DongFixture } from './fixtures'
@@ -25,8 +26,8 @@ import type {
 
 export const MOCK_DELAY_MS = 400
 
-// S4 sari.commute.build.SEOUL_BBOX(위도 최소·최대, 경도 최소·최대). 같은지 contract.test가 스냅숏으로 확인한다.
-export const SEOUL_BBOX = [37.413, 37.715, 126.734, 127.27] as const
+// 서울 경계 상자는 lib/seoul.ts에 있다(지도 핀도 쓴다). 테스트가 이 모듈에서 읽으므로 다시 내보낸다.
+export { SEOUL_BBOX } from '../lib/seoul'
 
 const FALLBACK_TEXT = { dong: '', gu: ' 표본이 적어 구 단위 값을 썼습니다.', seoul: ' 표본이 적어 서울 전체 값을 썼습니다.' }
 
@@ -43,11 +44,6 @@ const validationError = (message: string, fields: string[]): Extract<AreaRespons
   error: { code: 'VALIDATION_ERROR', message, fields },
   meta: null,
 })
-
-function inSeoul({ lat, lng }: LatLng): boolean {
-  const [lat0, lat1, lng0, lng1] = SEOUL_BBOX
-  return lat >= lat0 && lat <= lat1 && lng >= lng0 && lng <= lng1
-}
 
 // shortcut: 가장 가까운 페르소나 역의 통근표를 쓴다(실제 값은 VITE_API_MODE=live의 API).
 function nearestDestination({ lat, lng }: LatLng): number {

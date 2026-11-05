@@ -41,6 +41,14 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
         {state.status === 'loading' || state.status === 'idle' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
       </p>
       {state.status === 'error' && <BuildingsError error={state.error} onRetry={onRetry} onEditConditions={onEditConditions} />}
+      {state.status === 'success' && !dong && (
+        <div className="buildings-missing">
+          <p>이 동의 건물 후보를 받지 못했어요.</p>
+          <button type="button" className="button-secondary" aria-label="건물 후보 다시 시도" onClick={onRetry}>
+            다시 시도
+          </button>
+        </div>
+      )}
       {state.status === 'success' && dong && <Candidates dong={dong} meta={state.meta} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
     </section>
   )

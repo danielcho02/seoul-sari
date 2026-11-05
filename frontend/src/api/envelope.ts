@@ -27,10 +27,31 @@ const isAreaSuccess = (body: Record<string, unknown>) =>
   typeof body.meta.candidates === 'number' &&
   isObject(body.meta.commute)
 
-// 건물 응답: 동마다 코드·퍼널·건물 목록, 건물마다 id·순위·주소, 메타의 후보 수·기준 수·출처.
-const isBuilding = (v: unknown) => isObject(v) && typeof v.building_id === 'string' && typeof v.rank === 'number' && typeof v.address === 'string'
+// 건물 응답: 화면이 그리면서 읽는 칸은 모두 본다(빠지면 그리다 멈추므로 읽지 못한 응답으로 돌린다).
+const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
+const isStr = (v: unknown) => typeof v === 'string'
+const hasNums = (v: unknown, keys: readonly string[]) => isObject(v) && keys.every((k) => isNum(v[k]))
+const isLocation = (v: unknown) => v === null || hasNums(v, ['lat', 'lng'])
+const isExpected = (v: unknown) => isObject(v) && Array.isArray(v.steps) && v.steps.every((s) => hasNums(s, ['deposit', 'rent']))
+const isBuilding = (v: unknown) =>
+  isObject(v) &&
+  isStr(v.building_id) &&
+  isNum(v.rank) &&
+  isStr(v.name) &&
+  isStr(v.address) &&
+  isNum(v.score) &&
+  isLocation(v.location) &&
+  hasNums(v.recent, ['median_rent', 'median_deposit', 'rent_p25', 'rent_p75', 'n']) &&
+  isExpected(v.expected) &&
+  hasNums(v.station, ['walk_min', 'distance_m']) &&
+  hasNums(v.commute, ['minutes', 'transfers']) &&
+  isObject(v.amenity) &&
+  isObject(v.amenity.counts) &&
+  isObject(v.reason) &&
+  isStr(v.reason.text)
+const FUNNEL_KEYS = ['buildings', 'area_band', 'budget', 'build_year', 'commute'] as const
 const isBuildingDong = (v: unknown) =>
-  isObject(v) && typeof v.adm_cd10 === 'string' && isObject(v.funnel) && Array.isArray(v.buildings) && v.buildings.every(isBuilding)
+  isObject(v) && isStr(v.adm_cd10) && hasNums(v.funnel, FUNNEL_KEYS) && Array.isArray(v.buildings) && v.buildings.every(isBuilding)
 const isBuildingSuccess = (body: Record<string, unknown>) =>
   isObject(body.data) &&
   Array.isArray(body.data.dongs) &&

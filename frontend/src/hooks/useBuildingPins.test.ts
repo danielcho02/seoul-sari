@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { recommendBuildingsNow } from '../api/mockClient'
 import type { Building } from '../api/types'
@@ -108,7 +108,12 @@ describe('useBuildingPins', () => {
       const addressSearch = vi.fn()
       kakao.load.mockResolvedValue({ maps: { services: { Geocoder: function Geocoder() { return { addressSearch } }, Status: { OK: 'OK', ZERO_RESULT: 'ZERO_RESULT', ERROR: 'ERROR' } } } })
       const { result } = renderHook(() => useBuildingPins([unlocated[0]]))
-      await vi.advanceTimersByTimeAsync(GEOCODE_TIMEOUT_MS)
+      // SDK 불러오기(마이크로태스크)가 끝나 지오코딩 타이머가 걸린 뒤에 시간을 보낸다.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+        await vi.advanceTimersByTimeAsync(GEOCODE_TIMEOUT_MS)
+      })
+      expect(addressSearch).toHaveBeenCalledTimes(1)
       expect(result.current.missing).toEqual(new Set([unlocated[0].building_id]))
     } finally {
       vi.useRealTimers()
