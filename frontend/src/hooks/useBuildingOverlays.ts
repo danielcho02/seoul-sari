@@ -55,11 +55,11 @@ function syncOverlays({ sdk, map }: DrawnMap, live: Map<string, Live>, next: Bui
 export function useBuildingOverlays(drawn: DrawnMap | null, pins: BuildingPin[] | undefined, selectedId: string | null, onPick: (id: string) => void) {
   const live = useRef(new Map<string, Live>())
   const pick = useRef(onPick)
-  // 효과 안에서 읽는 최신 값(지도 맞춤 타이머·이동이 렌더 사이의 값을 쓰도록).
-  const latest = useRef({ pins: pins ?? [], selectedId })
+  // 지도 맞춤 타이머가 그때의 선택을 읽도록 최신 값을 둔다.
+  const latest = useRef(selectedId)
   useEffect(() => {
     pick.current = onPick
-    latest.current = { pins: pins ?? [], selectedId }
+    latest.current = selectedId
   })
   const pinsKey = JSON.stringify(pins ?? [])
 
@@ -81,7 +81,7 @@ export function useBuildingOverlays(drawn: DrawnMap | null, pins: BuildingPin[] 
     // 지오코딩 핀이 잇달아 오는 동안은 기다렸다가 한 번만 맞춘다(핀마다 지도가 튀지 않게).
     // 건물을 고른 뒤에는 맞추지 않는다(고른 핀에서 시야를 빼앗지 않게).
     const timer = setTimeout(() => {
-      if (latest.current.selectedId) return
+      if (latest.current) return
       const bounds = new maps.LatLngBounds()
       for (const p of next) bounds.extend(new maps.LatLng(p.lat, p.lng))
       drawn.map.setBounds(bounds)
@@ -94,13 +94,19 @@ export function useBuildingOverlays(drawn: DrawnMap | null, pins: BuildingPin[] 
     for (const [id, { button }] of live.current) button.setAttribute('aria-pressed', String(id === selectedId))
   }, [drawn, pinsKey, selectedId])
 
-  // 고른 건물이 바뀔 때만 그 핀으로 옮긴다(다른 핀이 더 와도 다시 옮기지 않는다).
+  usePanToChosen(drawn, pins, selectedId)
+}
+
+// 고른 건물의 핀으로 지도를 옮긴다(움직임 줄이기면 바로). 그 핀의 자리가 생기거나 바뀔 때만 움직이므로
+// 나중에 온 지오코딩 핀으로는 옮기고, 다른 핀이 더 와도 다시 옮기지 않는다.
+function usePanToChosen(drawn: DrawnMap | null, pins: BuildingPin[] | undefined, selectedId: string | null) {
+  const chosen = selectedId ? pins?.find((p) => p.id === selectedId) : undefined
+  const at = chosen ? `${chosen.lat},${chosen.lng}` : ''
   useEffect(() => {
-    if (!drawn || !selectedId) return
-    const chosen = latest.current.pins.find((p) => p.id === selectedId)
-    if (!chosen) return
-    const at = new drawn.sdk.maps.LatLng(chosen.lat, chosen.lng)
-    if (prefersReducedMotion()) drawn.map.setCenter(at)
-    else drawn.map.panTo(at)
-  }, [drawn, selectedId])
+    if (!drawn || !at) return
+    const [lat, lng] = at.split(',').map(Number)
+    const position = new drawn.sdk.maps.LatLng(lat, lng)
+    if (prefersReducedMotion()) drawn.map.setCenter(position)
+    else drawn.map.panTo(position)
+  }, [drawn, at])
 }
