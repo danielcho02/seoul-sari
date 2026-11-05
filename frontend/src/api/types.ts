@@ -1,96 +1,43 @@
-// 계약의 기준은 S4 docs/api/openapi.json이다. 사본 src/api/openapi.snapshot.json과 맞는지 contract.test.ts가 확인한다.
+// 계약 타입은 손으로 쓰지 않는다. S4 docs/api/openapi.json → `npm run gen:api` → schema.gen.ts에서 이름만 붙여 다시 내보낸다.
+// 계약·사본·생성 파일이 같은지는 codegen.test.ts가, 목업 응답이 계약에 맞는지는 contract.test.ts가 본다.
 // 금액은 만원, 시간은 분, 비율은 0~1.
+import type { components } from './schema.gen'
 
-export type FactorKey = 'cost' | 'commute' | 'station' | 'amenity'
-export type Weights = Record<FactorKey, number>
-export type AreaBand = 'le33' | '33to60' | 'gt60'
-export type HousingType = 'apartment' | 'officetel' | 'rowhouse' | 'detached'
+type Schemas = components['schemas']
 
-export interface LatLng {
-  lat: number
-  lng: number
-}
+export type AreaRequest = Schemas['AreaRequest']
+export type LatLng = Schemas['Destination']
+export type Weights = Schemas['Weights']
+export type FactorKey = keyof Weights
+export type AreaBand = AreaRequest['area_band']
+export type HousingType = NonNullable<AreaRequest['housing_types']>[number]
 
-export interface AreaRequest {
-  destination: LatLng
-  budget: { max_deposit: number; max_rent: number }
-  max_commute_min: number
-  mode: 'subway'
-  weights: Weights
-  area_band: AreaBand
-  housing_types: HousingType[]
-  limit: number
-}
+export type Area = Schemas['Area']
+// 교통·생활편의 점수는 null일 수 있다 = 그 점수를 모른다(총점에는 중간값 50으로 들어간다).
+export type Breakdown = Schemas['Breakdown']
+export type RentFallback = Schemas['Rent']['fallback']
+// 경로 한 구간. ride의 minutes에는 평균 탑승 대기가 들어 있어 구간 minutes의 합이 commute.minutes와 같다.
+export type CommuteLeg = Schemas['Commute']['legs'][number]
+// walk_only: 걷기만으로 가는 동(legs는 걷기 하나).
+export type CommuteMode = Schemas['Commute']['mode']
+export type AreaMeta = Schemas['AreaMeta']
+export type EmptyReason = NonNullable<AreaMeta['empty_reason']>
 
-export type RentFallback = 'dong' | 'gu' | 'seoul'
+export type ErrorBody = Schemas['ErrorBody']
+export type ErrorCode = ErrorBody['code']
+export type LineId = Schemas['RideLeg']['line']
+export type AreaResponse = Schemas['AreaEnvelope'] | Schemas['ErrorEnvelope']
+
+// 생성 타입은 런타임 값을 만들지 않는다. 화면이 순회하는 열거값만 여기 두고, 생성된 유니언과 같은지 컴파일 때 확인한다.
+// 어긋나면 아래 두 별칭이 tsc 오류를 낸다(런타임 코드 없음).
+// any는 무엇과도 같다고 나오므로 따로 막는다.
+type IsAny<T> = 0 extends 1 & T ? true : false
+type Same<A, B> = IsAny<A> extends true ? false : IsAny<B> extends true ? false : [A] extends [B] ? ([B] extends [A] ? true : false) : false
+type Assert<T extends true> = T
 
 // 노선 id. public/data/subway_osm.geojson의 line 값과 같다.
 export const LINE_IDS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '신분당', '경의중앙', '공항철도', '수인분당', '경춘', '우이신설', '신림'] as const
-export type LineId = (typeof LINE_IDS)[number]
-
-// 경로 한 구간. 역 이름은 '역'을 뺀 이름(subway_osm.geojson의 name)이다.
-// ride의 minutes에는 평균 탑승 대기가 들어 있어 구간 minutes의 합이 commute.minutes와 같다.
-export type CommuteLeg =
-  | { mode: 'walk'; minutes: number; to_station?: string | null; from_station?: string | null }
-  | { mode: 'ride'; line: LineId; from_station: string; to_station: string; stops: number; minutes: number }
-  | { mode: 'transfer'; station: string; minutes: number }
-
-// walk_only: 걷기만으로 가는 동(legs는 걷기 하나).
-export type CommuteMode = 'subway' | 'walk_only'
-
-// 교통·생활편의 점수는 null일 수 있다 = 그 점수를 모른다(가중합에서 빼고 계산한다).
-export interface Breakdown {
-  cost: number
-  commute: number
-  station: number | null
-  amenity: number | null
-}
-
-export interface Area {
-  rank: number
-  adm_cd10: string
-  name: string
-  score: number
-  breakdown: Breakdown
-  rent: {
-    median_rent: number
-    median_deposit: number
-    // 월세 + 보증금 × 전월세전환율 / 12의 중앙값. 전환율이 없으면 null.
-    median_converted_rent: number | null
-    budget_fit_share: number
-    n: number
-    fallback: RentFallback
-    source: 'median'
-  }
-  commute: { minutes: number; transfers: number; mode: CommuteMode; legs: CommuteLeg[] }
-  nearest_station: { id: string; name: string; lines: string[]; walk_min: number; far_from_station: boolean }
-  // 시설 종류별 개수. null = 그 종류를 모른다.
-  amenity: Record<string, number | null>
-  reason: { text: string; source: 'template' }
-}
-
-export type EmptyReason = 'NO_AREA_IN_BUDGET' | 'NO_AREA_IN_COMMUTE' | 'NO_AREA_IN_BOTH'
-
-export interface AreaMeta {
-  rent_period: string
-  sources: {
-    rent: string
-    conversion_rate: { as_of: string | null; stale: boolean; rate_pct: number | null }
-    scores: string | null
-  }
-  commute: {
-    mode: 'subway'
-    // 목적지 1km 안에 역이 없어 모든 동을 도보만으로 계산했다.
-    dest_far_from_station: boolean
-    walk_only: number
-    // 지하철로 닿지 않고 도보도 상한을 넘어 통근을 못 재서 뺀 행정동 수(전체 기준).
-    unreachable: number
-  }
-  candidates: number
-  // 점수를 몰라 가중합에서 뺀 항목이 있는 동의 수.
-  scores_missing: number
-  empty_reason: EmptyReason | null
-}
+export type LineIdsMatchContract = Assert<Same<(typeof LINE_IDS)[number], LineId>>
 
 export const ERROR_CODES = [
   'VALIDATION_ERROR',
@@ -102,26 +49,31 @@ export const ERROR_CODES = [
   'RENT_DATA_UNAVAILABLE',
   'INTERNAL_ERROR',
 ] as const
-export type ErrorCode = (typeof ERROR_CODES)[number]
+export type ErrorCodesMatchContract = Assert<Same<(typeof ERROR_CODES)[number], ErrorCode>>
 
-export interface ErrorBody {
-  code: ErrorCode
+// ── 화면이 받는 결과(계약 밖, 클라이언트가 만든다) ──
+// validation: 422(입력 필드 경로가 fields에 있다). server: 그 밖의 HTTP 오류·봉투가 아닌 응답.
+// timeout: 제한 시간 안에 답이 없었다. network: 응답을 아예 못 받았다(오프라인·DNS·CORS).
+export type ApiErrorKind = 'validation' | 'server' | 'timeout' | 'network'
+// TIMEOUT·NETWORK_ERROR·BAD_RESPONSE(봉투가 아니거나 모르는 코드)는 클라이언트가 붙인다.
+export type ClientErrorCode = 'TIMEOUT' | 'NETWORK_ERROR' | 'BAD_RESPONSE'
+
+export interface ApiError {
+  kind: ApiErrorKind
+  code: ErrorCode | ClientErrorCode
+  // HTTP 상태. 응답을 못 받았으면 null.
+  status: number | null
+  // 화면에 그대로 보이는 한국어 문장. API 메시지는 고정 문구라 그대로 쓰고, 응답 본문·예외 메시지는 옮기지 않는다.
   message: string
   fields: string[]
 }
 
-// 화면이 다루는 오류. NETWORK_ERROR는 응답을 못 받았을 때 클라이언트가 만든다(계약 밖).
-export type ApiError = ErrorBody | { code: 'NETWORK_ERROR'; message: string; fields: string[] }
+export type AreaResult = { ok: true; areas: Area[]; meta: AreaMeta } | { ok: false; error: ApiError }
 
-export type Envelope<T, M> =
-  | { success: true; data: T; error: null; meta: M }
-  | { success: false; data: null; error: ErrorBody; meta: null }
+// 호출한 쪽이 signal로 취소하면 AbortError로 reject한다(결과를 쓸 곳이 없다). 그 밖의 실패는 AreaResult로 돌려준다.
+export type RecommendAreas = (request: AreaRequest, signal?: AbortSignal) => Promise<AreaResult>
 
-export type AreaResponse = Envelope<{ areas: Area[] }, AreaMeta>
-
-export type RecommendAreas = (request: AreaRequest, signal?: AbortSignal) => Promise<AreaResponse>
-
-// S5b에서 실제 API 클라이언트로 통째로 바꿔 끼우는 경계. 추천과 조건 넓히기 후보 수를 같은 출처에서 낸다.
+// 목업과 실제 API 클라이언트가 같이 따르는 경계(config.ts의 pickClient가 고른다). 추천과 조건 넓히기 후보 수를 같은 출처에서 낸다.
 export interface AreaClient {
   // 지어낸 예시 데이터면 true. 화면이 배너를 띄우고 실거래 문구·출처를 숨긴다.
   isSample: boolean

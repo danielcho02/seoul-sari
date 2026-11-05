@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from sari.eval.charts import THEMES, chart_specs
+from sari.eval.charts import THEMES, chart_specs, participant_chart_specs
 from sari.eval.fare import FareConfig
 from sari.eval.kpi import Outcome, PersonaResult, summarize
 from sari.eval.personas import Persona
@@ -119,3 +119,45 @@ def test_rows_without_pairs_are_left_out_not_drawn_as_zero():
 
 def test_specs_are_plain_json():
     json.dumps(chart_specs(_summary()), ensure_ascii=False, allow_nan=False)
+
+
+# ── S8b 참가자 차트 ─────────────────────────────────────────
+
+
+def _analysis(satisfaction_min=3.5, sus_min=None):
+    from test_eval_participant_kpi import _analyze
+
+    return _analyze(satisfaction_min=satisfaction_min, sus_min=sus_min)
+
+
+def _refs(spec):
+    return sorted(
+        ly["encoding"]["x"]["datum"] for ly in _layers(spec) if "datum" in ly["encoding"]["x"]
+    )
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_participant_charts_follow_the_same_rules(theme):
+    specs = participant_chart_specs(_analysis(), theme)
+
+    assert set(specs) == {"kpi4", "satisfaction", "sus", "kpi3_judged"}
+    for spec in specs.values():
+        assert "resolve" not in spec and "encoding" not in spec
+        titled = [ly for ly in _layers(spec) if ly["encoding"]["x"].get("title")]
+        assert len(titled) == 1
+        assert _colors(spec) <= set(THEMES[theme].values())
+        assert spec["background"] == THEMES[theme]["surface"]
+        assert all(r["label"] for r in spec["data"]["values"])
+        assert "보고서" in spec["description"]  # 표 보기는 보고서 표다
+    json.dumps(specs, ensure_ascii=False, allow_nan=False)
+
+
+def test_participant_charts_mark_zero_and_the_preregistered_thresholds():
+    specs = participant_chart_specs(_analysis(satisfaction_min=3.5, sus_min=None))
+
+    assert _refs(specs["kpi4"]) == [0]
+    assert _refs(specs["satisfaction"]) == [3.5]
+    assert _refs(specs["sus"]) == []  # X_sus 미정이면 기준선을 긋지 않는다
+    rows = [r["row"] for r in specs["satisfaction"]["data"]["values"]]
+    assert rows == ["우리 서비스", "기존 방식"]
+    assert specs["kpi3_judged"]["layer"][0]["encoding"]["x"]["scale"] == {"domain": [0, 1]}

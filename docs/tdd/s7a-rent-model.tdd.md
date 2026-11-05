@@ -43,6 +43,11 @@
 | 첫 계약월~시험 끝 사이에 계약이 0건인 달이 있으면 평가·내보내기가 실패한다. 기준선 창은 데이터의 마지막 달이 아니라 `train_end`에 맞춘다 | santa 2차 MEDIUM | `test_evaluation_fails_when_a_contract_month_has_no_rows`(학습·학습 끝·시험 달 3가지), `test_baseline_window_ends_at_train_end_even_if_the_last_month_is_empty` |
 | DB에서 갱신·신규갱신 빈 값 계약은 읽지 않는다 | 리뷰 M5, 데이터 규칙 4 | `test_db_reader_returns_wolse_contracts_and_rates` |
 | 거래 건수를 인기 지표·특징으로 쓰지 않는다 | 데이터 규칙 4 | 리뷰 항목. 특징 목록(`FEATURES`)에 건수가 없다 |
+| 내보내기 격자가 비었거나 예측에 NaN·inf가 있으면 쓰지 않고 실패한다. 0으로 잘린 행은 `extrapolated`, 기준선 예측은 `baseline_level`(beop·gu·seoul·overall)을 쓴다 | 리뷰 M1 | `test_export_fails_on_an_empty_grid`, `test_export_fails_on_non_finite_predictions`(2가지), `test_baseline_export_marks_zero_clipped_rows_and_the_fallback_level`, `test_model_export_has_no_baseline_level` |
+| 학습은 최근 24개월만 쓴다(평가·내보내기·`train`) | 리뷰 M3 | `test_training_uses_at_most_the_last_24_months` |
+| 전환율은 3개월까지만 이어 쓰고, 기준선 전환율은 `conversion_rate` 표에서 고르며, 쓴 달을 보고서에 남긴다 | 리뷰 M4 | `test_frame_rejects_a_conversion_rate_older_than_three_months`, `test_baseline_takes_its_rate_from_the_conversion_rate_table`, `test_baseline_refuses_a_stale_table_rate`, `test_report_records_the_conversion_rate_months_used` |
+| S6a 건물 표 매칭률을 남기고 1% 밑이면 실패한다 | 리뷰 M6 | `test_frame_records_the_s6a_building_match_and_fails_near_zero`, `test_report_records_the_building_match` |
+| `train`은 시험 지표도 보이고, 보고서에 코드 SHA가 있다 | 리뷰 L1·후속 | `test_cli_train_shows_test_metrics`, `test_report_records_the_code_sha` |
 
 ## TDD 증거
 
@@ -82,12 +87,12 @@
 
 리뷰 후속(MEDIUM·LOW, 이번 PR에서 고치지 않음):
 
-- M1 내보내기 점검: 빈 격자·NaN·inf면 실패, 0으로 잘린 높은 보증금 예측 표시(`extrapolated`), 기준선 대체 수준 열
-- M3 학습 기간 상한(24개월) 두기. 기준선 12개월 창은 santa 리뷰에서 고쳤다(7번)
-- M4 전환율 신선도: 이어 쓰는 기간 상한(약 3개월), 쓴 전환율 달을 보고서에 기록, 기준선 전환율을 학습 행이 아니라 `conversion_rate` 표에서 가져오기
-- M6 S6a 건물 표 연결 시 매칭률 기록, 거의 0이면 실패
-- L1 `train` 명령: 아무것도 남기지 않고 학습 적합도만 보여 준다. 빼거나 시험 지표를 보이게 한다
-- 코드 SHA를 보고서에 넣기(지금은 입력 지문·라이브러리 버전만 있다)
+- 처리됨(PR #51) M1 내보내기 점검: 빈 격자·NaN·inf면 실패, 0으로 잘린 높은 보증금 예측 표시(`extrapolated`), 기준선 대체 수준 열(`baseline_level`)
+- 처리됨(PR #51) M3 학습 기간 상한(24개월, `MAX_TRAIN_MONTHS`) 두기. 기준선 12개월 창은 santa 리뷰에서 고쳤다(7번)
+- 처리됨(PR #51) M4 전환율 신선도: 이어 쓰는 기간 상한(3개월, `MAX_RATE_CARRY_MONTHS`), 쓴 전환율 달을 보고서에 기록(`baseline_rate_months`, `conversion_rate`), 기준선 전환율을 학습 행이 아니라 `conversion_rate` 표에서 가져오기(`fit_baseline(..., rates=)`, `evaluate`·`export`가 `rates=`를 받는다)
+- 처리됨(PR #51) M6 S6a 건물 표 연결 시 매칭률 기록(`building_matched` 열, `building_match`, 보고서 `building_match`), 1% 밑이면 실패
+- 처리됨(PR #51) L1 `train` 명령: 아무것도 남기지 않고 학습 적합도만 보여 준다. 빼거나 시험 지표를 보이게 한다 → 시험 기간 지표(`n_test`, `test`)를 함께 찍는다
+- 처리됨(PR #51) 코드 SHA를 보고서에 넣기(`code.git_sha`, `code.dirty`)
 
 실데이터 쪽:
 
