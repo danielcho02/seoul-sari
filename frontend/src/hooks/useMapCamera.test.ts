@@ -230,6 +230,28 @@ describe('useMapCamera', () => {
     expect(100 / result.current.vb[2]).toBeGreaterThan(plain)
   })
 
+  // santa 2라운드: Ctrl + 마우스 휠 한 칸(deltaY 100)은 브라우저 확대에 넘기고, 트랙패드 핀치(작은 delta)만 지도를 확대한다.
+  it('leaves Ctrl + mouse-wheel notches to browser zoom and caps a single wheel step', () => {
+    const { result } = setup()
+    const e = new WheelEvent('wheel', { deltaY: -100, ctrlKey: true, clientX: 100, clientY: 50, bubbles: true, cancelable: true })
+    act(() => {
+      frame.dispatchEvent(e)
+    })
+    expect(e.defaultPrevented).toBe(false)
+    expect(result.current.moved).toBe(false)
+    act(() => {
+      frame.dispatchEvent(new WheelEvent('wheel', { deltaY: -5000, clientX: 100, clientY: 50, bubbles: true, cancelable: true }))
+    })
+    expect(100 / result.current.vb[2]).toBeLessThanOrEqual(2)
+  })
+
+  it('treats a pen like a mouse: only the primary button pans', () => {
+    const { result } = setup()
+    pointer('pointerdown', 100, 50, 7, frame, { button: 2, buttons: 2, pointerType: 'pen' })
+    pointer('pointermove', 160, 50, 7, frame, { buttons: 2, pointerType: 'pen' })
+    expect(result.current.moved).toBe(false)
+  })
+
   it('never lets the map leave the view (clamped by the limits)', () => {
     const { result } = setup()
     pointer('pointerdown', 0, 50)
