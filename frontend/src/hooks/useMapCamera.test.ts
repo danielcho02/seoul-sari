@@ -29,10 +29,10 @@ function pointer(type: string, x: number, y: number, id = 1, target: Element = f
 }
 
 type Props = { target: Box; refocusKey: number }
-function setup(initial: Props = { target: TARGET, refocusKey: 0 }) {
+function setup(initial: Props = { target: TARGET, refocusKey: 0 }, limits: CameraLimits = LIMITS) {
   // 실제로는 useRef라 렌더마다 같은 객체다(새 객체면 끌기 중에 이벤트를 다시 달아 끌기 상태를 잃는다).
   const ref = { current: frame }
-  return renderHook((p: Props) => useMapCamera({ frame: ref, target: p.target, size: SIZE, limits: LIMITS, refocusKey: p.refocusKey }), {
+  return renderHook((p: Props) => useMapCamera({ frame: ref, target: p.target, size: SIZE, limits, refocusKey: p.refocusKey }), {
     initialProps: initial,
   })
 }
@@ -298,6 +298,34 @@ describe('useMapCamera', () => {
       vi.unstubAllGlobals()
       vi.restoreAllMocks()
     }
+  })
+
+  // 리뷰(63-A): 확대 한계에서 더 확대해도 보기가 옆으로 밀리지 않는다(포인터·빈 자리 가운데가 상자 가운데가 아니어도).
+  it('does not drift when zooming in further at the zoom limit', () => {
+    const { result } = setup()
+    act(() => result.current.zoomBy(1000))
+    const x = result.current.vb[0]
+    act(() => {
+      frame.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: 170, clientY: 30, bubbles: true, cancelable: true }))
+    })
+    expect(result.current.vb[0]).toBeCloseTo(x)
+  })
+
+  it('does not drift on "+" at the zoom limit when panels cover one side', () => {
+    const { result } = setup(undefined, { ...LIMITS, insets: { ...LIMITS.insets, left: 120 } })
+    act(() => result.current.zoomBy(1000))
+    const x = result.current.vb[0]
+    act(() => {
+      frame.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true }))
+    })
+    expect(result.current.vb[0]).toBeCloseTo(x)
+  })
+
+  // 리뷰(63-B): 축소 한계가 처음 맞춘 보기보다 좁으면 "지도 축소"가 오히려 확대했다.
+  it('never zooms in on "zoom out" when maxW is narrower than the focus target', () => {
+    const { result } = setup(undefined, { ...LIMITS, maxW: 80 })
+    act(() => result.current.zoomBy(1 / 1.5))
+    expect(result.current.vb[2]).toBeCloseTo(100)
   })
 
   it('does nothing before the map has a size', () => {
