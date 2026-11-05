@@ -45,12 +45,12 @@ export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[],
     ...(dest ? [dest] : []),
     ...dongPins.map((p) => ({ id: p.area.adm_cd10, x: p.at.x ?? 0, y: p.at.y ?? 0, label: p.label })),
   ]
-  const pills = layoutPins(points, pinned, obstacles)
   const dongIds = new Set(dongPins.map((p) => p.area.adm_cd10))
-  // 묶음을 가진 알약은 "+n"이 붙어 넓어진다. 넓어진 자리로 한 번 더 묶어 그린 모양과 충돌 상자를 맞춘다.
-  const first = stackDots(points, pills, obstacles, dongIds)
-  const drawn = points.map((p) => (pills.has(p.id) && first.extra.get(p.id) ? { ...p, label: `${p.label} +${first.extra.get(p.id)}` } : p))
-  const { hidden, extra } = stackDots(drawn, pills, obstacles, dongIds)
+  // 묶음이 생기면 동 알약에 "+n"이 붙는다. n은 동 핀 수보다 작으니 그 자릿수만큼 처음부터 자리를 잡아 두면 넓어져도 겹치지 않는다.
+  const roomy = points.map((p) => (dongIds.has(p.id) ? { ...p, label: `${p.label} +${dongPins.length}` } : p))
+  const pills = layoutPins(roomy, pinned, obstacles)
+  const { hidden, extra } = stackDots(roomy, pills, obstacles, dongIds)
+  const drawn = points.map((p) => (pills.has(p.id) && extra.get(p.id) ? { ...p, label: `${p.label} +${extra.get(p.id)}` } : p))
   const covers = [...drawn.filter((p) => !hidden.has(p.id)).map((p) => (pills.has(p.id) ? pillBox(p) : spacedBox(p))), ...obstacles]
   return { pills, hidden, extra, covers }
 }
