@@ -1,9 +1,11 @@
 import { PRESET_DESTINATIONS } from '../lib/form'
 import { FACTORS } from '../lib/weights'
+import { fromEnvelope } from './envelope'
 import { COMMUTES, DONGS, MOCK_META, UNREACHABLE, type DongFixture } from './fixtures'
 import type { Area, AreaBand, AreaClient, AreaRequest, AreaResponse, CommuteLeg, CommuteMode, EmptyReason, LatLng, RecommendAreas } from './types'
 
-// S4 계약을 흉내 내는 목업 클라이언트. S5b에서 같은 AreaClient 타입의 실제 클라이언트로 바꾼다.
+// S4 계약을 흉내 내는 목업 클라이언트. 실제 클라이언트(httpClient)와 같은 AreaClient이고, 어느 쪽을 쓸지는 config.ts가 고른다.
+// recommendNow는 계약 모양의 봉투를 내고(contract.test.ts가 검사), recommend는 실제 클라이언트와 같은 fromEnvelope를 지난다.
 // 목적지 좌표는 계산에만 쓰고 어디에도 남기지 않는다.
 
 export const MOCK_DELAY_MS = 400
@@ -38,7 +40,7 @@ function inSeoul({ lat, lng }: LatLng): boolean {
   return lat >= lat0 && lat <= lat1 && lng >= lng0 && lng <= lng1
 }
 
-// shortcut: 가장 가까운 페르소나 역의 통근표를 쓴다. S5b에서 실제 API로 바뀐다.
+// shortcut: 가장 가까운 페르소나 역의 통근표를 쓴다(실제 값은 VITE_API_MODE=live의 API).
 function nearestDestination({ lat, lng }: LatLng): number {
   const dist = PRESET_DESTINATIONS.map((p) => (p.lat - lat) ** 2 + (p.lng - lng) ** 2)
   return dist.indexOf(Math.min(...dist))
@@ -153,11 +155,17 @@ export function recommendNow(req: AreaRequest): AreaResponse {
 
 const abortError = () => new DOMException('요청이 취소되었습니다.', 'AbortError')
 
+// API처럼 실패는 422 봉투로 낸다(목업이 내는 오류는 입력 검증뿐이다).
+const statusOf = (res: AreaResponse) => (res.success ? 200 : 422)
+
 export function createMockRecommend(delayMs: number): RecommendAreas {
   return (req, signal) =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(abortError())
-      const timer = setTimeout(() => resolve(recommendNow(req)), delayMs)
+      const timer = setTimeout(() => {
+        const res = recommendNow(req)
+        resolve(fromEnvelope(statusOf(res), res))
+      }, delayMs)
       signal?.addEventListener('abort', () => {
         clearTimeout(timer)
         reject(abortError())
@@ -173,5 +181,5 @@ export async function countCandidates(req: AreaRequest, signal?: AbortSignal): P
   return res.meta.candidates
 }
 
-// 추천과 후보 수를 한 객체로 묶어 S5b가 둘을 함께 바꾸게 한다. 숫자는 지어낸 값이라 isSample이다.
+// 추천과 후보 수를 한 객체로 묶어 실제 클라이언트와 함께 바꿔 끼운다. 숫자는 지어낸 값이라 isSample이다.
 export const mockClient: AreaClient = { isSample: true, recommend: createMockRecommend(MOCK_DELAY_MS), countCandidates }

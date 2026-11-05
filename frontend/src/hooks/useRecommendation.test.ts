@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { createMockRecommend } from '../api/mockClient'
-import type { AreaRequest, RecommendAreas } from '../api/types'
+import type { ApiError, AreaRequest, RecommendAreas } from '../api/types'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
 import { useRecommendation } from './useRecommendation'
 
@@ -47,6 +47,13 @@ describe('useRecommendation', () => {
     expect(result.current.state.status).toBe('loading')
   })
 
+  it('passes a failed result through as an error state', async () => {
+    const error: ApiError = { kind: 'server', code: 'INTERNAL_ERROR', status: 500, message: '잠시 후 다시 시도해 주세요.', fields: [] }
+    const { result } = renderHook(() => useRecommendation(async () => ({ ok: false, error })))
+    act(() => result.current.submit(REQ))
+    await waitFor(() => expect(result.current.state).toEqual({ status: 'error', error }))
+  })
+
   it('retries the last request', async () => {
     const recommend = vi.fn<RecommendAreas>(async () => {
       throw new Error('boom')
@@ -56,7 +63,9 @@ describe('useRecommendation', () => {
     act(() => result.current.retry())
     expect(recommend).not.toHaveBeenCalled()
     act(() => result.current.submit(REQ))
-    await waitFor(() => expect(result.current.state).toMatchObject({ status: 'error', error: { message: 'boom' } }))
+    // 클라이언트가 던진 예외의 메시지(URL·내부 정보가 섞일 수 있다)는 화면에 옮기지 않는다.
+    await waitFor(() => expect(result.current.state).toMatchObject({ status: 'error', error: { kind: 'network', code: 'NETWORK_ERROR' } }))
+    expect(JSON.stringify(result.current.state)).not.toContain('boom')
     act(() => result.current.retry())
     expect(recommend).toHaveBeenCalledTimes(2)
     expect(recommend.mock.calls[1][0]).toBe(REQ)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest, validateForm, type FormValues } from './form'
+import { fieldErrorsFromApi, INITIAL_FORM, PRESET_DESTINATIONS, SERVER_FIELD_ERROR, toRequest, validateForm, type FormValues } from './form'
 
 const snu = PRESET_DESTINATIONS[0]
 
@@ -70,5 +70,28 @@ describe('toRequest', () => {
 
   it('does not copy the destination label into the request', () => {
     expect(JSON.stringify(toRequest(values()))).not.toContain('서울대입구역')
+  })
+})
+
+describe('fieldErrorsFromApi', () => {
+  it('maps 422 field paths onto the form fields that produced them', () => {
+    expect(
+      fieldErrorsFromApi(['destination.lat', 'budget.max_deposit', 'budget.max_rent', 'max_commute_min', 'weights.cost']),
+    ).toEqual({
+      destination: SERVER_FIELD_ERROR.destination,
+      maxDeposit: SERVER_FIELD_ERROR.maxDeposit,
+      maxRent: SERVER_FIELD_ERROR.maxRent,
+      maxCommute: SERVER_FIELD_ERROR.maxCommute,
+      weights: SERVER_FIELD_ERROR.weights,
+    })
+  })
+
+  it('marks both budget fields for a whole-budget error and ignores paths the form does not edit', () => {
+    expect(fieldErrorsFromApi(['budget'])).toEqual({ maxDeposit: SERVER_FIELD_ERROR.maxDeposit, maxRent: SERVER_FIELD_ERROR.maxRent })
+    expect(fieldErrorsFromApi(['body', 'limit', 'housing_types', 'mode', 'area_band', 'destinationx'])).toEqual({})
+  })
+
+  it('writes Korean messages that do not echo the value', () => {
+    for (const message of Object.values(SERVER_FIELD_ERROR)) expect(message).toMatch(/[가-힣]/)
   })
 })

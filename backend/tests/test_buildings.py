@@ -53,7 +53,7 @@ from sari.data.buildings import (
 )
 from sari.data.buildings import main as buildings_main
 from sari.data.rent import SOURCE, load_rent
-from sari.db.migrate import ensure_login_role
+from sari.db.migrate import MIGRATIONS_DIR, apply_migrations, ensure_login_role
 from sari.scores import compute_dong_scores, score_points
 
 CANDIDATES = {"아파트": 6, "오피스텔": 1, "연립다세대": 3}
@@ -189,6 +189,20 @@ def test_stats_percentiles_match_hand_computation(world):
     assert got[6:] == (4, date(2026, 5, 10), 2015, *PERIOD)
     # A2는 구간마다 4·1·1건이라 후보 기준(3건) 미만 구간은 통계를 두지 않는다.
     assert [(b[0], b[1], float(b[2])) for b in bands] == [("le33", 4, 95)]
+
+
+def test_stats_keep_the_median_exclusive_area_for_the_s6b_response(world):
+    # S6b 응답의 전용면적(area_m2). R1은 23㎡ 넷, A2 le33은 25㎡ 넷(45·84㎡는 구간 밖).
+    _load(world)
+    got = dict(
+        world.conn.execute(
+            "SELECT building_key, area_m2_p50 FROM building_stats"
+            " WHERE building_key = ANY(%s) AND area_band = 'le33'",
+            ([R1, A2],),
+        ).fetchall()
+    )
+
+    assert {k: float(v) for k, v in got.items()} == {R1: 23.0, A2: 25.0}
 
 
 def test_display_name_falls_back_to_dong_jibun_and_type(world):
@@ -399,12 +413,12 @@ def _geom_points(conn) -> list[tuple[str, float, float]]:
 
 def _points_rows(conn) -> tuple[list, list]:
     walks = conn.execute(
-        "SELECT building_key, rank, station_id, walk_min, straight_km, graph_sha256"
+        "SELECT building_key, rank, station_id, walk_min, straight_km"
         " FROM building_station_walk ORDER BY 1, 2"
     ).fetchall()
     scores = conn.execute(
         "SELECT building_key, amenity_score, transit_score, amenity_counts, transit_inputs,"
-        " inputs_version FROM building_score ORDER BY 1"
+        " inputs_version, graph_sha256 FROM building_score ORDER BY 1"
     ).fetchall()
     return walks, scores
 
@@ -425,7 +439,8 @@ def test_station_walk_is_stored_only_for_buildings_with_coordinates(scored):
         assert [(r[1], r[2]) for r in got] == [(i, s) for i, (s, _) in enumerate(walk.stations, 1)]
         assert [r[3] for r in got] == pytest.approx([m for _, m in walk.stations])
         assert got[0][4] == pytest.approx(walk.nearest_km)
-    assert {row[5] for row in walks} == {sha}
+    graphs = w.conn.execute("SELECT DISTINCT graph_sha256 FROM building_score").fetchall()
+    assert graphs == [(sha,)]
 
 
 def test_scores_are_s3_scores_of_the_same_point(scored):
@@ -724,3 +739,283 @@ def test_building_key_must_match_its_columns(world, change):
 
     with pytest.raises(psycopg.errors.CheckViolation), world.conn.transaction():
         world.conn.execute(f"UPDATE building SET {change} WHERE building_key = %s", (R1,))  # noqa: S608
+
+
+# ── 리뷰 후속(S6a 남은 일) ──────────────────────────────────
+
+
+def test_reset_high_water_lets_a_smaller_load_replace_and_restarts_the_record(world):
+    # MEDIUM 5: 큰 실행(--min-contracts 1 등) 뒤 최고 기록이 남아 보통 적재가 계속 보류되는 경우
+    _load(world)
+    world.conn.execute("UPDATE load_unit SET max_row_count = 100 WHERE source = 'building'")
+    world.conn.commit()
+    with pytest.raises(LoadHeldError):
+        _load(world)
+
+    result = _load(world, reset_high_water=True)
+
+    assert result.held == []
+    assert result.candidates == CANDIDATES
+    units = world.conn.execute(
+        "SELECT unit, row_count, max_row_count FROM load_unit WHERE source = 'building'"
+    ).fetchall()  # 한글 정렬은 DB 콜레이션마다 달라 순서 없이 비교한다
+    assert {u: (n, high) for u, n, high in units} == {
+        "아파트": (6, 6),
+        "연립다세대": (3, 3),
+        "오피스텔": (1, 1),
+    }
+
+
+def test_cli_load_passes_reset_high_water(cli_world):
+    world, graph = cli_world
+    _cli_load(world, graph)
+    world.conn.execute("UPDATE load_unit SET max_row_count = 100 WHERE source = 'building'")
+    world.conn.commit()
+
+    with pytest.raises(LoadHeldError):
+        _cli_load(world, graph)
+    _cli_load(world, graph, "--allow-low-match", "--reset-high-water")
+
+    (high,) = world.conn.execute(
+        "SELECT max(max_row_count) FROM load_unit WHERE source = 'building'"
+    ).fetchone()
+    assert high == 6
+
+
+def _temp_stats(conn, names: tuple[str, ...]) -> dict[str, float]:
+    rows = conn.execute(
+        "SELECT relname, reltuples FROM pg_class WHERE relpersistence = 't' AND relname = ANY(%s)",
+        (list(names),),
+    ).fetchall()
+    return dict(rows)
+
+
+def test_staging_tables_are_analyzed_before_the_insert_joins(world, monkeypatch):
+    # MEDIUM 8: ANALYZE하지 않은 임시 표는 reltuples = -1이라 플래너가 행 수를 모른다.
+    seen: dict[str, float] = {}
+    stage = buildings._stage
+
+    def spy(conn, *args):
+        stage(conn, *args)
+        seen.update(_temp_stats(conn, ("s6a_building", "s6a_contract")))
+
+    monkeypatch.setattr(buildings, "_stage", spy)
+    _load(world)
+
+    assert seen["s6a_building"] == 10
+    (contracts,) = world.conn.execute("SELECT sum(n) FROM building_stats").fetchone()
+    assert seen["s6a_contract"] >= contracts > 0
+
+
+def test_point_on_a_dong_border_goes_to_the_smaller_dong_code(world):
+    # LOW 11: 경계선 위 점은 두 폴리곤과 모두 만난다(ST_Intersects). 그때는 작은 행정동 코드다.
+    world.conn.execute(
+        "UPDATE apt_complex SET geom = ST_SetSRID(ST_MakePoint(126.99, 37.581), 4326)"
+        " WHERE apt_cd = 'A10000001'"
+    )
+    touching = world.conn.execute(
+        "SELECT array_agg(d.adm_cd10::text ORDER BY d.adm_cd10) FROM adm_dong d, apt_complex a"
+        " WHERE a.apt_cd = 'A10000001' AND ST_Intersects(d.geom, a.geom)"
+    ).fetchone()
+    assert touching == ([GA, NA],)  # 전제: 점이 가동·나동 경계 위에 있다
+
+    _load(world)
+
+    assert _buildings(world.conn)[A1][2:4] == (GA, "point_in_polygon")
+    assert _dongs(world.conn, A1) == [GA]
+
+
+def _checksums(conn) -> dict[str, str]:
+    return {t: c for t, _, c in conn.execute(buildings._CHECKSUMS, (list(buildings.TYPES),))}
+
+
+def test_checksum_covers_match_confidence(world):
+    # LOW 12
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute(
+        "UPDATE building SET match_confidence = 'medium' WHERE building_key = %s", (A1,)
+    )
+
+    assert _checksums(world.conn)["아파트"] != before["아파트"]
+
+
+def test_checksum_covers_building_stats(world):
+    # LOW 12: 건물 목록은 같고 통계만 바뀐 재적재도 체크섬이 바뀐다.
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute(
+        "UPDATE building_stats SET rent_p50 = rent_p50 + 1 WHERE building_key = %s", (A2,)
+    )
+
+    after = _checksums(world.conn)
+    assert after["아파트"] != before["아파트"]
+    assert after["연립다세대"] == before["연립다세대"]
+
+
+def test_checksum_covers_the_stats_area(world):
+    # 적대 리뷰 X5: S6b가 더한 전용면적 중앙값만 바뀐 재적재도 체크섬이 바뀐다.
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute(
+        "UPDATE building_stats SET area_m2_p50 = area_m2_p50 + 1 WHERE building_key = %s", (A2,)
+    )
+
+    assert _checksums(world.conn)["아파트"] != before["아파트"]
+
+
+def test_apartments_alone_refuse_to_leave_building_points_stale(world):
+    # LOW 13: 아파트 건물이 있는데 단지만 바꾸면 building.geom이 예전 단지 기준으로 남는다.
+    _load(world)
+    world.conn.commit()
+
+    with pytest.raises(ValueError, match="load") as exc:
+        load_apartments(world.conn, world.apt, max_bad_share=0.5)
+    assert exc.value.code == "stale_buildings"
+
+    result = load_apartments(world.conn, world.apt, max_bad_share=0.5, buildings_follow=True)
+    assert result.rows == 12
+
+
+def test_graph_version_is_stored_once_per_building(scored):
+    # LOW 14: 역 도보 행마다 반복하지 않고 building_score에 한 번 둔다.
+    w, graph, sha = scored
+    _points(w, graph, sha)
+
+    columns = {
+        r[0]
+        for r in w.conn.execute(
+            "SELECT column_name FROM information_schema.columns"
+            " WHERE table_name = 'building_station_walk'"
+        )
+    }
+    assert "graph_sha256" not in columns
+    stored = w.conn.execute("SELECT DISTINCT graph_sha256 FROM building_score").fetchall()
+    assert stored == [(sha,)]
+
+
+FOLLOWUP_MIGRATION = "202611031200_building_review_followups.sql"
+
+
+def test_unused_apartment_jibun_index_is_dropped(migrated_db):
+    # LOW 10: 약 2,900행이라 플래너가 쓰지 않는다.
+    with psycopg.connect(migrated_db) as c:
+        assert c.execute("SELECT to_regclass('apt_complex_jibun_idx')").fetchone() == (None,)
+
+
+def test_graph_version_migration_keeps_existing_points(empty_db, tmp_path):
+    # LOW 14: 이미 계산한 값의 그래프 버전을 옮기고, 옮길 수 없는 점수 행만 지운다(다시 계산한다).
+    older = tmp_path / "older"
+    older.mkdir()
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if path.name < FOLLOWUP_MIGRATION:
+            shutil.copy(path, older / path.name)
+    with psycopg.connect(empty_db) as c:
+        apply_migrations(c, older)
+        seed_dongs(c)
+        for key, main in (
+            ("1111010200108570000-apt", 857),
+            ("1111010200108580000-apt", 858),
+            ("1111010200108590000-apt", 859),
+        ):
+            c.execute(
+                "INSERT INTO building VALUES (%s, %s, false, %s, 0, '아파트', 'x', %s,"
+                " 'beop_map_unique', ST_SetSRID(ST_MakePoint(126.995, 37.575), 4326),"
+                " 'oa15818_jibun', 'high', NULL)",
+                (key, SINGYO, main, NA),
+            )
+        c.execute(
+            "INSERT INTO building_station_walk VALUES"
+            " ('1111010200108570000-apt', 1, 'S1', 3, 0.2, 'abc'),"
+            " ('1111010200108570000-apt', 2, 'S2', 5, 0.3, 'abc'),"
+            " ('1111010200108590000-apt', 1, 'S1', 3, 0.2, 'abc')"  # 점수 행이 없다
+        )
+        c.execute(
+            "INSERT INTO building_score (building_key, amenity_counts, transit_inputs,"
+            " inputs_version) VALUES ('1111010200108570000-apt', '{}', '{}', 'graph=abc;d=t'),"
+            " ('1111010200108580000-apt', '{}', '{}', 'unknown')"
+        )
+        c.commit()
+
+        later = sorted(p.name for p in MIGRATIONS_DIR.glob("*.sql") if p.name >= FOLLOWUP_MIGRATION)
+        assert apply_migrations(c) == later  # 뒤에 붙는 마이그레이션(S6b 등)까지
+        rows = c.execute("SELECT building_key, graph_sha256 FROM building_score").fetchall()
+        assert rows == [("1111010200108570000-apt", "abc")]
+        # 버전을 알 수 없게 된 역 도보(점수 행이 없는 건물)도 지운다
+        assert _count(c, "building_station_walk") == 2
+
+
+def test_report_flags_apartment_buildings_built_from_an_older_complex_list(world, tmp_path):
+    # 리뷰 후속: buildings load가 단지를 바꾼 뒤 건물 적재가 실패·보류되면 건물 좌표가 낡는다.
+    _load(world)
+    assert building_report(world.conn).apartments_stale is False
+
+    moved = [
+        r | {"XCRD": "127.0031"} if r["APT_CD"] == "A10000001" else r for r in world_complexes()
+    ]
+    world.conn.commit()
+    load_apartments(
+        world.conn, apt_snapshot(tmp_path / "moved", moved), max_bad_share=0.5,
+        buildings_follow=True,
+    )  # fmt: skip
+    assert building_report(world.conn).apartments_stale is True
+
+    _load(world)
+    assert building_report(world.conn).apartments_stale is False
+
+
+def test_cli_load_fails_while_apartment_buildings_are_stale(cli_world, monkeypatch):
+    world, graph = cli_world
+
+    def broken(*args, **kwargs):
+        raise buildings.BuildingLoadError("empty_type", "건물 적재 실패")
+
+    _cli_load(world, graph)
+    monkeypatch.setattr(buildings, "load_buildings", broken)
+    moved = [
+        r | {"XCRD": "127.0031"} if r["APT_CD"] == "A10000001" else r for r in world_complexes()
+    ]
+    world.apt = apt_snapshot(world.tmp / "moved", moved)
+    with pytest.raises(ValueError, match="건물 적재 실패"):
+        _cli_load(world, graph)
+    monkeypatch.undo()
+    monkeypatch.setenv("DATABASE_URL", world.dsn)
+
+    assert building_report(world.conn).apartments_stale is True
+
+
+def test_checksum_covers_candidate_dongs(world):
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute(
+        "DELETE FROM building_dong WHERE building_key = %s AND adm_cd10 = %s", (O1, NA)
+    )
+
+    assert _checksums(world.conn)["오피스텔"] != before["오피스텔"]
+
+
+def test_checksum_ignores_the_session_date_style(world):
+    _load(world)
+    before = _checksums(world.conn)
+    world.conn.execute("SET DateStyle = 'SQL, DMY'")
+
+    assert _checksums(world.conn) == before
+
+
+def test_apartments_stale_is_unknown_for_a_unit_loaded_before_the_suffix(world):
+    # 리뷰 후속(PR #51 santa 1라운드): 배포 전 적재한 아파트 단위에는 단지 체크섬 접미사가 없다.
+    # 그때는 낡았다고 단정하지 않고 알 수 없음(None)으로 둔다.
+    _load(world)
+    world.conn.execute(
+        "UPDATE load_unit SET snapshot = 'rent_stats 2025-09-01~2026-08-31'"
+        " WHERE source = 'building' AND unit = '아파트'"
+    )
+
+    assert building_report(world.conn).apartments_stale is None
+
+
+def test_followup_migration_sets_a_lock_timeout():
+    # 리뷰 후속: 운영 표를 ALTER하는 동안 잠금을 오래 기다리지 않는다
+    text = (MIGRATIONS_DIR / FOLLOWUP_MIGRATION).read_text(encoding="utf-8")
+
+    assert "SET LOCAL lock_timeout = '5s'" in text

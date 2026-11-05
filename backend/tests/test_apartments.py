@@ -13,6 +13,7 @@ from s6a_fixtures import (
     world_complexes,
 )
 
+from sari.data import apartments
 from sari.data.adm_dong import LoadHeldError
 from sari.data.apartments import load_apartments, parse_complex
 from sari.data.jibun import Jibun
@@ -156,3 +157,44 @@ def test_reload_is_idempotent_and_a_halved_list_is_held(conn, tmp_path):
 
     assert first == second
     assert _count(conn, "apt_complex") == 10  # 보류된 목록은 쓰지 않았다
+
+
+def test_checksum_tells_where_a_null_is(conn, tmp_path):
+    # LOW 12(S6a 리뷰): concat_ws는 NULL을 건너뛰어 (본번 5, 부번 NULL)과 (NULL, 5)가 같아진다.
+    load_apartments(conn, apt_snapshot(tmp_path, world_complexes()), max_bad_share=0.5)
+    code = "A10000008"  # no_jibun: 지번 열이 비어 있어도 된다
+    conn.execute("UPDATE apt_complex SET main_no = 5, sub_no = NULL WHERE apt_cd = %s", (code,))
+    (before,) = conn.execute(apartments._CHECKSUM).fetchone()
+    conn.execute("UPDATE apt_complex SET main_no = NULL, sub_no = 5 WHERE apt_cd = %s", (code,))
+    (after,) = conn.execute(apartments._CHECKSUM).fetchone()
+
+    assert before != after
+
+
+def test_checksum_covers_every_column(conn, tmp_path):
+    load_apartments(conn, apt_snapshot(tmp_path, world_complexes()), max_bad_share=0.5)
+    (before,) = conn.execute(apartments._CHECKSUM).fetchone()
+    conn.execute("UPDATE apt_complex SET address = address || ' ' WHERE apt_cd = 'A10000001'")
+    (after,) = conn.execute(apartments._CHECKSUM).fetchone()
+
+    assert before != after
+
+
+def test_staging_table_is_analyzed(conn, tmp_path, monkeypatch):
+    # MEDIUM 8(S6a 리뷰): 채운 임시 표를 ANALYZE해야 reltuples가 -1이 아니다.
+    seen = {}
+    stage = apartments._stage
+
+    def spy(c, complexes):
+        stage(c, complexes)
+        seen.update(
+            c.execute(
+                "SELECT relname, reltuples FROM pg_class"
+                " WHERE relpersistence = 't' AND relname = 's6a_apt'"
+            ).fetchall()
+        )
+
+    monkeypatch.setattr(apartments, "_stage", spy)
+    load_apartments(conn, apt_snapshot(tmp_path, world_complexes()), max_bad_share=0.5)
+
+    assert seen == {"s6a_apt": 12}

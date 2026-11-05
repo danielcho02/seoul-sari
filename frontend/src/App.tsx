@@ -10,7 +10,7 @@ import Sheet from './components/Sheet'
 import type { MapDestination } from './components/SeoulMap'
 import Stage, { type ResultView } from './components/Stage'
 import { useRecommendation, type RecommendationState } from './hooks/useRecommendation'
-import { INITIAL_FORM, toRequest, validateForm, type FormValues } from './lib/form'
+import { fieldErrorsFromApi, INITIAL_FORM, sameField, toRequest, validateForm, type FieldErrors, type FieldName, type FormValues } from './lib/form'
 import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
 import { sortAreas, type SortKey } from './lib/rank'
@@ -30,7 +30,7 @@ const RERUN_MS = 300
 const PARTIAL_MAX = 2
 
 interface Props {
-  // S5b에서 실제 API 클라이언트를 넘긴다(추천과 후보 수를 함께). 기본값은 목업이다.
+  // main.tsx가 VITE_API_MODE로 고른 클라이언트(api/config.ts pickClient)를 넘긴다. 기본값은 목업이다.
   client?: AreaClient
 }
 
@@ -67,6 +67,8 @@ export default function App({ client = mockClient }: Props) {
   // 선택 없이 "전체 보기"를 누르면 결과 범위 대신 서울 전체를 보여 준다.
   const [cityView, setCityView] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
+  // 오류 문장. 오류가 오면 여기로 초점을 옮겨, 제목 읽기가 경고 읽기를 끊지 않게 한다.
+  const errorMessage = useRef<HTMLParagraphElement>(null)
   const lastSent = useRef('')
   const [sentDest, setSentDest] = useState<MapDestination | null>(null)
 
@@ -74,6 +76,14 @@ export default function App({ client = mockClient }: Props) {
   const areas = useMemo(() => (state.status === 'success' ? state.areas : []), [state])
   const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
+  // 422로 거절된 칸 중 아직 고치지 않은 칸. 조건 시트와 입력 화면이 그 칸에 오류를 띄운다.
+  // 다시 찾으면(loading) 모두 사라지고, 그 칸을 거절된 요청의 값에서 바꿔도 사라진다(되돌리면 다시 보인다).
+  const [failedValues, setFailedValues] = useState<FormValues>(INITIAL_FORM)
+  const serverErrors = useMemo<FieldErrors | undefined>(() => {
+    if (state.status !== 'error' || state.error.kind !== 'validation') return undefined
+    const open = Object.entries(fieldErrorsFromApi(state.error.fields)).filter(([f]) => sameField(values, failedValues, f as FieldName))
+    return open.length ? Object.fromEntries(open) : undefined
+  }, [state, values, failedValues])
   // 조건 넓히기 칩은 클라이언트에 후보 수를 물어 채운다. 결과가 올 때마다 한 번, 그 결과를 낸 조건(sentValues)에서 넓혀 센다.
   // 칩은 그 칩을 센 결과와 같을 때만 보이고, null은 아직 세는 중이다. 실패한 칩은 보이지 않는다.
   const sentValues = useRef<FormValues>(INITIAL_FORM)
@@ -121,13 +131,19 @@ export default function App({ client = mockClient }: Props) {
   }, [sheet])
   useEffect(() => {
     if (sheetOpen.current) return
-    if (state.status === 'success' || state.status === 'error') heading.current?.focus()
+    if (state.status === 'success') heading.current?.focus()
+    else if (state.status === 'error') errorMessage.current?.focus()
   }, [state])
+  // 입력 화면에서 넘어오면 제출 버튼이 사라진다. 초점을 결과 제목으로 옮겨 페이지 맨 위로 떨어지지 않게 한다.
+  useEffect(() => {
+    if (screen === 'results' && !sheetOpen.current) heading.current?.focus()
+  }, [screen])
 
   const run = useCallback(
     (request: AreaRequest, label: string, sent: FormValues) => {
       lastSent.current = filterKey(request)
       sentValues.current = sent
+      setFailedValues(sent)
       // 지도의 목적지 핀은 결과를 낸 요청의 목적지다(고치는 중인 입력값이 아니라).
       setSentDest({ name: placeName(label), ...request.destination })
       setSelectedId(null)
@@ -135,7 +151,7 @@ export default function App({ client = mockClient }: Props) {
       if (stepOf(window.history.state) === 'detail') window.history.replaceState({ [HISTORY_KEY]: 'results' }, '')
       submit(request)
     },
-    [submit],
+    [submit, setFailedValues],
   )
 
   // 결과 화면에서 조건을 고치면(시트) 곧바로 다시 찾는다.
@@ -214,7 +230,14 @@ export default function App({ client = mockClient }: Props) {
       </header>
 
       {screen === 'input' ? (
-        <InputScreen values={values} onChange={setValues} onSubmit={start} busy={state.status === 'loading'} reloadNote={reloadNote} />
+        <InputScreen
+          values={values}
+          onChange={setValues}
+          onSubmit={start}
+          busy={state.status === 'loading'}
+          reloadNote={reloadNote}
+          serverErrors={serverErrors}
+        />
       ) : (
         <Stage
           state={state}
@@ -231,6 +254,7 @@ export default function App({ client = mockClient }: Props) {
           isSample={client.isSample}
           view={view}
           headingRef={heading}
+          errorRef={errorMessage}
           onBack={backToInput}
           onEditConditions={() => setSheet('conditions')}
           onOpenGuide={() => setSheet('guide')}
@@ -246,7 +270,11 @@ export default function App({ client = mockClient }: Props) {
             setLevel(lv)
             setPreview(null)
           }}
-          onRetry={retry}
+          onRetry={() => {
+            // 다시 시도 버튼은 오류 줄과 함께 사라진다. 초점을 결과 제목에 맡겨 둔다.
+            heading.current?.focus()
+            retry()
+          }}
           onApply={apply}
         />
       )}
@@ -268,7 +296,7 @@ export default function App({ client = mockClient }: Props) {
       </footer>
 
       {sheet === 'conditions' && (
-        <Sheet title="조건" onClose={() => setSheet(null)}>
+        <Sheet title="조건" onClose={() => setSheet(null)} returnFocus={heading}>
           <ConditionForm
             values={values}
             onChange={setValues}
@@ -276,11 +304,12 @@ export default function App({ client = mockClient }: Props) {
             busy={state.status === 'loading'}
             mode="sheet"
             submitLabel="결과 보기"
+            serverErrors={serverErrors}
           />
         </Sheet>
       )}
       {sheet === 'guide' && (
-        <Sheet title="데이터 안내" onClose={() => setSheet(null)} className="sheet-wide">
+        <Sheet title="데이터 안내" onClose={() => setSheet(null)} className="sheet-wide" returnFocus={heading}>
           <DataGuide meta={state.status === 'success' ? state.meta : null} isSample={client.isSample} />
         </Sheet>
       )}

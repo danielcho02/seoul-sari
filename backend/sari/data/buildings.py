@@ -1,7 +1,7 @@
 """건물·단지 후보 (S6a, docs/plan.md 6장 D1·D2·D3 결정).
 
 uv run python -m sari.data.buildings load --apt <OA-15818 스냅샷> --rent-raw <data 루트>
-    [--graph <commute_graph_v1.json>] [--allow-low-match]
+    [--graph <commute_graph_v1.json>] [--allow-low-match] [--reset-high-water]
     # 그래프·dong_score를 먼저 확인하고 1·2·3을 차례로 한 뒤 보고(JSON)를 찍는다. 보류가 있거나,
     # 아파트 좌표 매칭률이 95% 밑이거나(--allow-low-match로 허용), 점수가 빠진 건물이 있으면
     # 0이 아닌 종료 코드로 끝난다.
@@ -45,6 +45,7 @@ from sari.commute.graph import Graph, load_graph
 from sari.data.adm_dong import LoadHeldError
 from sari.data.amenity import CATEGORIES
 from sari.data.apartments import MAX_BAD_SHARE, load_apartments
+from sari.data.apartments import SOURCE as APT_SOURCE
 from sari.data.guard import UnitPlan, plan_unit_replacements
 from sari.data.jibun import (
     TYPE_CODES,
@@ -236,6 +237,8 @@ WITH m AS (
                       FROM adm_beop_map bm WHERE bm.beop_cd10 = b.beop_cd10) d
   LEFT JOIN m USING (building_key)
 ), k AS (
+  -- 경계선 위 점은 두 행정동 폴리곤과 모두 만난다(ST_Intersects는 경계를 포함한다). 그때는
+  -- 작은 행정동 코드(min)로 정한다. 결정적이지만 임의의 규칙이다(test_point_on_a_dong_border_…).
   SELECT j.*, (SELECT min(bm.adm_cd10)::text FROM adm_beop_map bm JOIN adm_dong ad USING (adm_cd10)
                WHERE bm.beop_cd10 = j.beop_cd10 AND ST_Intersects(ad.geom, j.pt)) AS pt_dong
   FROM j
@@ -264,15 +267,17 @@ SELECT b.building_key, m.adm_cd10 FROM building b JOIN adm_beop_map m USING (beo
 WHERE b.adm_cd10 IS NULL AND b.housing_type = ANY(%(types)s)
 """
 # rent_stats와 같은 분위수(percentile_cont). 건축연도는 가장 많이 적힌 값(같으면 이른 해).
+# 전용면적 중앙값은 S6b 응답의 area_m2다.
 _INSERT_STATS = """
 INSERT INTO building_stats (building_key, area_band, rent_p25, rent_p50, rent_p75, deposit_p25,
                             deposit_p50, deposit_p75, n, latest_contract, build_year,
-                            period_start, period_end)
+                            period_start, period_end, area_m2_p50)
 SELECT building_key, area_band, r[1], r[2], r[3], d[1], d[2], d[3], n, latest, build_year,
-       %(start)s, %(end)s
+       %(start)s, %(end)s, area
 FROM (
   SELECT s.building_key, c.area_band, count(*) AS n, max(c.contract_date) AS latest,
          mode() WITHIN GROUP (ORDER BY c.build_year) AS build_year,
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY c.area_m2) AS area,
          percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY c.rent_man) AS r,
          percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY c.deposit_man) AS d
   FROM s6a_contract s JOIN rent_contract c USING (natural_key)
@@ -280,13 +285,49 @@ FROM (
   HAVING count(*) >= %(min_n)s  -- 1건의 "중앙값"은 보이지 않는다
 ) agg
 """
+# 유형별 체크섬: 건물 열과 그 건물의 통계 행·후보 동. 열마다 quote_nullable(= coalesce(
+# quote_literal(x), 'NULL'))이라 concat_ws처럼 NULL을 건너뛰어 다른 행이 같은 문자열이 되지 않는다.
+# 날짜는 to_char로 써서 세션 DateStyle과 무관하다.
 _CHECKSUMS = """
-SELECT housing_type, count(*),
-       md5(string_agg(concat_ws('|', building_key, display_name, adm_cd10, adm_source,
-                                ST_AsText(geom), match_miss), ',' ORDER BY building_key))
-FROM building WHERE housing_type = ANY(%s) GROUP BY housing_type
+SELECT b.housing_type, count(*),
+       md5(string_agg(concat_ws('|', quote_nullable(b.building_key), quote_nullable(b.display_name),
+                                quote_nullable(b.adm_cd10), quote_nullable(b.adm_source),
+                                quote_nullable(ST_AsText(b.geom)), quote_nullable(b.match_method),
+                                quote_nullable(b.match_confidence), quote_nullable(b.match_miss),
+                                quote_nullable(st.stats), quote_nullable(bd.dongs)),
+                      ',' ORDER BY b.building_key))
+FROM building b
+LEFT JOIN LATERAL (
+  SELECT string_agg(concat_ws('|', quote_nullable(s.area_band), quote_nullable(s.rent_p25),
+                              quote_nullable(s.rent_p50), quote_nullable(s.rent_p75),
+                              quote_nullable(s.deposit_p25), quote_nullable(s.deposit_p50),
+                              quote_nullable(s.deposit_p75), quote_nullable(s.n),
+                              quote_nullable(to_char(s.latest_contract, 'YYYY-MM-DD')),
+                              quote_nullable(s.build_year),
+                              quote_nullable(to_char(s.period_start, 'YYYY-MM-DD')),
+                              quote_nullable(to_char(s.period_end, 'YYYY-MM-DD')),
+                              quote_nullable(s.area_m2_p50)),
+                    ';' ORDER BY s.area_band) AS stats
+  FROM building_stats s WHERE s.building_key = b.building_key
+) st ON true
+LEFT JOIN LATERAL (
+  SELECT string_agg(d.adm_cd10, ';' ORDER BY d.adm_cd10) AS dongs
+  FROM building_dong d WHERE d.building_key = b.building_key
+) bd ON true
+WHERE b.housing_type = ANY(%s) GROUP BY b.housing_type
 """
 _HIGH_WATER = "SELECT unit, greatest(row_count, max_row_count) FROM load_unit WHERE source = %s"
+_APT_CHECKSUM = "SELECT checksum FROM load_unit WHERE source = 'seoul-apt' AND unit = 'all'"
+# 아파트 건물 단위의 snapshot에 적힌 단지 체크섬(md5)이 지금 단지 목록과 다르면 건물 좌표가
+# 낡았다. 체크섬 접미사가 없는 단위(이 기능 전에 적재했거나 단지 목록이 없었다)는 알 수 없음(NULL).
+# 아파트 건물 단위가 없으면 행이 없다(낡을 건물이 없다).
+_APARTMENTS_STALE = """
+SELECT CASE WHEN b.snapshot ~ '; seoul-apt [0-9a-f]{32}$'
+            THEN right(b.snapshot, 32) IS DISTINCT FROM a.checksum END
+FROM load_unit b
+LEFT JOIN load_unit a ON a.source = 'seoul-apt' AND a.unit = 'all'
+WHERE b.source = 'building' AND b.unit = '아파트'
+"""
 _UPSERT_UNIT = """
 INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)
 VALUES (%s, %s, %s, %s, %s, %s)
@@ -327,6 +368,8 @@ def _stage(conn: psycopg.Connection, picked: dict[str, _Group], beop_names: dict
     )
     pairs = [(nk, k) for k in keys for nk in picked[k].contracts]
     conn.execute(_STAGE_CONTRACTS, [[p[0] for p in pairs], [p[1] for p in pairs]])
+    # 임시 표는 autovacuum이 보지 않는다. 행 수를 모른 채 조인(단지·계약) 계획을 세우지 않게 한다.
+    conn.execute("ANALYZE s6a_building, s6a_contract")
 
 
 def _replace_types(
@@ -336,8 +379,16 @@ def _replace_types(
     candidates: dict[str, int],
     period: tuple[date, date],
     min_contracts: int,
+    reset_high_water: bool,
 ) -> UnitPlan:
-    """유형마다 최고 후보 수와 비교해 교체한다. 트랜잭션 안에서 부른다."""
+    """유형마다 최고 후보 수와 비교해 교체한다. 트랜잭션 안에서 부른다.
+
+    reset_high_water면 건물 유형의 적재 기록(load_unit)을 먼저 지워 이번 후보 수가 새 최고 기록이
+    된다. 같은 트랜잭션이라 뒤에서 실패하면 기록도 되돌아간다.
+    """
+    if reset_high_water:
+        logger.warning("%s: 유형별 최고 후보 수를 지우고 이번 값으로 다시 시작한다", SOURCE)
+        conn.execute("DELETE FROM load_unit WHERE source = %s", (SOURCE,))
     plan = plan_unit_replacements(dict(conn.execute(_HIGH_WATER, (SOURCE,)).fetchall()), candidates)
     if plan.held:
         logger.error("후보 수가 최고 기록의 절반 밑이라 교체하지 않은 유형: %s", plan.held)
@@ -348,7 +399,10 @@ def _replace_types(
     conn.execute(_INSERT_BUILDINGS, {"multi_m": MULTI_COMPLEX_MAX_M})
     conn.execute(_INSERT_DONGS, {"types": plan.replace})
     conn.execute(_INSERT_STATS, {"start": period[0], "end": period[1], "min_n": min_contracts})
-    snapshot = f"rent_stats {period[0]}~{period[1]}"
+    # 아파트 좌표를 붙인 단지 목록(apartments 체크섬)을 남긴다. 단지만 바뀌고 건물 적재가
+    # 실패·보류되면 보고서가 apartments_stale로 알린다.
+    apt = conn.execute(_APT_CHECKSUM).fetchone()
+    snapshot = f"rent_stats {period[0]}~{period[1]}; {APT_SOURCE} {apt[0] if apt else '-'}"
     for htype, count, checksum in conn.execute(_CHECKSUMS, (plan.replace,)).fetchall():
         conn.execute(_UPSERT_UNIT, (SOURCE, htype, count, count, checksum, snapshot))
     return plan
@@ -360,11 +414,13 @@ def load_buildings(
     *,
     min_contracts: int = MIN_CONTRACTS,
     max_drop_share: float = MAX_DROP_SHARE,
+    reset_high_water: bool = False,
 ) -> BuildingLoadResult:
     """rent_contract로 건물 후보·통계를 다시 만들고 아파트 좌표·행정동을 붙인다(한 트랜잭션).
 
     입력이 의심스러우면 롤백하고 BuildingLoadError를 낸다. 후보 수가 급감한 유형이 있으면
-    나머지 유형을 커밋한 뒤 BuildingHeldError(LoadHeldError)를 낸다.
+    나머지 유형을 커밋한 뒤 BuildingHeldError(LoadHeldError)를 낸다. 큰 실행(예: --min-contracts 1)
+    뒤처럼 최고 기록을 의도적으로 낮출 때는 reset_high_water=True로 가드 없이 모든 유형을 교체한다.
     """
     if min_contracts < 1:
         raise ValueError(f"min_contracts는 1 이상이어야 한다: {min_contracts}")
@@ -397,7 +453,9 @@ def load_buildings(
         empty = [t for t, n in candidates.items() if n == 0]
         if empty:  # 서울 전체에 후보가 없는 유형은 없다. 빈 단위를 성공처럼 쓰지 않는다
             raise BuildingLoadError("empty_type", f"후보가 0개인 유형: {', '.join(empty)}")
-        plan = _replace_types(conn, picked, beop_names, candidates, (start, end), min_contracts)
+        plan = _replace_types(
+            conn, picked, beop_names, candidates, (start, end), min_contracts, reset_high_water
+        )
     result = BuildingLoadResult(
         period_start=start,
         period_end=end,
@@ -459,23 +517,24 @@ def _store_points(
     scores = score_points(conn, chunk, station_points(graph))
     keys = [k for k, _, _ in chunk]
     # 묶음 단위로 바꾼다. 실패한 묶음 뒤의 건물은 예전 값(graph_sha256·inputs_version)을 유지한다.
+    # 역 도보와 점수를 같은 트랜잭션에서 쓰므로 그래프 버전은 building_score.graph_sha256 하나다.
     conn.execute("DELETE FROM building_station_walk WHERE building_key = ANY(%s)", (keys,))
     conn.execute("DELETE FROM building_score WHERE building_key = ANY(%s)", (keys,))
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO building_station_walk (building_key, rank, station_id, walk_min,"
-            " straight_km, graph_sha256) VALUES (%s, %s, %s, %s, %s, %s)",
+            " straight_km) VALUES (%s, %s, %s, %s, %s)",
             [
                 (key, rank, sid, minutes,
-                 haversine_km(w.lat, w.lng, graph.stations[sid].lat, graph.stations[sid].lng),
-                 graph_sha256)
+                 haversine_km(w.lat, w.lng, graph.stations[sid].lat, graph.stations[sid].lng))
                 for key, w in walks.items()
                 for rank, (sid, minutes) in enumerate(w.stations, 1)
             ],
         )  # fmt: skip
         cur.executemany(
             "INSERT INTO building_score (building_key, amenity_score, transit_score,"
-            " amenity_counts, transit_inputs, inputs_version) VALUES (%s, %s, %s, %s, %s, %s)",
+            " amenity_counts, transit_inputs, inputs_version, graph_sha256)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
             [
                 (
                     key,
@@ -486,6 +545,7 @@ def _store_points(
                     ),
                     json.dumps(_transit_json(s.transit)),
                     version,
+                    graph_sha256,
                 )
                 for key, s in scores.items()
             ],
@@ -574,10 +634,18 @@ class BuildingReport:
     adm_source: dict[str, int]
     complex_status: dict[str, int]  # OA-15818 단지 상태 → 수(no_jibun은 건너뛴 단지)
     points_missing: int  # 좌표가 있는데 역 도보나 점수가 없는 건물
+    # 단지 목록이 아파트 건물 적재 뒤에 바뀌었다(건물 적재가 실패·보류). 다시 load를 돌린다.
+    # None: 아파트 건물 단위에 단지 체크섬이 없어(이 기능 전 적재) 알 수 없다
+    apartments_stale: bool | None
 
 
 def _counts(conn: psycopg.Connection, query: LiteralString) -> dict[str, int]:
     return dict(conn.execute(query).fetchall())
+
+
+def _apartments_stale(conn: psycopg.Connection) -> bool | None:
+    row = conn.execute(_APARTMENTS_STALE).fetchone()
+    return False if row is None else row[0]
 
 
 def building_report(conn: psycopg.Connection) -> BuildingReport:
@@ -607,6 +675,7 @@ def building_report(conn: psycopg.Connection) -> BuildingReport:
         adm_source=_counts(conn, "SELECT adm_source, count(*) FROM building GROUP BY 1"),
         complex_status=_counts(conn, "SELECT status, count(*) FROM apt_complex GROUP BY 1"),
         points_missing=missing,
+        apartments_stale=_apartments_stale(conn),
     )
 
 
@@ -633,8 +702,10 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
         # 맞는지). 규칙을 한 곳에 두려고 같은 함수를 부른다.
         score_points(conn, [], station_points(graph))
     held: list[LoadHeldError] = []
+    # 단지를 바꾼 뒤 건물 적재가 실패하면 건물 좌표가 낡는다. 다음 load가 고칠 때까지 report의
+    # apartments_stale이 True이고, load는 그 상태로 끝나면 실패한다.
     try:
-        load_apartments(conn, args.apt, max_bad_share=args.max_bad_share)
+        load_apartments(conn, args.apt, max_bad_share=args.max_bad_share, buildings_follow=True)
     except LoadHeldError as e:  # 직전 단지 목록으로 계속한다
         held.append(e)
     try:
@@ -643,6 +714,7 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
             args.rent_raw,
             min_contracts=args.min_contracts,
             max_drop_share=args.max_drop_share,
+            reset_high_water=args.reset_high_water,
         )
     except BuildingHeldError as e:  # 보류 유형은 직전 그대로, 나머지는 커밋됐다
         held.append(e)
@@ -662,6 +734,8 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
             f"아파트 좌표 매칭률 {shown}이 목표 {APT_MATCH_TARGET:.0%} 밑이다"
             " (apartment_misses를 확인하고, 받아들이면 --allow-low-match)"
         )
+    if report.apartments_stale:
+        problems.append("단지 목록이 아파트 건물보다 새롭다(apartments_stale). load를 다시 돌린다")
     if report.points_missing:
         problems.append(f"좌표는 있는데 점수가 빠진 건물 points_missing={report.points_missing}")
     if problems:
@@ -683,6 +757,12 @@ def main(argv: list[str] | None = None) -> None:
         "--allow-low-match",
         action="store_true",
         help="아파트 좌표 매칭률이 95%% 밑이어도 성공으로 끝낸다(보고는 찍는다)",
+    )
+    p_load.add_argument(
+        "--reset-high-water",
+        action="store_true",
+        help="건물 유형별 최고 후보 수를 지우고 이번 값으로 다시 시작한다"
+        "(큰 실행 뒤 보류가 이어질 때)",
     )
     sub.add_parser("report")
     args = parser.parse_args(argv)
