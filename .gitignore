@@ -6,6 +6,8 @@
 # Data
 **/data/raw/
 **/data/derived/
+# 참가자 원자료(S8b): 익명이어도 저장소에 올리지 않는다(계획서 3.4)
+**/data/participants/
 
 # AWS SAM
 .aws-sam/

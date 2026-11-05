@@ -1,1 +1,4 @@
 docs/eval/heldout-runs.tsv merge=union
+frontend/src/api/schema.gen.ts text eol=lf
+frontend/src/api/openapi.snapshot.json text eol=lf
+docs/api/openapi.json text eol=lf

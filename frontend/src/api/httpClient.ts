@@ -1,0 +1,83 @@
+import { badResponse, clientError, fromEnvelope } from './envelope'
+import type { AreaClient, AreaRequest, AreaResult } from './types'
+
+// S4 추천 API(POST /v1/recommendations/areas)를 부르는 실제 클라이언트. 목업(mockClient)과 같은 AreaClient다.
+// 목적지 좌표는 요청 본문에만 싣는다. URL·저장소·로그에는 남기지 않는다(데이터 규칙 1).
+
+export const AREAS_PATH = '/v1/recommendations/areas'
+// API Lambda 제한시간 15초(infra/template.yaml)보다 조금 길게 잡아, 서버가 먼저 끊고 오류 응답을 보낼 기회를 준다.
+export const REQUEST_TIMEOUT_MS = 16_000
+
+type Fetch = (url: string, init: RequestInit) => Promise<Response>
+
+interface Options {
+  // 비어 있으면 같은 출처(로컬 Vite 프록시). 끝의 /는 떼고 받는다(config.ts apiBaseUrl).
+  baseUrl?: string
+  timeoutMs?: number
+  // 테스트가 바꿔 끼운다. 기본은 부를 때의 전역 fetch.
+  fetch?: Fetch
+}
+
+const abortError = () => new DOMException('요청이 취소되었습니다.', 'AbortError')
+
+export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS, fetch: doFetch }: Options = {}): AreaClient {
+  const url = `${baseUrl.replace(/\/+$/, '')}${AREAS_PATH}`
+
+  async function recommend(request: AreaRequest, signal?: AbortSignal): Promise<AreaResult> {
+    if (signal?.aborted) throw abortError()
+    // 호출한 쪽의 취소와 시간 제한을 한 신호로 묶는다. 둘 중 무엇으로 끝났는지는 timedOut으로 가른다.
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new DOMException('응답 시간 초과', 'TimeoutError'))
+    }, timeoutMs)
+    const cancel = () => controller.abort(abortError())
+    signal?.addEventListener('abort', cancel, { once: true })
+    // 본문 읽기가 신호를 따르지 않는 환경에서도 시간 제한이 걸리도록 신호와 경주시킨다.
+    const stopped = new Promise<never>((_, reject) =>
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }),
+    )
+    stopped.catch(() => {})
+
+    let status: number
+    let body: unknown
+    // 응답 받기·본문 읽기만 감싼다. 여기서 난 예외만 연결 실패·시간 초과다.
+    try {
+      const res = await Promise.race([
+        (doFetch ?? globalThis.fetch)(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(request),
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: controller.signal,
+        }),
+        stopped,
+      ])
+      status = res.status
+      body = await Promise.race([res.json().catch(() => undefined), stopped])
+    } catch {
+      if (signal?.aborted) throw abortError()
+      return { ok: false, error: clientError(timedOut ? 'timeout' : 'network') }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+    }
+    // 봉투 해석 중 예외(우리 코드 버그·뜻밖의 모양)는 연결 실패가 아니라 읽지 못한 응답이다.
+    try {
+      return fromEnvelope(status, body)
+    } catch {
+      return badResponse(status)
+    }
+  }
+
+  // 조건 넓히기 칩의 후보 수. 후보 수(meta.candidates)는 limit와 상관없으므로 목록은 하나만 받는다.
+  async function countCandidates(request: AreaRequest, signal?: AbortSignal): Promise<number> {
+    const res = await recommend({ ...request, limit: 1 }, signal)
+    if (!res.ok) throw new Error(res.error.message)
+    return res.meta.candidates
+  }
+
+  return { isSample: false, recommend, countCandidates }
+}

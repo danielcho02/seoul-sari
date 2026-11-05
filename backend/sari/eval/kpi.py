@@ -22,6 +22,7 @@ from sari.eval.protocol import COMMUTE_DAYS, Settings
 from sari.recommend import MIN_BUDGET_SHARE, RentFacts
 
 ARMS = ("engine", *BASELINES)
+CONDITIONS = ("deposit", "rent", "commute", "area")  # Outcome.met 순서
 WON_PER_MAN = 10_000
 
 
@@ -185,6 +186,15 @@ def _baseline_nonempty(results: Sequence[PersonaResult], s: Settings) -> dict[st
     return out
 
 
+def _engine_conditions(results: Sequence[PersonaResult], s: Settings) -> dict[str, Any]:
+    """엔진 1위의 조건별 충족 비율(빈 추천은 미충족). 참가자 KPI 3 판정 옆에 놓는다(계획서 3.3)."""
+    picks = [r.arms["engine"] for r in results]
+    return {
+        c: _stat([float(o is not None and o.met[i]) for o in picks], s)
+        for i, c in enumerate(CONDITIONS)
+    }
+
+
 def _judge(stat: Mapping[str, Any], rule: Callable[[list[float]], bool]) -> bool | None:
     return None if stat["ci"] is None else rule(stat["ci"])
 
@@ -231,7 +241,7 @@ def _settings_echo(s: Settings) -> dict[str, Any]:
 
 def summarize(results: Sequence[PersonaResult], s: Settings) -> dict[str, Any]:
     """JSON으로 그대로 쓸 수 있는 요약. rone = 기준 시나리오, legal_cap = 전환율 민감도,
-    baseline_nonempty = 빈 기준선을 뺀 민감도."""
+    baseline_nonempty = 빈 기준선을 뺀 민감도, engine_conditions = 엔진 1위의 조건별 충족 비율."""
     if not results:
         raise ValueError("요약할 페르소나 결과가 없다")
     rone = _scenario(results, s, cap=False)
@@ -243,6 +253,7 @@ def summarize(results: Sequence[PersonaResult], s: Settings) -> dict[str, Any]:
         "rone": rone,
         "legal_cap": _scenario(results, s, cap=True),
         "baseline_nonempty": _baseline_nonempty(results, s),
+        "engine_conditions": _engine_conditions(results, s),
         "decisions": _decisions(rone, s, empty / len(results), baseline_empty),
         "settings": _settings_echo(s),
     }
