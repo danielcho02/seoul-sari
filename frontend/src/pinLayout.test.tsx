@@ -120,3 +120,16 @@ describe('pin layout at a distance', () => {
     expect(screen.getByRole('list', { name: '건물 핀' })).toBeInTheDocument()
   })
 })
+
+describe('station labels under the pins (QA Q5)', () => {
+  it('drops a station name that a pin covers and keeps the open ones', async () => {
+    const user = userEvent.setup()
+    const rail = await searchWide(user)
+    expect(rail[0]).toHaveAccessibleName(/낙성대동/)
+    await user.click(rail[0])
+    await screen.findByRole('list', { name: '건물 후보 목록' })
+    // 이 보기에서는 핀이 낙성대역 이름표를 덮는다. 덮는 자리를 지도에서 StationLabels로 넘기지 않으면 둘 다 보인다.
+    const labels = Array.from(document.querySelectorAll('.station-label'), (t) => t.textContent)
+    expect(labels).toEqual(['서울대입구'])
+  })
+})
