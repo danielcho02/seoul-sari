@@ -49,7 +49,7 @@
 | RED 리뷰 | `eea3af9` | 9개 실패(위 리뷰 표) |
 | GREEN 리뷰 | `7c75425` | 41개 파일 527개 통과(이 실행에서는 타이밍 테스트도 통과). `attachPointers`는 `clickGuard`로 나눠 50줄 이하 |
 | RED santa 2 | `d739443` | 2개 실패(Ctrl+마우스 휠이 지도 4.5배·브라우저 확대 막음, 펜 오른쪽 버튼으로 끌림) |
-| GREEN santa 2 | (아래 커밋) | 41개 파일 529개 모두 통과. 모바일 `touch-action: pan-y`·초점 outline·`user-select` 는 브라우저 계산된 스타일로 확인 |
+| GREEN santa 2 | `80c647c` | 41개 파일 529개 모두 통과. 모바일 `touch-action: pan-y`·초점 outline·`user-select` 는 브라우저 계산된 스타일로 확인 |
 
 ## 리뷰
 
