@@ -245,13 +245,20 @@ describe('useMapCamera', () => {
   it('tweens to a new focus when motion is allowed, and a gesture during the tween wins', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
     let now = 0
-    const frames: FrameRequestCallback[] = []
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
-    vi.stubGlobal('cancelAnimationFrame', () => {})
+    // 브라우저처럼 취소한 프레임은 부르지 않는다.
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.set(nextId, cb)
+      return nextId++
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
     vi.spyOn(performance, 'now').mockImplementation(() => now)
     const step = (ms: number) => act(() => {
       now += ms
-      frames.splice(0).forEach((cb) => cb(now))
+      const due = [...frames.values()]
+      frames.clear()
+      due.forEach((cb) => cb(now))
     })
     try {
       const { result, rerender } = setup()

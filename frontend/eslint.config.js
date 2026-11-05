@@ -23,8 +23,8 @@ export default defineConfig([
       globals: globals.browser,
     },
     rules: {
-      // 지도(role="application")는 방향키·+/−를 받는 위젯이라 Tab으로 닿아야 한다. 기본값(tabpanel)에 더한다.
-      'jsx-a11y-x/no-noninteractive-tabindex': ['error', { tags: [], roles: ['tabpanel', 'application'], allowExpressionValues: true }],
+      // 지도 영역(role="region")은 방향키·+/−를 받으므로 Tab으로 닿아야 한다(스크롤 영역처럼). 기본값(tabpanel)에 더한다.
+      'jsx-a11y-x/no-noninteractive-tabindex': ['error', { tags: [], roles: ['tabpanel', 'region'], allowExpressionValues: true }],
     },
   },
 ])
