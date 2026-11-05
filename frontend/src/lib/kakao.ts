@@ -43,8 +43,6 @@ export interface KakaoCustomOverlayOptions {
   map?: unknown
   position: KakaoLatLng
   content: HTMLElement
-  yAnchor?: number
-  zIndex?: number
 }
 
 export interface KakaoCustomOverlay {

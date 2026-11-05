@@ -127,11 +127,11 @@ function useBuildingOverlays(drawn: { sdk: KakaoSdk; map: unknown } | null, pins
     for (const pin of JSON.parse(pinsKey) as BuildingPin[]) {
       const button = document.createElement('button')
       button.type = 'button'
-      button.className = 'building-pin'
+      button.className = 'building-pin is-overlay'
       button.textContent = String(pin.rank)
       button.setAttribute('aria-label', pin.label)
       button.addEventListener('click', () => pick.current(pin.id))
-      overlays.push(new maps.CustomOverlay({ map: drawn.map, position: new maps.LatLng(pin.lat, pin.lng), content: button, yAnchor: 1 }))
+      overlays.push(new maps.CustomOverlay({ map: drawn.map, position: new maps.LatLng(pin.lat, pin.lng), content: button }))
       made.set(pin.id, button)
     }
     buttons.current = made
