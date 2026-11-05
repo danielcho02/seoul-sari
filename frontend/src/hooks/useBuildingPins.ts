@@ -1,22 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
-import { SEOUL_BBOX } from '../api/mockClient'
 import type { Building, LatLng } from '../api/types'
 import type { BuildingPin } from '../lib/buildings'
 import { kakaoJsKey, loadKakao, type KakaoSdk } from '../lib/kakao'
+import { inSeoul } from '../lib/seoul'
 
 type Geocoder = InstanceType<KakaoSdk['maps']['services']['Geocoder']>
 
-// 서울 밖으로 찍힌 결과(동명 지번 등)는 핀으로 쓰지 않는다.
-const inSeoul = ({ lat, lng }: LatLng) => lat >= SEOUL_BBOX[0] && lat <= SEOUL_BBOX[1] && lng >= SEOUL_BBOX[2] && lng <= SEOUL_BBOX[3]
+// 지오코더가 이 시간 안에 답하지 않으면 그 주소는 일시 실패로 보고 다음 주소로 넘어간다.
+export const GEOCODE_TIMEOUT_MS = 5_000
 
-function geocode(sdk: KakaoSdk, geocoder: Geocoder, address: string): Promise<LatLng | null> {
-  return new Promise((resolve) =>
+// 찾음(자리) · 없음(null, ZERO_RESULT·서울 밖·숫자 아님: 다시 묻지 않는다) · 'error'(일시 실패·응답 없음: 다음에 다시 묻는다).
+type Answer = LatLng | null | 'error'
+
+const usable = (at: LatLng) => Number.isFinite(at.lat) && Number.isFinite(at.lng) && inSeoul(at)
+
+function geocode(sdk: KakaoSdk, geocoder: Geocoder, address: string): Promise<Answer> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('error'), GEOCODE_TIMEOUT_MS)
     geocoder.addressSearch(address, (result, status) => {
-      const first = status === sdk.maps.services.Status.OK ? result[0] : undefined
+      clearTimeout(timer)
+      const { Status } = sdk.maps.services
+      if (status === Status.ERROR) return resolve('error')
+      const first = status === Status.OK ? result[0] : undefined
       const at = first ? { lat: Number(first.y), lng: Number(first.x) } : null
-      resolve(at && Number.isFinite(at.lat) && Number.isFinite(at.lng) && inSeoul(at) ? at : null)
-    }),
-  )
+      resolve(at && usable(at) ? at : null)
+    })
+  })
 }
 
 // 동 상세 건물의 지도 핀(S6b 요구 5).
@@ -25,9 +34,10 @@ function geocode(sdk: KakaoSdk, geocoder: Geocoder, address: string): Promise<La
 // 키가 없거나 SDK·지오코딩이 실패하면 핀 없이 목록에만 둔다(missing).
 export function useBuildingPins(buildings: readonly Building[] | null) {
   const key = kakaoJsKey()
-  // 건물 id → 찾은 자리(null = 찾지 못함). 같은 건물은 다시 묻지 않는다.
+  // 건물 id → 찾은 자리(null = 없음). 같은 건물은 다시 묻지 않는다. 일시 실패(failed)는 기억하지 않아 다음에 다시 묻는다.
   const cache = useRef(new Map<string, LatLng | null>())
   const [found, setFound] = useState<ReadonlyMap<string, LatLng | null>>(() => new Map())
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
   const todo = (buildings ?? []).filter((b) => !b.location).map((b) => [b.building_id, b.address] as const)
   const todoKey = JSON.stringify(todo)
 
@@ -36,10 +46,10 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
     if (!key || !items.length) return
     let stopped = false
     const publish = () => !stopped && setFound(new Map(cache.current))
-    const giveUp = () => {
-      for (const [id] of items) if (!cache.current.has(id)) cache.current.set(id, null)
-      publish()
-    }
+    const mark = (id: string, isFailed: boolean) =>
+      setFailed((s) => (s.has(id) === isFailed ? s : isFailed ? new Set([...s, id]) : new Set([...s].filter((x) => x !== id))))
+    // SDK를 못 불러오면 이번에는 모두 핀 없이 둔다(일시 실패라 다음에 다시 시도한다).
+    const giveUp = () => items.forEach(([id]) => mark(id, true))
     loadKakao(key)
       .then(async (sdk) => {
         const geocoder = new sdk.maps.services.Geocoder()
@@ -48,7 +58,12 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
           if (stopped) return
           const at = await geocode(sdk, geocoder, address)
           if (stopped) return
+          if (at === 'error') {
+            mark(id, true)
+            continue
+          }
           cache.current.set(id, at)
+          mark(id, false)
           publish()
         }
       })
@@ -59,10 +74,14 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
   }, [key, todoKey])
 
   const all = buildings ?? []
+  // 저장 좌표도 서울 밖이거나 숫자가 아니면 찍지 않는다.
+  const placeOf = (b: Building) => (b.location ? (usable(b.location) ? b.location : null) : found.get(b.building_id))
   const pins: BuildingPin[] = all.flatMap((b) => {
-    const at = b.location ?? found.get(b.building_id)
+    const at = placeOf(b)
     return at ? [{ id: b.building_id, rank: b.rank, label: `${b.rank}위 ${b.name}`, lat: at.lat, lng: at.lng }] : []
   })
-  const missing = new Set(all.filter((b) => !b.location && (!key || found.get(b.building_id) === null)).map((b) => b.building_id))
+  const isMissing = (b: Building) =>
+    b.location ? placeOf(b) === null : !key || found.get(b.building_id) === null || (failed.has(b.building_id) && !found.has(b.building_id))
+  const missing = new Set(all.filter(isMissing).map((b) => b.building_id))
   return { pins, missing }
 }
