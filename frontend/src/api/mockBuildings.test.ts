@@ -54,7 +54,9 @@ describe('mock building fixtures cover every case the screen draws', () => {
   })
 
   it('names the area-band step for large flats, where only apartments have stats', () => {
-    expect(dongsOf({ ...WIDE, area_band: 'gt60' }).every((d) => d.shortage_reason === 'FEW_IN_AREA_BAND')).toBe(true)
+    const reasons = dongsOf({ ...WIDE, area_band: 'gt60' }).map((d) => d.shortage_reason)
+    // 건물이 원래 3개뿐인 동은 그 앞 단계(FEW_BUILDINGS)에서 이미 모자라다.
+    expect(new Set(reasons)).toEqual(new Set(['FEW_IN_AREA_BAND', 'FEW_BUILDINGS']))
   })
 
   it('says NO_BUILDING_TYPE and dong-only when only detached houses are asked for', () => {

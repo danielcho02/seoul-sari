@@ -1,4 +1,4 @@
-import type { AreaBand, AreaRequest, Weights } from '../api/types'
+import type { AreaBand, AreaRequest, BuildingRequest, Weights } from '../api/types'
 import { normalizeWeights } from './weights'
 
 // 목적지는 화면 상태와 요청 본문에만 둔다(데이터 규칙 1). label은 화면 표시용이라 요청에 넣지 않는다.
@@ -76,6 +76,12 @@ export function toRequest(values: FormValues): AreaRequest {
     housing_types: ['apartment', 'officetel', 'rowhouse', 'detached'],
     limit: 10,
   }
+}
+
+// 건물 요청 = 결과를 낸 지역 요청 + 대상 동(순위 순, 최대 10개) + 건축연도 하한(값이 있을 때만 보낸다).
+// limit은 지역 요청 그대로이고 건물 API에서는 동마다 돌려줄 건물 수다.
+export function toBuildingRequest(area: AreaRequest, admCd10s: readonly string[], minBuildYear: number | null): BuildingRequest {
+  return { ...area, adm_cd10s: [...admCd10s], ...(minBuildYear === null ? {} : { min_build_year: minBuildYear }) }
 }
 
 // 422 응답의 fields(입력 경로)를 그 값을 만든 칸에 돌려준다. 폼이 고칠 수 없는 경로(limit·mode·housing_types·body 등)는

@@ -1,10 +1,11 @@
-import { badResponse, clientError, fromEnvelope } from './envelope'
-import type { AreaClient, AreaRequest, AreaResult } from './types'
+import { badResponse, clientError, fromBuildingEnvelope, fromEnvelope } from './envelope'
+import type { AreaClient, AreaRequest, AreaResult, BuildingRequest, BuildingResult, FailedResult } from './types'
 
-// S4 추천 API(POST /v1/recommendations/areas)를 부르는 실제 클라이언트. 목업(mockClient)과 같은 AreaClient다.
-// 목적지 좌표는 요청 본문에만 싣는다. URL·저장소·로그에는 남기지 않는다(데이터 규칙 1).
+// S4 지역 추천(POST /v1/recommendations/areas)·S6b 건물 추천(POST /v1/recommendations/buildings)을 부르는 실제 클라이언트.
+// 목업(mockClient)과 같은 AreaClient다. 목적지 좌표는 요청 본문에만 싣는다. URL·저장소·로그에는 남기지 않는다(데이터 규칙 1).
 
 export const AREAS_PATH = '/v1/recommendations/areas'
+export const BUILDINGS_PATH = '/v1/recommendations/buildings'
 // API Lambda 제한시간 15초(infra/template.yaml)보다 조금 길게 잡아, 서버가 먼저 끊고 오류 응답을 보낼 기회를 준다.
 export const REQUEST_TIMEOUT_MS = 16_000
 
@@ -21,9 +22,10 @@ interface Options {
 const abortError = () => new DOMException('요청이 취소되었습니다.', 'AbortError')
 
 export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS, fetch: doFetch }: Options = {}): AreaClient {
-  const url = `${baseUrl.replace(/\/+$/, '')}${AREAS_PATH}`
+  const base = baseUrl.replace(/\/+$/, '')
 
-  async function recommend(request: AreaRequest, signal?: AbortSignal): Promise<AreaResult> {
+  // 두 엔드포인트가 같이 쓰는 POST. read가 봉투를 결과로 바꾼다.
+  async function post<R>(path: string, request: AreaRequest | BuildingRequest, read: (status: number, body: unknown) => R, signal?: AbortSignal): Promise<R | FailedResult> {
     if (signal?.aborted) throw abortError()
     // 호출한 쪽의 취소와 시간 제한을 한 신호로 묶는다. 둘 중 무엇으로 끝났는지는 timedOut으로 가른다.
     const controller = new AbortController()
@@ -45,7 +47,7 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     // 응답 받기·본문 읽기만 감싼다. 여기서 난 예외만 연결 실패·시간 초과다.
     try {
       const res = await Promise.race([
-        (doFetch ?? globalThis.fetch)(url, {
+        (doFetch ?? globalThis.fetch)(`${base}${path}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(request),
@@ -66,11 +68,15 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     }
     // 봉투 해석 중 예외(우리 코드 버그·뜻밖의 모양)는 연결 실패가 아니라 읽지 못한 응답이다.
     try {
-      return fromEnvelope(status, body)
+      return read(status, body)
     } catch {
       return badResponse(status)
     }
   }
+
+  const recommend = (request: AreaRequest, signal?: AbortSignal): Promise<AreaResult> => post(AREAS_PATH, request, fromEnvelope, signal)
+  const recommendBuildings = (request: BuildingRequest, signal?: AbortSignal): Promise<BuildingResult> =>
+    post(BUILDINGS_PATH, request, fromBuildingEnvelope, signal)
 
   // 조건 넓히기 칩의 후보 수. 후보 수(meta.candidates)는 limit와 상관없으므로 목록은 하나만 받는다.
   async function countCandidates(request: AreaRequest, signal?: AbortSignal): Promise<number> {
@@ -79,5 +85,5 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     return res.meta.candidates
   }
 
-  return { isSample: false, recommend, countCandidates }
+  return { isSample: false, recommend, countCandidates, recommendBuildings }
 }

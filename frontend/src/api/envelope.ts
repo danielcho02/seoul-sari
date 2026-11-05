@@ -1,4 +1,7 @@
-import { ERROR_CODES, type ApiError, type AreaResponse, type AreaResult, type ErrorCode } from './types'
+import { ERROR_CODES, type ApiError, type AreaResponse, type AreaResult, type BuildingResponse, type BuildingResult, type ErrorBody, type ErrorCode, type FailedResult } from './types'
+
+type AreaEnvelope = Extract<AreaResponse, { success: true }>
+type BuildingEnvelope = Extract<BuildingResponse, { success: true }>
 
 // 응답 본문을 화면이 쓰는 결과로 바꾼다. 실제 클라이언트와 목업이 같은 길을 지나게 해 화면 테스트가 둘 다를 덮는다.
 // 형태는 최소한만 본다(성공 여부·목록·메타, 오류 코드·문구·필드). 필드 하나하나는 contract.test.ts가 계약으로 검사한다.
@@ -16,20 +19,30 @@ const isErrorCode = (v: unknown): v is ErrorCode => (ERROR_CODES as readonly unk
 
 // 화면이 꼭 읽는 칸만 확인한다: 동마다 코드·순위, 메타의 후보 수·통근 요약.
 const isArea = (v: unknown) => isObject(v) && typeof v.adm_cd10 === 'string' && typeof v.rank === 'number'
+const isAreaSuccess = (body: Record<string, unknown>) =>
+  isObject(body.data) &&
+  Array.isArray(body.data.areas) &&
+  body.data.areas.every(isArea) &&
+  isObject(body.meta) &&
+  typeof body.meta.candidates === 'number' &&
+  isObject(body.meta.commute)
 
-function isEnvelope(body: unknown): body is AreaResponse {
-  if (!isObject(body)) return false
-  if (body.success === true)
-    return (
-      isObject(body.data) &&
-      Array.isArray(body.data.areas) &&
-      body.data.areas.every(isArea) &&
-      isObject(body.meta) &&
-      typeof body.meta.candidates === 'number' &&
-      isObject(body.meta.commute)
-    )
-  if (body.success !== false || !isObject(body.error)) return false
-  const { code, message, fields } = body.error
+// 건물 응답: 동마다 코드·퍼널·건물 목록, 건물마다 id·순위·주소, 메타의 후보 수·기준 수·출처.
+const isBuilding = (v: unknown) => isObject(v) && typeof v.building_id === 'string' && typeof v.rank === 'number' && typeof v.address === 'string'
+const isBuildingDong = (v: unknown) =>
+  isObject(v) && typeof v.adm_cd10 === 'string' && isObject(v.funnel) && Array.isArray(v.buildings) && v.buildings.every(isBuilding)
+const isBuildingSuccess = (body: Record<string, unknown>) =>
+  isObject(body.data) &&
+  Array.isArray(body.data.dongs) &&
+  body.data.dongs.every(isBuildingDong) &&
+  isObject(body.meta) &&
+  typeof body.meta.candidates === 'number' &&
+  typeof body.meta.min_candidates === 'number' &&
+  isObject(body.meta.sources)
+
+function isErrorBody(error: unknown): error is ErrorBody {
+  if (!isObject(error)) return false
+  const { code, message, fields } = error
   return isErrorCode(code) && typeof message === 'string' && Array.isArray(fields) && fields.every((f) => typeof f === 'string')
 }
 
@@ -38,18 +51,29 @@ export function clientError(kind: 'timeout' | 'network'): ApiError {
 }
 
 // 봉투가 아니거나 읽다가 깨진 응답. 429(API Gateway 스로틀)는 따로 말한다.
-export function badResponse(status: number): AreaResult {
+export function badResponse(status: number): FailedResult {
   const message = status === 429 ? CLIENT_MESSAGES.throttled : CLIENT_MESSAGES.badResponse
   return { ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status, message, fields: [] } }
 }
 
-// status: HTTP 상태. body: JSON으로 읽은 본문(읽지 못했으면 undefined).
-export function fromEnvelope(status: number, body: unknown): AreaResult {
+// 두 엔드포인트가 같이 쓰는 봉투 읽기. 성공 봉투는 2xx에서만, 오류 봉투는 2xx가 아닐 때만 믿는다.
+function readEnvelope<T>(status: number, body: unknown, isSuccess: (body: Record<string, unknown>) => boolean): { ok: true; body: T } | FailedResult {
   const ok = status >= 200 && status < 300
-  // 성공 봉투는 2xx에서만, 오류 봉투는 2xx가 아닐 때만 믿는다.
-  if (!isEnvelope(body) || body.success !== ok) return badResponse(status)
-  if (body.success) return { ok: true, areas: body.data.areas, meta: body.meta }
+  if (!isObject(body)) return badResponse(status)
+  if (body.success === true) return ok && isSuccess(body) ? { ok: true, body: body as T } : badResponse(status)
+  if (body.success !== false || ok || !isErrorBody(body.error)) return badResponse(status)
   const { code, message, fields } = body.error
   const kind = status === 422 || code === 'VALIDATION_ERROR' ? 'validation' : 'server'
   return { ok: false, error: { kind, code, status, message, fields } }
+}
+
+// status: HTTP 상태. body: JSON으로 읽은 본문(읽지 못했으면 undefined).
+export function fromEnvelope(status: number, body: unknown): AreaResult {
+  const res = readEnvelope<AreaEnvelope>(status, body, isAreaSuccess)
+  return res.ok ? { ok: true, areas: res.body.data.areas, meta: res.body.meta } : res
+}
+
+export function fromBuildingEnvelope(status: number, body: unknown): BuildingResult {
+  const res = readEnvelope<BuildingEnvelope>(status, body, isBuildingSuccess)
+  return res.ok ? { ok: true, dongs: res.body.data.dongs, meta: res.body.meta } : res
 }
