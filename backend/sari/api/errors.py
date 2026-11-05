@@ -30,11 +30,26 @@ MAX_BODY_BYTES = 4096
 
 
 class AppError(Exception):
-    def __init__(self, status: int, code: ErrorCode, message: str = RETRY_MESSAGE) -> None:
+    def __init__(
+        self,
+        status: int,
+        code: ErrorCode,
+        message: str = RETRY_MESSAGE,
+        fields: list[str] | None = None,
+    ) -> None:
         super().__init__(code)
         self.status = status
         self.code: ErrorCode = code
         self.message = message
+        self.fields = (fields or [])[:MAX_ERROR_FIELDS]
+
+
+VALIDATION_MESSAGE = "입력값을 확인해 주세요."
+
+
+def validation_error(fields: list[str]) -> AppError:
+    """DB를 봐야 아는 입력 오류(모르는 행정동 코드 등)도 Pydantic 검증 실패와 같은 422 봉투로."""
+    return AppError(422, "VALIDATION_ERROR", VALIDATION_MESSAGE, fields)
 
 
 def error_response(
@@ -74,7 +89,7 @@ def _field(error: Any) -> str:
 async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     # 입력값과 Pydantic 메시지는 돌려주지 않는다. 필드 경로만 준다.
     fields = sorted({_field(e) for e in exc.errors()})[:MAX_ERROR_FIELDS]
-    return error_response(422, "VALIDATION_ERROR", "입력값을 확인해 주세요.", fields)
+    return error_response(422, "VALIDATION_ERROR", VALIDATION_MESSAGE, fields)
 
 
 _HTTP_CODES: dict[int, tuple[ErrorCode, str]] = {
@@ -90,7 +105,7 @@ async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResp
 
 
 async def _app_error(request: Request, exc: AppError) -> JSONResponse:
-    return error_response(exc.status, exc.code, exc.message)
+    return error_response(exc.status, exc.code, exc.message, exc.fields)
 
 
 async def _db_error(request: Request, exc: psycopg.Error) -> JSONResponse:
