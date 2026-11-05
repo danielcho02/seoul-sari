@@ -38,7 +38,7 @@ async function search(user: UserEvent) {
 }
 
 const viewBox = () => (screen.getByRole('img', { name: '서울 행정동 지도' }).getAttribute('viewBox') ?? '').split(' ').map(Number)
-const mapRegion = () => screen.getByRole('application', { name: /지도 — 방향키로 이동/ })
+const mapRegion = () => screen.getByRole('region', { name: '지도' })
 
 describe('map camera in the app', () => {
   it('zooms with the + and − buttons', async () => {
@@ -83,6 +83,31 @@ describe('map camera in the app', () => {
     // 위치 줄: 서울특별시 · 구 · 동 · 역 차례
     await user.click(within(screen.getByRole('group', { name: '지도 범위' })).getAllByRole('button')[2])
     expect(viewBox()).not.toEqual(moved)
+  })
+
+  // 리뷰(santa C): 새 검색은 직접 움직인 보기를 버리고 결과 범위로 다시 맞춘다.
+  it('refits on a new search', async () => {
+    const user = userEvent.setup()
+    await search(user)
+    const fitted = viewBox()
+    await user.click(screen.getByRole('button', { name: '지도 확대' }))
+    expect(viewBox()).not.toEqual(fitted)
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기/ }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
+    await user.clear(rent)
+    await user.type(rent, '61')
+    await within(sheet).findByRole('textbox', { name: '최대 월세 (만원)' })
+    await new Promise((r) => setTimeout(r, 400))
+    expect(viewBox()).toEqual(fitted)
+  })
+
+  it('names the map region and describes its keys separately (screen readers keep browse mode)', async () => {
+    const user = userEvent.setup()
+    await search(user)
+    const region = screen.getByRole('region', { name: '지도' })
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(region).toHaveAccessibleDescription(/방향키로 이동/)
   })
 
   it('shows Seoul large at the 서울 level even with the detail open on a wide screen (QA Q2)', async () => {

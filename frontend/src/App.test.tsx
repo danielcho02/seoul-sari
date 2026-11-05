@@ -669,7 +669,7 @@ describe('keyboard flow', () => {
     expect(screen.getByRole('combobox', { name: '정렬' })).toHaveFocus()
     // 지도 자체가 한 번 Tab에 걸린다(방향키로 이동, +/−로 확대). 그다음이 핀이다.
     await user.tab()
-    expect(screen.getByRole('application', { name: /^지도 —/ })).toHaveFocus()
+    expect(screen.getByRole('region', { name: '지도' })).toHaveFocus()
     await user.tab()
     const first = pin(/^1위 관악구 낙성대동,/)
     expect(first).toHaveFocus()

@@ -17,9 +17,11 @@ beforeEach(() => {
 })
 afterEach(() => frame.remove())
 
-function pointer(type: string, x: number, y: number, id = 1, target: Element = frame) {
-  const e = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true, button: 0 })
+function pointer(type: string, x: number, y: number, id = 1, target: Element = frame, extra: { button?: number; buttons?: number; pointerType?: string; detail?: number } = {}) {
+  const pressed = type === 'pointerdown' || type === 'pointermove'
+  const e = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true, button: extra.button ?? 0, buttons: extra.buttons ?? (pressed ? 1 : 0), detail: extra.detail ?? 1 })
   Object.defineProperty(e, 'pointerId', { value: id })
+  Object.defineProperty(e, 'pointerType', { value: extra.pointerType ?? 'touch' })
   act(() => {
     target.dispatchEvent(e)
   })
@@ -159,6 +161,75 @@ describe('useMapCamera', () => {
     expect(result.current.moved).toBe(false)
   })
 
+  // 리뷰(React HIGH 1·santa B·C): 브라우저 단축키와 안쪽 버튼의 키를 가로채지 않는다.
+  it('leaves browser shortcuts and keys aimed at controls inside the map alone', () => {
+    const { result } = setup()
+    const key = (init: KeyboardEventInit, target: Element = frame) => {
+      const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+      act(() => {
+        target.dispatchEvent(e)
+      })
+      return e
+    }
+    expect(key({ key: '=', ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(key({ key: '-', metaKey: true }).defaultPrevented).toBe(false)
+    expect(key({ key: 'ArrowLeft', altKey: true }).defaultPrevented).toBe(false)
+    const pin = document.createElement('button')
+    frame.append(pin)
+    expect(key({ key: 'ArrowRight' }, pin).defaultPrevented).toBe(false)
+    expect(result.current.moved).toBe(false)
+  })
+
+  // 리뷰(santa B): 오른쪽 버튼으로는 끌지 않고, 놓친 pointerup 뒤 버튼 없이 움직이는 마우스는 지도를 끌지 않는다.
+  it('pans only with the primary button and forgets a mouse whose button is no longer held', () => {
+    const { result } = setup()
+    pointer('pointerdown', 100, 50, 1, frame, { button: 2, buttons: 2, pointerType: 'mouse' })
+    pointer('pointermove', 160, 50, 1, frame, { buttons: 2, pointerType: 'mouse' })
+    expect(result.current.moved).toBe(false)
+    pointer('pointerdown', 100, 50, 3, frame, { pointerType: 'mouse' })
+    pointer('pointermove', 160, 50, 3, frame, { buttons: 0, pointerType: 'mouse' })
+    expect(result.current.moved).toBe(false)
+  })
+
+  // 리뷰(React MEDIUM 5·santa B): 끌기 뒤 click이 오지 않았어도 키보드 Enter의 click(detail 0)은 막지 않는다.
+  it('never swallows a keyboard click after a drag', () => {
+    setup()
+    const pin = document.createElement('button')
+    frame.append(pin)
+    const onClick = vi.fn()
+    pin.addEventListener('click', onClick)
+    pointer('pointerdown', 100, 50, 1, pin)
+    pointer('pointermove', 160, 50, 1, pin)
+    pointer('pointerup', 160, 50, 1, pin)
+    pointer('click', 0, 0, 1, pin, { detail: 0 })
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
+  // 리뷰(React MEDIUM 3): 두 손가락이 같은 점에서 시작해도 viewBox가 NaN이 되지 않는다.
+  it('stays finite when a pinch starts with both fingers on the same point', () => {
+    const { result } = setup()
+    pointer('pointerdown', 100, 50, 1)
+    pointer('pointerdown', 100, 50, 2)
+    pointer('pointermove', 80, 50, 1)
+    pointer('pointermove', 120, 50, 2)
+    expect(result.current.vb.every(Number.isFinite)).toBe(true)
+  })
+
+  // 리뷰(React MEDIUM 4): 가로 스와이프(deltaY 0)는 지도를 움직인 것으로 치지 않고, 트랙패드 두 손가락(ctrl+휠)은 더 크게 확대한다.
+  it('ignores a zero wheel delta and zooms trackpad pinches (ctrl + wheel) faster', () => {
+    const { result } = setup()
+    const wheel = (init: WheelEventInit) => act(() => {
+      frame.dispatchEvent(new WheelEvent('wheel', { clientX: 100, clientY: 50, bubbles: true, cancelable: true, ...init }))
+    })
+    wheel({ deltaY: 0, deltaX: 30 })
+    expect(result.current.moved).toBe(false)
+    wheel({ deltaY: -10 })
+    const plain = 100 / result.current.vb[2]
+    act(() => result.current.zoomBy(1 / plain))
+    wheel({ deltaY: -10, ctrlKey: true })
+    expect(100 / result.current.vb[2]).toBeGreaterThan(plain)
+  })
+
   it('never lets the map leave the view (clamped by the limits)', () => {
     const { result } = setup()
     pointer('pointerdown', 0, 50)
@@ -168,6 +239,36 @@ describe('useMapCamera', () => {
     expect(x + w / 2).toBeGreaterThanOrEqual(0)
     act(() => result.current.zoomBy(1000))
     expect(result.current.vb[2]).toBe(LIMITS.minW)
+  })
+
+  // 리뷰(React MEDIUM 6·santa B·C): 움직임을 허용하면 포커스는 트윈으로 가고, 그 사이 사용자가 움직이면 트윈이 그 보기를 덮지 않는다.
+  it('tweens to a new focus when motion is allowed, and a gesture during the tween wins', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    let now = 0
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const step = (ms: number) => act(() => {
+      now += ms
+      frames.splice(0).forEach((cb) => cb(now))
+    })
+    try {
+      const { result, rerender } = setup()
+      rerender({ target: [50, 25, 50, 25], refocusKey: 0 })
+      expect(result.current.vb).toEqual(TARGET)
+      step(60)
+      const mid = result.current.vb[0]
+      expect(mid).toBeGreaterThan(0)
+      expect(mid).toBeLessThan(50)
+      act(() => result.current.zoomBy(2))
+      const mine = result.current.vb
+      step(500)
+      expect(result.current.vb).toEqual(mine)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
   })
 
   it('does nothing before the map has a size', () => {
