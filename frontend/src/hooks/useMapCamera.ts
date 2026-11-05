@@ -138,6 +138,8 @@ function attachPointers(el: HTMLElement, move: Move) {
     start = { points: [...down.values()], at: null }
   }
   const onDown = (e: PointerEvent) => {
+    // 새 손짓이 시작되면 지난 끌기의 클릭 막기는 끝난다(끌기 뒤 click이 오지 않는 브라우저가 있다).
+    if (down.size === 0) swallowClick = false
     down.set(e.pointerId, pointOf(el, e))
     dragging = false
     restart()
