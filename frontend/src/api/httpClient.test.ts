@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as envelopeModule from './envelope'
-import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
+import { INITIAL_FORM, PRESET_DESTINATIONS, toBuildingRequest, toRequest } from '../lib/form'
 import { createHttpClient, REQUEST_TIMEOUT_MS } from './httpClient'
-import { recommendNow, VALIDATION_ERROR_FIXTURE } from './mockClient'
+import { recommendBuildingsNow, recommendNow, VALIDATION_ERROR_FIXTURE } from './mockClient'
 import type { AreaRequest, AreaResponse } from './types'
 
 // 실제 API 클라이언트(S5b). fetch는 vi.fn 스텁이다(MSW는 의존성에 없다).
@@ -245,5 +245,58 @@ describe('createHttpClient — countCandidates', () => {
   it('passes the caller signal through', async () => {
     const { api } = client(hangingFetch)
     await expect(api.countCandidates(P1, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+// S6b 건물 추천. 지역과 같은 봉투·시간 제한·취소 규칙을 쓰고, 성공 봉투는 건물 응답의 모양으로 따로 본다.
+describe('createHttpClient — buildings', () => {
+  const BUILDINGS = '/v1/recommendations/buildings'
+  const B1 = toBuildingRequest(P1, ['1162059500', '1162057500'], 2010)
+
+  it('POSTs the building request to /v1/recommendations/buildings and returns dongs and meta', async () => {
+    const body = recommendBuildingsNow(B1)
+    if (!body.success) throw new Error('목업이 실패했다')
+    const { fetch, api } = client(envelope(200, body), 'https://api.example.test')
+    expect(await api.recommendBuildings(B1)).toEqual({ ok: true, dongs: body.data.dongs, meta: body.meta })
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`https://api.example.test${BUILDINGS}`)
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('omit')
+    expect(JSON.parse(init.body as string)).toEqual(B1)
+  })
+
+  it('keeps the field paths of a 422 (adm_cd10s position, min_build_year)', async () => {
+    const { api } = client(envelope(422, errorEnvelope('VALIDATION_ERROR', '입력값을 확인해 주세요.', ['adm_cd10s.1', 'min_build_year'])))
+    expect(await api.recommendBuildings(B1)).toMatchObject({
+      ok: false,
+      error: { kind: 'validation', status: 422, fields: ['adm_cd10s.1', 'min_build_year'] },
+    })
+  })
+
+  it('says the API is busy on a 429 throttle', async () => {
+    const { api } = client(() => Promise.resolve(new Response('{"message":"Too Many Requests"}', { status: 429 })))
+    expect(await api.recommendBuildings(B1)).toMatchObject({ ok: false, error: { kind: 'server', status: 429, message: expect.stringContaining('요청이 많아') } })
+  })
+
+  it.each([
+    ['an area envelope', JSON.stringify(recommendNow(P1))],
+    ['a success envelope without dongs', '{"success":true,"data":{},"error":null,"meta":{"candidates":0,"min_candidates":5,"sources":{}}}'],
+    ['a dong without buildings', '{"success":true,"data":{"dongs":[{"adm_cd10":"1162059500","funnel":{}}]},"error":null,"meta":{"candidates":0,"min_candidates":5,"sources":{}}}'],
+    ['a building without an id', '{"success":true,"data":{"dongs":[{"adm_cd10":"1162059500","funnel":{},"buildings":[{"rank":1}]}]},"error":null,"meta":{"candidates":0,"min_candidates":5,"sources":{}}}'],
+  ])('treats %s on the building path as a bad response', async (_, text) => {
+    const { api } = client(() => Promise.resolve(new Response(text, { status: 200 })))
+    expect(await api.recommendBuildings(B1)).toMatchObject({ ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status: 200 } })
+  })
+
+  it('times out and honours the caller signal like the area request', async () => {
+    vi.useFakeTimers()
+    const { api } = client(hangingFetch)
+    const pending = api.recommendBuildings(B1)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    expect(await pending).toMatchObject({ ok: false, error: { kind: 'timeout' } })
+    const controller = new AbortController()
+    const cancelled = api.recommendBuildings(B1, controller.signal)
+    controller.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
   })
 })
