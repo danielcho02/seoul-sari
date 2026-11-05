@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
-import { mockClient, recommendNow, SEOUL_BBOX, VALIDATION_ERROR_FIXTURE } from './mockClient'
+import { INITIAL_FORM, PRESET_DESTINATIONS, toBuildingRequest, toRequest } from '../lib/form'
+import { mockClient, recommendBuildingsNow, recommendNow, SEOUL_BBOX, VALIDATION_ERROR_FIXTURE } from './mockClient'
 import specRaw from './openapi.snapshot.json?raw'
-import { ERROR_CODES, LINE_IDS, type AreaRequest, type AreaResponse } from './types'
+import { ERROR_CODES, EXPECTED_SOURCES, FUNNEL_STEPS, LINE_IDS, SHORTAGE_REASONS, type AreaRequest, type AreaResponse, type BuildingRequest, type BuildingResponse } from './types'
 
 // S4 openapi.json 사본으로 목업 응답·오류 본문을 검사한다. 사본은 오케스트레이터가 S4에 맞춰 다시 받는다.
 // shortcut: 쓰는 키워드(type·const·enum·required·properties·additionalProperties·items·anyOf·oneOf·minimum·maximum)만
@@ -12,7 +12,7 @@ const spec: unknown = JSON.parse(specRaw)
 const schemas = (spec as { components: { schemas: Record<string, Schema> } }).components.schemas
 const KNOWN = new Set([
   'type', 'const', 'enum', 'required', 'properties', 'additionalProperties', 'items', 'anyOf', 'oneOf', 'discriminator',
-  'minimum', 'maximum', 'minItems', 'maxItems', 'title', 'description', 'default', '$ref',
+  'minimum', 'maximum', 'minItems', 'maxItems', 'title', 'description', 'default', '$ref', 'pattern',
 ])
 // 이 중 하나는 있어야 값의 형태를 안다. 빈 스키마({})처럼 아무것도 없으면 건너뛰지 않고 실패한다.
 const FORM_KEYS = ['$ref', 'type', 'const', 'enum', 'anyOf', 'oneOf']
@@ -61,6 +61,7 @@ function check(value: unknown, schema: Schema, ctx: Ctx = { schemas, nulls: new 
     if (owner) ctx.nulls.add(owner)
     return []
   }
+  if (typeof value === 'string' && typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) return [`${path}: 형식 아님`]
   if (typeof value === 'number') {
     if (typeof schema.minimum === 'number' && value < schema.minimum) return [`${path}: 최솟값 미만`]
     if (typeof schema.maximum === 'number' && value > schema.maximum) return [`${path}: 최댓값 초과`]
@@ -242,5 +243,81 @@ describe('mock responses against the S4 openapi snapshot', () => {
 
   it('marks itself as sample data', () => {
     expect(mockClient.isSample).toBe(true)
+  })
+})
+
+// S6b 건물 추천. 같은 검사기로 목업 요청·응답을 사본의 BuildingRequest·BuildingEnvelope에 맞춘다.
+const buildingResponses = (spec as { paths: Record<string, { post: { responses: Record<string, { content: { 'application/json': { schema: Schema } } }> } }> })
+  .paths['/v1/recommendations/buildings'].post.responses
+const buildingSchemaFor = (status: string) => buildingResponses[status].content['application/json'].schema
+const codesFor = (req: AreaRequest) => {
+  const res = recommendNow(req)
+  if (!res.success) throw new Error('목업이 실패했다')
+  return res.data.areas.map((a) => a.adm_cd10)
+}
+const WIDE_AREA = { budget: { max_deposit: 50_000, max_rent: 500 }, max_commute_min: 90 }
+const buildingRequests: [string, BuildingRequest][] = requests.slice(0, 3).map(([name, req]) => [name, toBuildingRequest(req, codesFor(req), null)])
+buildingRequests.push(['P1 from 2015', toBuildingRequest(P1, codesFor(P1), 2015)])
+buildingRequests.push(['every building', toBuildingRequest({ ...P1, ...WIDE_AREA }, codesFor({ ...P1, ...WIDE_AREA }), null)])
+buildingRequests.push(['detached only', { ...toBuildingRequest(P1, codesFor(P1), null), housing_types: ['detached'] }])
+
+// 시세·통근·점수·예측이 없는 날의 응답. 계약이 null을 허용하는 나머지 칸을 null로 채운다.
+function sparseBuildings(req: BuildingRequest): BuildingResponse {
+  const res = recommendBuildingsNow(req)
+  if (!res.success) throw new Error('목업이 실패했다')
+  return {
+    ...res,
+    data: {
+      dongs: res.data.dongs.map((d, i) => ({
+        ...d,
+        rent: i === 0 ? null : d.rent,
+        commute: i === 0 ? null : d.commute,
+        buildings: d.buildings.map((b) => ({ ...b, area_m2: null, build_year: null, amenity: { ...b.amenity, counts: { ...b.amenity.counts, clinic: null } } })),
+      })),
+    },
+    meta: {
+      ...res.meta,
+      sources: { ...res.meta.sources, conversion_rate: { as_of: null, stale: true, rate_pct: null }, scores: null, rent_model: null, rent_model_status: 'not_configured' },
+    },
+  }
+}
+
+describe('mock building responses against the S6b openapi snapshot', () => {
+  it.each(buildingRequests)('sends a %s building request the API accepts', (_, req) => {
+    expect(check(req, schemas.BuildingRequest)).toEqual([])
+  })
+
+  it('rejects a malformed dong code with the pattern check', () => {
+    expect(check({ ...buildingRequests[0][1], adm_cd10s: ['x'] }, schemas.BuildingRequest)).toEqual(['$.adm_cd10s[0]: 형식 아님'])
+  })
+
+  it.each(buildingRequests)('returns a %s 200 body that matches BuildingEnvelope', (_, req) => {
+    const res = recommendBuildingsNow(req)
+    expect(res.success).toBe(true)
+    expect(check(res, buildingSchemaFor('200'))).toEqual([])
+  })
+
+  it('returns 422 bodies that match ErrorEnvelope', () => {
+    const base = buildingRequests[0][1]
+    for (const req of [{ ...base, adm_cd10s: [] }, { ...base, adm_cd10s: ['x'] }, { ...base, min_build_year: 1800 }, { ...base, destination: { lat: 35, lng: 129 } }]) {
+      const res = recommendBuildingsNow(req)
+      expect(res.success).toBe(false)
+      expect(check(res, buildingSchemaFor('422'))).toEqual([])
+    }
+  })
+
+  it('keeps the shortage reasons, funnel steps and expected sources in step with the contract', () => {
+    const dong = schemas.BuildingDong.properties as Record<string, Schema>
+    const reasons = ((dong.shortage_reason.anyOf as Schema[]).find((s) => s.enum)?.enum ?? []) as string[]
+    expect([...SHORTAGE_REASONS].sort()).toEqual([...reasons].sort())
+    expect([...FUNNEL_STEPS]).toEqual(Object.keys(schemas.Funnel.properties as object))
+    expect([...EXPECTED_SOURCES]).toEqual((schemas.Expected.properties as Record<string, Schema>).source.enum)
+  })
+
+  it('sends null at least once for every nullable field of the building 200 body', () => {
+    const ctx: Ctx = { schemas, nulls: new Set() }
+    const bodies = [...buildingRequests.map(([, req]) => recommendBuildingsNow(req)), sparseBuildings(buildingRequests[0][1])]
+    const errors = bodies.flatMap((body) => check(body, buildingSchemaFor('200'), ctx))
+    expect({ errors, missing: nullableSlots(schemas, 'BuildingEnvelope').filter((slot) => !ctx.nulls.has(slot)) }).toEqual({ errors: [], missing: [] })
   })
 })
