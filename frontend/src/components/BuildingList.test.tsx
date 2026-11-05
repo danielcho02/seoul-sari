@@ -125,6 +125,26 @@ describe('BuildingList', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('조건 확인 입력값을 확인해 주세요. · 건축연도, 대상 동')
   })
 
+  it.each([
+    [false, 'smooth'],
+    [true, 'auto'],
+  ])('scrolls the chosen row into view (reduced motion %s → %s)', (reduce, behavior) => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: reduce && q.includes('reduce') }))
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    try {
+      const state = success()
+      const second = state.dongs[0].buildings[1]
+      const { rerender } = render(<BuildingList state={state} admCd10={CHEONGNYONG} selectedId={null} onSelect={() => {}} onRetry={() => {}} />)
+      rerender(<BuildingList state={state} admCd10={CHEONGNYONG} selectedId={second.building_id} onSelect={() => {}} onRetry={() => {}} />)
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest', behavior })
+      expect(scroll.mock.contexts.at(-1)).toBe(item(second.name))
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('selects a building from its row button and shows which one is selected', async () => {
     const state = success()
     const first = state.dongs[0].buildings[0]
