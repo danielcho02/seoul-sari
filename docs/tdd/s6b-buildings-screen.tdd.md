@@ -87,7 +87,7 @@
 | RED santa 2 | `c467143` test: santa 2라운드 제안 | 4개 실패(건물을 고른 뒤 지도 맞춤이 그 핀을 덮고 다른 핀이 올 때마다 다시 이동, 역·통근·편의시설 `basis`가 계약 밖이어도 받음). privacy 테스트는 지오코딩 뒤 건축연도를 바꿔 건물 요청을 한 번 더 보내도록 늘렸다(지금 코드로 통과하는 회귀 방지 검사) |
 | GREEN santa 2 | `c0c73c7` fix: 고른 핀 시야·basis 검사 | 38개 파일 490개 모두 통과(이 실행에서는 타이밍 테스트도 통과). lint·tsc 통과 |
 | RED santa 3 | `6a1bd72` test: santa 3라운드 지적 | 1개 실패(고른 건물의 지오코딩 핀이 나중에 오면 지도가 그 핀으로 가지 않음). 목록 테스트에 주소·통근 분 값 단언을 더했다(주소를 지운 변형에서 실패 확인 뒤 되돌림). privacy 테스트는 지역 추천 요청 본문도 본다 |
-| GREEN santa 3 | (아래 커밋) refactor: 이동을 `usePanToChosen`으로 | `useBuildingOverlays`가 다시 50줄 이하(52 → 42). 38개 파일 491개 통과, `eslint --rule max-lines-per-function:50`으로 이 브랜치가 더한 파일에 50줄 넘는 함수 없음 |
+| GREEN santa 3 | `d5665b1` refactor: 이동을 `usePanToChosen`으로 | `useBuildingOverlays`가 다시 50줄 이하(52 → 42). 38개 파일 491개 통과, `eslint --rule max-lines-per-function:50`으로 이 브랜치가 더한 파일에 50줄 넘는 함수 없음 |
 
 **Windows 타이밍**: `App.test.tsx` › `announces loading politely, moves focus to the results, then to the error message`는 이 PC에서 첫 단언(`계산 중…`, 756행)에서 실패한다. 이 변경을 뺀(stash) 코드로 단독 실행해도 같은 줄에서 실패했다. 50ms 시간 초과가 단언보다 먼저 지나가는 타이밍 문제이고, CI(Linux)에서 판정한다.
 
