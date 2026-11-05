@@ -1,6 +1,8 @@
-import type { Ref } from 'react'
-import type { ApiError, ApiErrorKind, Area, EmptyReason } from '../api/types'
+import { useState, type Ref } from 'react'
+import type { ApiError, Area, EmptyReason } from '../api/types'
+import type { BuildingsState } from '../hooks/useBuildings'
 import type { RecommendationState } from '../hooks/useRecommendation'
+import { apiFieldLabel, ERROR_LABEL } from '../lib/apiErrors'
 import { fieldErrorsFromApi } from '../lib/form'
 import type { FocusLevel, MapFocus } from '../lib/mapFocus'
 import { SORT_LABELS, type SortKey } from '../lib/rank'
@@ -16,28 +18,6 @@ const EMPTY_TEXT: Record<EmptyReason, string> = {
   NO_AREA_IN_BUDGET: '예산에 맞는 동네가 없어요',
   NO_AREA_IN_COMMUTE: '통근시간 안 동네가 없어요',
   NO_AREA_IN_BOTH: '예산과 통근을 함께 맞는 동네가 없어요',
-}
-
-// API 오류의 fields 경로를 화면 이름으로 바꾼다.
-const API_FIELD_LABELS: Record<string, string> = {
-  destination: '목적지',
-  'budget.max_deposit': '보증금',
-  'budget.max_rent': '월세',
-  max_commute_min: '통근',
-  weights: '중요도',
-  area_band: '면적',
-  mode: '교통',
-  housing_types: '주거유형',
-  limit: '결과 수',
-  body: '요청 본문',
-}
-
-// 오류 줄 앞의 짧은 이름. 무엇이 실패했는지 먼저 말하고, 뒤에 API·클라이언트 문장이 온다.
-const ERROR_LABEL: Record<ApiErrorKind, (status: number | null) => string> = {
-  validation: () => '조건 확인',
-  server: (status) => (status ? `서버 오류(${status})` : '서버 오류'),
-  timeout: () => '응답 지연',
-  network: () => '연결 실패',
 }
 
 export type ResultView = 'list' | 'map'
@@ -73,6 +53,9 @@ interface Props {
   onLockLevel: (level: FocusLevel) => void
   onRetry: () => void
   onApply: (suggestion: Suggestion) => void
+  // 동 상세의 건물 후보(결과 동 전체를 한 요청으로 받은 상태)
+  buildings: BuildingsState
+  onRetryBuildings: () => void
 }
 
 function statusText(state: RecommendationState, shown: number): string {
@@ -91,6 +74,12 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { state, areas, sorted, selected } = p
   const success = state.status === 'success'
   const empty = success && !areas.length
+  // 고른 건물은 지도 핀과 상세 목록이 함께 쓴다. 다른 동을 열면 그 동의 선택이 아니므로 보이지 않는다.
+  const [pick, setPick] = useState<{ dong: string; id: string } | null>(null)
+  const selectedBuildingId = pick && pick.dong === selected?.adm_cd10 ? pick.id : null
+  const selectBuilding = (id: string) => {
+    if (selected) setPick({ dong: selected.adm_cd10, id })
+  }
 
   return (
     <main id="main" tabIndex={-1} className={`stage is-${state.status} view-${p.view}`} aria-labelledby="results-title">
@@ -171,6 +160,11 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
           onPreview={p.onPreviewLevel}
           onLock={p.onLockLevel}
           onClose={p.onCloseDetail}
+          buildings={p.buildings}
+          selectedBuildingId={selectedBuildingId}
+          onSelectBuilding={selectBuilding}
+          onRetryBuildings={p.onRetryBuildings}
+          onEditConditions={p.onEditConditions}
         />
       )}
     </main>
@@ -234,10 +228,6 @@ function ErrorLine({ error, messageRef, onRetry, onEdit }: ErrorLineProps) {
     </div>
   )
 }
-
-// 'destination.lat' → '목적지'. 모르는 경로는 그대로 둔다(계약에 새 필드가 생겨도 무엇인지는 보이게).
-const apiFieldLabel = (path: string) =>
-  API_FIELD_LABELS[path] ?? API_FIELD_LABELS[path.split('.')[0]] ?? path
 
 // 결과 줄과 같은 모양(순위·썸네일·이름·가격)의 회색 뼈대. 자리가 그대로라 결과가 와도 화면이 튀지 않는다.
 function RailSkeleton() {
