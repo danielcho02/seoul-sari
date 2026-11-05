@@ -35,6 +35,18 @@ describe('zoomAt', () => {
     const p: [number, number] = [120, 30]
     close(screenToMap(zoomAt(square, SIZE, p, 3), SIZE, p), screenToMap(square, SIZE, p))
   })
+
+  // 리뷰(63-A): 한계에서 확대하면 clampCamera가 가운데 기준으로 되돌려 포인터 아래 지점이 밀렸다. 한계를 주면 배율을 먼저 깎는다.
+  it('does not move the view when zooming past a limit with the limits given', () => {
+    const atMin: Box = [20, 10, 10, 5]
+    close(zoomAt(atMin, SIZE, [40, 70], 1.25, LIMITS), atMin)
+  })
+
+  it('keeps the point under the pointer after zoomAt + clampCamera between the limits', () => {
+    const p: [number, number] = [40, 70]
+    const zoomed = clampCamera(zoomAt(VB, SIZE, p, 1.25, LIMITS), SIZE, LIMITS)
+    close(screenToMap(zoomed, SIZE, p), screenToMap(VB, SIZE, p))
+  })
 })
 
 describe('panBy', () => {
