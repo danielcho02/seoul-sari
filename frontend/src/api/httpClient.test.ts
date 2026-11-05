@@ -249,9 +249,22 @@ describe('createHttpClient — countCandidates', () => {
 })
 
 // S6b 건물 추천. 지역과 같은 봉투·시간 제한·취소 규칙을 쓰고, 성공 봉투는 건물 응답의 모양으로 따로 본다.
+const B1 = toBuildingRequest(P1, ['1162059500', '1162057500'], 2010)
+// 정상 목업 응답에서 첫 동(또는 그 첫 건물)만 바꾼 본문.
+function withDong(change: (dong: Record<string, unknown>) => Record<string, unknown>): string {
+  const body = recommendBuildingsNow({ ...B1, budget: { max_deposit: 50_000, max_rent: 500 }, max_commute_min: 90 })
+  if (!body.success) throw new Error('목업이 실패했다')
+  const [first, ...rest] = body.data.dongs
+  return JSON.stringify({ ...body, data: { dongs: [change(first as unknown as Record<string, unknown>), ...rest] } })
+}
+const withBuilding = (change: (b: Record<string, unknown>) => Record<string, unknown>) =>
+  withDong((d) => {
+    const [first, ...rest] = d.buildings as Record<string, unknown>[]
+    return { ...d, buildings: [change(first), ...rest] }
+  })
+
 describe('createHttpClient — buildings', () => {
   const BUILDINGS = '/v1/recommendations/buildings'
-  const B1 = toBuildingRequest(P1, ['1162059500', '1162057500'], 2010)
 
   it('POSTs the building request to /v1/recommendations/buildings and returns dongs and meta', async () => {
     const body = recommendBuildingsNow(B1)
@@ -283,6 +296,11 @@ describe('createHttpClient — buildings', () => {
     ['a success envelope without dongs', '{"success":true,"data":{},"error":null,"meta":{"candidates":0,"min_candidates":5,"sources":{}}}'],
     ['a dong without buildings', '{"success":true,"data":{"dongs":[{"adm_cd10":"1162059500","funnel":{}}]},"error":null,"meta":{"candidates":0,"min_candidates":5,"sources":{}}}'],
     ['a building without an id', '{"success":true,"data":{"dongs":[{"adm_cd10":"1162059500","funnel":{},"buildings":[{"rank":1}]}]},"error":null,"meta":{"candidates":0,"min_candidates":5,"sources":{}}}'],
+    // 화면이 읽는 안쪽 칸이 빠지거나 모양이 틀리면 그리다 멈추지 않고 읽지 못한 응답으로 본다(리뷰 TS MEDIUM 1).
+    ...(['recent', 'station', 'commute', 'amenity', 'expected', 'reason', 'name'] as const).map((field) => [`a building without ${field}`, withBuilding((b) => ({ ...b, [field]: undefined }))] as [string, string]),
+    ['a building whose stored location is not a number pair', withBuilding((b) => ({ ...b, location: { lat: '37.5', lng: 127 } }))],
+    ['a building whose expected steps are not a list', withBuilding((b) => ({ ...b, expected: { source: 'model', steps: {} } }))],
+    ['a dong whose funnel is missing a step', withDong((d) => ({ ...d, funnel: { buildings: 1 } }))],
   ])('treats %s on the building path as a bad response', async (_, text) => {
     const { api } = client(() => Promise.resolve(new Response(text, { status: 200 })))
     expect(await api.recommendBuildings(B1)).toMatchObject({ ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status: 200 } })
