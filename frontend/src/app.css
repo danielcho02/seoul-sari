@@ -1097,7 +1097,7 @@ fieldset {
   transition-timing-function: var(--ease-out);
 }
 
-/* 겹쳐서 접힌 핀: 작은 점(누르면 펼친다). 보이는 크기는 14px, 누르는 자리는 아래 ::after로 40px. */
+/* 겹쳐서 접힌 핀: 작은 점(누르면 펼친다). 보이는 크기는 14px, 누르는 자리는 아래 ::after로 24px(점 간격 pins.ts DOT_SPACING과 같아 이웃 점과 겹치지 않는다). */
 .pin.is-dot {
   width: 14px;
   min-height: 14px;
@@ -1114,7 +1114,8 @@ fieldset {
 }
 
 .pin.is-dot::after {
-  inset: -13px;
+  /* ::after는 테두리(2px) 안쪽 10px 칸에서 잰다: 10 + 7×2 = 24px. */
+  inset: -7px;
 }
 
 /* 보이는 알약은 28px, 누르는 자리는 위아래로 넓혀 40px 이상(make-interfaces-feel-better). */
