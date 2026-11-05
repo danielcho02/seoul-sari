@@ -1,0 +1,207 @@
+import { useId } from 'react'
+import { FUNNEL_STEPS, type ApiError, type Basis, type Building, type BuildingDong, type BuildingMeta } from '../api/types'
+import type { BuildingsState } from '../hooks/useBuildings'
+import { apiFieldLabel, ERROR_LABEL } from '../lib/apiErrors'
+import {
+  BUILDING_TYPE_LABELS,
+  DONG_BASIS_LABEL,
+  EXPECTED_SOURCE_LABELS,
+  expectedStep,
+  FUNNEL_LABELS,
+  isDongBasis,
+  RENT_MODEL_NOTES,
+  SHORTAGE,
+  won,
+} from '../lib/buildings'
+import { AMENITY_LABELS, FALLBACK_LABELS } from '../lib/format'
+import { fieldErrorsFromApi } from '../lib/form'
+
+interface Props {
+  state: BuildingsState
+  // 이 패널의 동. 응답에는 결과 동 전체가 들어 있다(요청 하나로 묶었다).
+  admCd10: string
+  selectedId: string | null
+  onSelect: (buildingId: string) => void
+  onRetry: () => void
+  // 422가 폼에서 고칠 수 있는 칸(건축연도 등)을 가리키면 조건 시트로 가는 버튼을 보인다.
+  onEditConditions?: () => void
+}
+
+// 동 상세의 건물 후보(S6b). 목록은 순위 순서의 진짜 목록이고, 행의 버튼으로 고르면 지도 핀이 같이 강조된다.
+export default function BuildingList({ state, admCd10, selectedId, onSelect, onRetry, onEditConditions }: Props) {
+  const headingId = useId()
+  const dong = state.status === 'success' ? state.dongs.find((d) => d.adm_cd10 === admCd10) : undefined
+  return (
+    <section className="buildings" aria-labelledby={headingId}>
+      <h3 id={headingId}>건물 후보</h3>
+      <p role="status" aria-live="polite" className="buildings-status">
+        {state.status === 'loading' || state.status === 'idle' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
+      </p>
+      {state.status === 'error' && <BuildingsError error={state.error} onRetry={onRetry} onEditConditions={onEditConditions} />}
+      {state.status === 'success' && dong && <Candidates dong={dong} meta={state.meta} selectedId={selectedId} onSelect={onSelect} />}
+    </section>
+  )
+}
+
+function BuildingsError({ error, onRetry, onEditConditions }: { error: ApiError; onRetry: () => void; onEditConditions?: () => void }) {
+  const fields = [...new Set(error.fields.map(apiFieldLabel))]
+  const editable = error.kind === 'validation' && Object.keys(fieldErrorsFromApi(error.fields)).length > 0
+  return (
+    <div className="stage-alert buildings-alert">
+      <p role="alert">
+        <strong>{ERROR_LABEL[error.kind](error.status)}</strong> {error.message}
+        {fields.length > 0 && <span className="muted"> · {fields.join(', ')}</span>}
+      </p>
+      <div className="stage-alert-actions">
+        {editable && onEditConditions && (
+          <button type="button" className="button-secondary" aria-haspopup="dialog" onClick={onEditConditions}>
+            조건 고치기
+          </button>
+        )}
+        <button type="button" className="button-secondary" aria-label="건물 후보 다시 시도" onClick={onRetry}>
+          다시 시도
+        </button>
+      </div>
+    </div>
+  )
+}
+
+interface CandidatesProps {
+  dong: BuildingDong
+  meta: BuildingMeta
+  selectedId: string | null
+  onSelect: (buildingId: string) => void
+}
+
+function Candidates({ dong, meta, selectedId, onSelect }: CandidatesProps) {
+  const note = RENT_MODEL_NOTES[meta.sources.rent_model_status]
+  return (
+    <>
+      {note && <p className="buildings-note">{note}</p>}
+      {dong.shortage_reason && <Shortage dong={dong} minCandidates={meta.min_candidates} />}
+      {dong.buildings.length === 0 ? (
+        <p className="buildings-empty">조건에 맞는 건물 후보가 없어요.</p>
+      ) : (
+        <ul className="building-list" aria-label="건물 후보 목록">
+          {dong.buildings.map((b) => (
+            <BuildingItem key={b.building_id} building={b} dong={dong} selected={b.building_id === selectedId} onSelect={onSelect} />
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+// 후보가 5개 미만인 동: 까닭 한 줄 + 하드 필터 단계별 남은 수. 처음으로 모자라진 단계는 글로 짚는다(색만으로 알리지 않는다).
+function Shortage({ dong, minCandidates }: { dong: BuildingDong; minCandidates: number }) {
+  const { step, text } = SHORTAGE[dong.shortage_reason!]
+  return (
+    <div className="shortage">
+      <p>{text}</p>
+      {step && (
+        <ol className="funnel" aria-label="후보가 줄어든 단계">
+          {FUNNEL_STEPS.map((k) => (
+            <li key={k} className={k === step ? 'is-short' : undefined}>
+              {FUNNEL_LABELS[k]} <span className="num">{dong.funnel[k]}</span>
+              {k === step && <strong> 여기서 {minCandidates}개 미만</strong>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+interface ItemProps {
+  building: Building
+  dong: BuildingDong
+  selected: boolean
+  onSelect: (buildingId: string) => void
+}
+
+function BuildingItem({ building: b, dong, selected, onSelect }: ItemProps) {
+  return (
+    <li className={selected ? 'building is-selected' : 'building'} data-building={b.building_id}>
+      <h4 className="building-name">
+        <button type="button" className="building-pick" aria-pressed={selected} onClick={() => onSelect(b.building_id)}>
+          <span className="building-rank num">{b.rank}</span> {b.name}
+        </button>
+      </h4>
+      <p className="building-sub">
+        {BUILDING_TYPE_LABELS[b.type]} · {b.address}
+      </p>
+      <Facts building={b} dong={dong} />
+      <p className="building-reason">{b.reason.text}</p>
+    </li>
+  )
+}
+
+const BasisTag = ({ basis }: { basis: Basis }) => (isDongBasis(basis) ? <span className="tag tag-basis">{DONG_BASIS_LABEL}</span> : null)
+
+function Facts({ building: b, dong }: { building: Building; dong: BuildingDong }) {
+  const { recent, station, commute, amenity } = b
+  const step = expectedStep(b)
+  const amenities = Object.entries(amenity.counts).map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v ?? '—'}`)
+  return (
+    <dl className="building-facts">
+      <div>
+        <dt>최근 실거래</dt>
+        <dd>
+          월세 {won(recent.median_rent)} · 보증금 {won(recent.median_deposit)}{' '}
+          <small>
+            (월세 {recent.rent_p25}~{recent.rent_p75}만 · 표본 {recent.n}건 · 최근 계약 {recent.latest_contract})
+          </small>
+        </dd>
+      </div>
+      {recent.small_sample && (
+        <div className="building-compare">
+          <dt>동 시세</dt>
+          <dd>
+            {dong.rent
+              ? `월세 ${won(dong.rent.median_rent)} · 보증금 ${won(dong.rent.median_deposit)} (${FALLBACK_LABELS[dong.rent.fallback]}, 표본 ${dong.rent.n.toLocaleString('ko-KR')}건)`
+              : '동 시세 없음'}{' '}
+            <small>표본이 {recent.n}건뿐이라 나란히 보세요</small>
+          </dd>
+        </div>
+      )}
+      {step && (
+        <div>
+          <dt>예상 월세</dt>
+          <dd>
+            월 {won(step.rent)} (보증금 {won(step.deposit)}) <span className="tag">{EXPECTED_SOURCE_LABELS[b.expected.source]}</span>
+          </dd>
+        </div>
+      )}
+      <div>
+        <dt>전용면적</dt>
+        <dd>{b.area_m2 === null ? '모름' : `${b.area_m2}㎡`}</dd>
+      </div>
+      <div>
+        <dt>건축</dt>
+        <dd>{b.build_year === null ? '모름' : `${b.build_year}년`}</dd>
+      </div>
+      <div>
+        <dt>역</dt>
+        <dd>
+          {station.name} 도보 {station.walk_min}분 · {station.distance_m.toLocaleString('ko-KR')}m <BasisTag basis={station.basis} />
+        </dd>
+      </div>
+      <div>
+        <dt>통근</dt>
+        <dd>
+          {commute.minutes}분{commute.transfers > 0 && ` · 환승 ${commute.transfers}회`} <BasisTag basis={commute.basis} />
+        </dd>
+      </div>
+      <div>
+        <dt>편의시설</dt>
+        <dd>
+          {amenities.join(' · ')} <BasisTag basis={amenity.basis} />
+        </dd>
+      </div>
+      <div>
+        <dt>적합도</dt>
+        <dd>{b.score.toLocaleString('ko-KR', { maximumFractionDigits: 1 })}점</dd>
+      </div>
+    </dl>
+  )
+}
