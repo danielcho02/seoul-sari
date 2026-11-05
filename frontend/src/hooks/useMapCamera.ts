@@ -27,7 +27,7 @@ interface Options {
   refocusKey: number
 }
 
-type Move = (next: (vb: Box, size: Size) => Box) => void
+type Move = (next: (vb: Box, size: Size, limits: CameraLimits) => Box) => void
 
 const centerOf = (size: Size, insets: Insets): Point => [(insets.left + size.w - insets.right) / 2, (insets.top + size.h - insets.bottom) / 2]
 
@@ -42,7 +42,8 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
   const stopTween = useRef<() => void>(() => {})
   const live = useRef({ size, limits, refocusKey })
   useEffect(() => {
-    live.current = { size, limits, refocusKey }
+    // 처음 맞춘 보기보다 좁게 막지 않는다(그러면 "지도 축소"가 오히려 확대한다).
+    live.current = { size, limits: { ...limits, maxW: Math.max(limits.maxW, target[2]) }, refocusKey }
   })
 
   const key = target.join(' ')
@@ -67,7 +68,7 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
     const { size: s, limits: l, refocusKey: k } = live.current
     if (!s.w || !s.h) return
     stopTween.current()
-    const box = clampCamera(next(current.current, s), s, l)
+    const box = clampCamera(next(current.current, s, l), s, l)
     current.current = box
     setShown(box)
     setMovedAt(k)
@@ -75,12 +76,12 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
 
   useEffect(() => {
     const el = frame.current
-    return el ? attachGestures(el, move, () => live.current) : undefined
+    return el ? attachGestures(el, move) : undefined
   }, [frame, move])
 
-  const zoomBy = useCallback((factor: number) => move((vb, s) => zoomAt(vb, s, centerOf(s, live.current.limits.insets), factor)), [move])
+  const zoomBy = useCallback((factor: number) => move((vb, s, l) => zoomAt(vb, s, centerOf(s, l.insets), factor, l)), [move])
   // 화면의 한 점(px)을 중심으로 확대(묶음 핀을 누를 때).
-  const zoomAtPoint = useCallback((point: Point, factor: number) => move((vb, s) => zoomAt(vb, s, point, factor)), [move])
+  const zoomAtPoint = useCallback((point: Point, factor: number) => move((vb, s, l) => zoomAt(vb, s, point, factor, l)), [move])
   return { vb: moved || !still ? shown : target, moved, zoomBy, zoomAtPoint }
 }
 
@@ -92,7 +93,7 @@ const dist = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1])
 const mid = (a: Point, b: Point): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
 
 // 휠·더블클릭·방향키. 포인터(끌기·두 손가락)는 attachPointers.
-function attachGestures(el: HTMLElement, move: Move, read: () => { limits: CameraLimits }) {
+function attachGestures(el: HTMLElement, move: Move) {
   const onWheel = (e: WheelEvent) => {
     // 가로 스와이프(deltaY 0)는 지도를 움직이지 않는다(페이지에 넘긴다).
     if (!e.deltaY) return
@@ -103,12 +104,12 @@ function attachGestures(el: HTMLElement, move: Move, read: () => { limits: Camer
     const at = pointOf(el, e)
     const speed = WHEEL_ZOOM * (e.ctrlKey ? TRACKPAD_PINCH : 1)
     const factor = Math.min(WHEEL_STEP_MAX, Math.max(1 / WHEEL_STEP_MAX, Math.exp(-delta * speed)))
-    move((vb, s) => zoomAt(vb, s, at, factor))
+    move((vb, s, l) => zoomAt(vb, s, at, factor, l))
   }
   const onDoubleClick = (e: MouseEvent) => {
     if ((e.target as Element).closest('button')) return
     const at = pointOf(el, e)
-    move((vb, s) => zoomAt(vb, s, at, DOUBLE_CLICK_ZOOM))
+    move((vb, s, l) => zoomAt(vb, s, at, DOUBLE_CLICK_ZOOM, l))
   }
   const onKey = (e: KeyboardEvent) => {
     // 브라우저 단축키(Ctrl/⌘ +·−, Alt+←)와 안쪽 핀·버튼의 키는 건드리지 않는다. 지도 자체에 초점이 있을 때만 받는다.
@@ -116,7 +117,7 @@ function attachGestures(el: HTMLElement, move: Move, read: () => { limits: Camer
     const pan: Record<string, Point> = { ArrowLeft: [KEY_PAN_PX, 0], ArrowRight: [-KEY_PAN_PX, 0], ArrowUp: [0, KEY_PAN_PX], ArrowDown: [0, -KEY_PAN_PX] }
     const zoom: Record<string, number> = { '+': KEY_ZOOM, '=': KEY_ZOOM, '-': 1 / KEY_ZOOM }
     if (pan[e.key]) move((vb, s) => panBy(vb, s, ...pan[e.key]))
-    else if (zoom[e.key]) move((vb, s) => zoomAt(vb, s, centerOf(s, read().limits.insets), zoom[e.key]))
+    else if (zoom[e.key]) move((vb, s, l) => zoomAt(vb, s, centerOf(s, l.insets), zoom[e.key], l))
     else return
     e.preventDefault()
   }
@@ -133,13 +134,13 @@ function attachGestures(el: HTMLElement, move: Move, read: () => { limits: Camer
 }
 
 // 손가락이 처음 닿은 자리(from)에서 지금 자리(now)까지: 하나면 이동, 둘이면 두 점 거리 비율로 확대하고 가운데점만큼 이동.
-function gestureBox(at: Box, size: Size, from: Point[], now: Point[]): Box {
+function gestureBox(at: Box, size: Size, limits: CameraLimits, from: Point[], now: Point[]): Box {
   if (now.length < 2) return panBy(at, size, now[0][0] - from[0][0], now[0][1] - from[0][1])
   const [a, b] = from
   const [m0, m1] = [mid(a, b), mid(now[0], now[1])]
   // 두 손가락이 같은 점에서 시작하면 비율을 낼 수 없으니 이동만 한다.
   const start = dist(a, b)
-  const zoomed = start > 0 ? zoomAt(at, size, m0, dist(now[0], now[1]) / start) : at
+  const zoomed = start > 0 ? zoomAt(at, size, m0, dist(now[0], now[1]) / start, limits) : at
   return panBy(zoomed, size, m1[0] - m0[0], m1[1] - m0[1])
 }
 
@@ -183,9 +184,9 @@ function attachPointers(el: HTMLElement, move: Move) {
     if (!dragging && now.every((p, i) => dist(p, start.points[i] ?? p) <= DRAG_PX)) return
     if (!dragging) capture(el, e.pointerId)
     dragging = true
-    move((vb, s) => {
+    move((vb, s, l) => {
       start.at ??= vb
-      return gestureBox(start.at, s, start.points, now)
+      return gestureBox(start.at, s, l, start.points, now)
     })
   }
   const onUp = (e: PointerEvent) => {

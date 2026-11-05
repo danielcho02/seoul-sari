@@ -56,6 +56,20 @@ describe('useBuildings', () => {
     expect(fn.mock.calls[1][0].min_build_year).toBe(2010)
   })
 
+  it('keeps the request in flight when the detail closes and reopens before the answer', async () => {
+    let answer!: () => void
+    const held: RecommendBuildings = (req, signal) =>
+      new Promise((resolve) => (answer = () => resolve(createMockRecommendBuildings(0)(req, signal))))
+    const { fn, result, rerender } = setup(held, { request: REQ, active: true })
+    rerender({ request: REQ, active: false })
+    rerender({ request: REQ, active: true })
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect((fn.mock.calls[0][1] as AbortSignal).aborted).toBe(false)
+    expect(result.current.state.status).toBe('loading')
+    await act(async () => answer())
+    await waitFor(() => expect(result.current.state.status).toBe('success'))
+  })
+
   it('aborts the request in flight when the request changes or the hook unmounts', async () => {
     const { fn, rerender, unmount } = setup(createMockRecommendBuildings(1000), { request: REQ, active: true })
     rerender({ request: { ...REQ, min_build_year: 2010 }, active: true })

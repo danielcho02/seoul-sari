@@ -47,10 +47,15 @@
 }
 
 @media (max-width: 1023px) {
-  /* 모바일 지도는 페이지 흐름 안(60vh)에 있다: 한 손가락 세로 끌기는 페이지 스크롤에 넘기고,
+  /* 지도가 페이지 흐름 안(60vh)에 있을 때: 한 손가락 세로 끌기는 페이지 스크롤에 넘기고,
      지도 이동·확대는 가로 끌기·두 손가락·버튼·방향키로 한다(페이지가 지도에 갇히지 않게). */
   .map .map-frame {
     touch-action: pan-y;
+  }
+
+  /* 상세를 연 지도 보기에서는 지도가 위에 고정되고(app.css .view-map:has(.detail) .map) 시트가 따로 스크롤된다: 지도는 손가락 끌기를 모두 받는다. */
+  .view-map:has(.detail) .map .map-frame {
+    touch-action: none;
   }
 
   .map .map-zoom {
