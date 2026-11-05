@@ -1,0 +1,174 @@
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { clampCamera, panBy, zoomAt, type CameraLimits, type Point, type Size } from '../lib/camera'
+import type { Box, Insets } from '../lib/mapFocus'
+import { MOTION, tween } from '../lib/motion'
+
+// 이만큼(px) 넘게 움직이면 끌기다. 끌기를 끝낸 클릭은 핀으로 가지 않는다(모바일 오클릭).
+export const DRAG_PX = 5
+// 휠 한 칸(deltaY 100)에 약 16% 확대. 방향키 한 번 80px, +/− 1.5배, 더블클릭 2배.
+const WHEEL_ZOOM = 0.0015
+const KEY_PAN_PX = 80
+const KEY_ZOOM = 1.5
+const DOUBLE_CLICK_ZOOM = 2
+
+interface Options {
+  frame: RefObject<HTMLElement | null>
+  // 포커스 단계(서울·구·동·역·결과)에 맞춘 viewBox. 사용자가 움직이기 전까지 이것을 따라간다.
+  target: Box
+  size: Size
+  limits: CameraLimits
+  // 위치 줄·"전체 보기"·새 검색 때 바뀐다. 바뀌면 사용자가 움직인 보기를 버리고 다시 포커스를 따라간다.
+  refocusKey: number
+}
+
+type Move = (next: (vb: Box, size: Size) => Box) => void
+
+const centerOf = (size: Size, insets: Insets): Point => [(insets.left + size.w - insets.right) / 2, (insets.top + size.h - insets.bottom) / 2]
+
+// 지도 카메라. 포커스를 트윈으로 따라가다가(움직임 줄이기면 바로), 휠·끌기·두 손가락·더블클릭·방향키·버튼으로
+// 사용자가 움직이면 그 보기를 쓴다(즉시, 트윈 없음). 포커스가 바뀌어도 사용자 보기는 그대로이고, refocusKey가 바뀔 때만 다시 맞춘다.
+export function useMapCamera({ frame, target, size, limits, refocusKey }: Options) {
+  const [shown, setShown] = useState<Box>(target)
+  const [movedAt, setMovedAt] = useState<number | null>(null)
+  const moved = movedAt === refocusKey
+  const current = useRef<Box>(target)
+  const live = useRef({ size, limits, refocusKey })
+  useEffect(() => {
+    live.current = { size, limits, refocusKey }
+  })
+
+  const key = target.join(' ')
+  useEffect(() => {
+    if (moved) return
+    // 다시 맞출 때는 사용자가 두고 간 자리에서 출발한다.
+    return tween(current.current, key.split(' ').map(Number), MOTION.normal, (v) => {
+      current.current = v as Box
+      setShown(v as Box)
+    })
+  }, [key, moved])
+
+  const move = useCallback<Move>((next) => {
+    const { size: s, limits: l, refocusKey: k } = live.current
+    if (!s.w || !s.h) return
+    const box = clampCamera(next(current.current, s), s, l)
+    current.current = box
+    setShown(box)
+    setMovedAt(k)
+  }, [])
+
+  useEffect(() => {
+    const el = frame.current
+    return el ? attachGestures(el, move, () => live.current) : undefined
+  }, [frame, move])
+
+  const zoomBy = useCallback((factor: number) => move((vb, s) => zoomAt(vb, s, centerOf(s, live.current.limits.insets), factor)), [move])
+  return { vb: shown, moved, zoomBy }
+}
+
+const pointOf = (el: HTMLElement, e: MouseEvent): Point => {
+  const r = el.getBoundingClientRect()
+  return [e.clientX - r.left, e.clientY - r.top]
+}
+const dist = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1])
+const mid = (a: Point, b: Point): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+
+// 휠·더블클릭·방향키. 포인터(끌기·두 손가락)는 attachPointers.
+function attachGestures(el: HTMLElement, move: Move, read: () => { limits: CameraLimits }) {
+  const onWheel = (e: WheelEvent) => {
+    e.preventDefault()
+    const at = pointOf(el, e)
+    const lines = e.deltaMode === 1 ? 16 : 1
+    move((vb, s) => zoomAt(vb, s, at, Math.exp(-e.deltaY * lines * WHEEL_ZOOM)))
+  }
+  const onDoubleClick = (e: MouseEvent) => {
+    if ((e.target as Element).closest('button')) return
+    const at = pointOf(el, e)
+    move((vb, s) => zoomAt(vb, s, at, DOUBLE_CLICK_ZOOM))
+  }
+  const onKey = (e: KeyboardEvent) => {
+    const pan: Record<string, Point> = { ArrowLeft: [KEY_PAN_PX, 0], ArrowRight: [-KEY_PAN_PX, 0], ArrowUp: [0, KEY_PAN_PX], ArrowDown: [0, -KEY_PAN_PX] }
+    const zoom: Record<string, number> = { '+': KEY_ZOOM, '=': KEY_ZOOM, '-': 1 / KEY_ZOOM, _: 1 / KEY_ZOOM }
+    if (pan[e.key]) move((vb, s) => panBy(vb, s, ...pan[e.key]))
+    else if (zoom[e.key]) move((vb, s) => zoomAt(vb, s, centerOf(s, read().limits.insets), zoom[e.key]))
+    else return
+    e.preventDefault()
+  }
+  const detachPointers = attachPointers(el, move)
+  el.addEventListener('wheel', onWheel, { passive: false })
+  el.addEventListener('dblclick', onDoubleClick)
+  el.addEventListener('keydown', onKey)
+  return () => {
+    detachPointers()
+    el.removeEventListener('wheel', onWheel)
+    el.removeEventListener('dblclick', onDoubleClick)
+    el.removeEventListener('keydown', onKey)
+  }
+}
+
+// 손가락이 처음 닿은 자리(from)에서 지금 자리(now)까지: 하나면 이동, 둘이면 두 점 거리 비율로 확대하고 가운데점만큼 이동.
+function gestureBox(at: Box, size: Size, from: Point[], now: Point[]): Box {
+  if (now.length < 2) return panBy(at, size, now[0][0] - from[0][0], now[0][1] - from[0][1])
+  const [a, b] = from
+  const [m0, m1] = [mid(a, b), mid(now[0], now[1])]
+  return panBy(zoomAt(at, size, m0, dist(now[0], now[1]) / dist(a, b)), size, m1[0] - m0[0], m1[1] - m0[1])
+}
+
+// 끌기 중 지도 밖으로 나가도 이어지게 포인터를 잡는다. 이미 끝난 포인터면 브라우저가 예외를 던지므로 그냥 둔다.
+function capture(el: HTMLElement, pointerId: number) {
+  try {
+    el.setPointerCapture(pointerId)
+  } catch {
+    // 잡지 못해도 지도 안에서는 끌기가 된다.
+  }
+}
+
+// 한 손가락(또는 마우스) 끌기 = 이동, 두 손가락 = 확대·이동. 끌기로 끝난 클릭은 캡처 단계에서 막는다.
+function attachPointers(el: HTMLElement, move: Move) {
+  const down = new Map<number, Point>()
+  let start: { points: Point[]; at: Box | null } = { points: [], at: null }
+  let dragging = false
+  let swallowClick = false
+  const restart = () => {
+    start = { points: [...down.values()], at: null }
+  }
+  const onDown = (e: PointerEvent) => {
+    down.set(e.pointerId, pointOf(el, e))
+    dragging = false
+    restart()
+  }
+  const onMove = (e: PointerEvent) => {
+    if (!down.has(e.pointerId)) return
+    down.set(e.pointerId, pointOf(el, e))
+    const now = [...down.values()]
+    if (!dragging && now.every((p, i) => dist(p, start.points[i] ?? p) <= DRAG_PX)) return
+    if (!dragging) capture(el, e.pointerId)
+    dragging = true
+    move((vb, s) => {
+      start.at ??= vb
+      return gestureBox(start.at, s, start.points, now)
+    })
+  }
+  const onUp = (e: PointerEvent) => {
+    down.delete(e.pointerId)
+    if (dragging) swallowClick = true
+    restart()
+  }
+  const onClick = (e: MouseEvent) => {
+    if (!swallowClick) return
+    swallowClick = false
+    e.stopPropagation()
+    e.preventDefault()
+  }
+  const pairs: [string, EventListener][] = [
+    ['pointerdown', onDown as EventListener],
+    ['pointermove', onMove as EventListener],
+    ['pointerup', onUp as EventListener],
+    ['pointercancel', onUp as EventListener],
+  ]
+  for (const [type, fn] of pairs) el.addEventListener(type, fn)
+  el.addEventListener('click', onClick, { capture: true })
+  return () => {
+    for (const [type, fn] of pairs) el.removeEventListener(type, fn)
+    el.removeEventListener('click', onClick, { capture: true })
+  }
+}
