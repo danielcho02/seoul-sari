@@ -17,14 +17,27 @@ const usable = (at: LatLng) => Number.isFinite(at.lat) && Number.isFinite(at.lng
 function geocode(sdk: KakaoSdk, geocoder: Geocoder, address: string): Promise<Answer> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve('error'), GEOCODE_TIMEOUT_MS)
-    geocoder.addressSearch(address, (result, status) => {
+    // SDK가 던지거나 답을 읽지 못해도 그 주소의 일시 실패로 끝낸다: 다음 질문이 이 답을 기다린다(늘 끝나야 한다).
+    const fail = () => {
       clearTimeout(timer)
-      const { Status } = sdk.maps.services
-      if (status === Status.ERROR) return resolve('error')
-      const first = status === Status.OK ? result[0] : undefined
-      const at = first ? { lat: Number(first.y), lng: Number(first.x) } : null
-      resolve(at && usable(at) ? at : null)
-    })
+      resolve('error')
+    }
+    try {
+      geocoder.addressSearch(address, (result, status) => {
+        try {
+          clearTimeout(timer)
+          const { Status } = sdk.maps.services
+          if (status === Status.ERROR) return resolve('error')
+          const first = status === Status.OK ? result[0] : undefined
+          const at = first ? { lat: Number(first.y), lng: Number(first.x) } : null
+          resolve(at && usable(at) ? at : null)
+        } catch {
+          fail()
+        }
+      })
+    } catch {
+      fail()
+    }
   })
 }
 
@@ -38,7 +51,7 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
   const cache = useRef(new Map<string, LatLng | null>())
   const [found, setFound] = useState<ReadonlyMap<string, LatLng | null>>(() => new Map())
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
-  // 마지막으로 던진 질문. geocode는 늘 끝난다(GEOCODE_TIMEOUT_MS)라 기다려도 막히지 않는다.
+  // 마지막으로 던진 질문. geocode는 거절하지 않고 늦어도 GEOCODE_TIMEOUT_MS 안에 끝나므로 기다려도 막히지 않는다.
   const inflight = useRef<Promise<unknown>>(Promise.resolve())
   const todo = (buildings ?? []).filter((b) => !b.location).map((b) => [b.building_id, b.address] as const)
   const todoKey = JSON.stringify(todo)
