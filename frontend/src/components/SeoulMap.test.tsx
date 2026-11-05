@@ -125,6 +125,8 @@ describe('SeoulMap', () => {
     expect(container.querySelector('path.dong-focus')).not.toBeNull()
     await userEvent.setup().click(screen.getByRole('button', { name: '전체 보기' }))
     expect(onClear).toHaveBeenCalled()
+    // 누르면 버튼이 사라진다(서울 단계). 초점은 지도에 남는다(body로 떨어지지 않게).
+    expect(screen.getByRole('region', { name: '지도' })).toHaveFocus()
   })
 
   it('shows a low-to-high score legend and dims while loading', async () => {

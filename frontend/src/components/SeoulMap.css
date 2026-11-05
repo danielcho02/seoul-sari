@@ -1,0 +1,69 @@
+/* 지도 카메라(직접 확대·이동). app.css보다 먼저 들어올 수 있어 app.css 규칙을 덮는 곳은 클래스 둘로 쓴다. */
+
+/* 손가락 끌기·두 손가락은 페이지가 아니라 지도가 받는다(페이지 확대·스크롤 대신 지도 이동·확대).
+   끌거나 두 번 눌러도 범례·이름표 글자가 선택되지 않게 한다. */
+.map .map-frame {
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+  user-select: none;
+}
+
+.map .map-frame:active {
+  cursor: grabbing;
+}
+
+/* 키보드로 지도에 왔을 때만 테두리를 보인다. outline이라 동 도형 위에 그려지고 강제 색 모드에서도 보인다. */
+.map .map-frame:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.map .map-zoom {
+  position: absolute;
+  top: 168px;
+  right: 16px;
+  z-index: 4;
+  display: grid;
+  gap: 4px;
+}
+
+.map .map-zoom .icon-button {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stage:has(.detail) .map .map-zoom {
+  right: 412px;
+}
+
+@media (max-width: 1023px) {
+  /* 지도가 페이지 흐름 안(60vh)에 있을 때: 한 손가락 세로 끌기는 페이지 스크롤에 넘기고,
+     지도 이동·확대는 가로 끌기·두 손가락·버튼·방향키로 한다(페이지가 지도에 갇히지 않게). */
+  .map .map-frame {
+    touch-action: pan-y;
+  }
+
+  /* 상세를 연 지도 보기에서는 지도가 위에 고정되고(app.css .view-map:has(.detail) .map) 시트가 따로 스크롤된다: 지도는 손가락 끌기를 모두 받는다. */
+  .view-map:has(.detail) .map .map-frame {
+    touch-action: none;
+  }
+
+  .map .map-zoom {
+    top: 60px;
+    right: 12px;
+  }
+
+  .stage:has(.detail) .map .map-zoom {
+    right: 12px;
+  }
+}
