@@ -8,7 +8,11 @@ export const DRAG_PX = 5
 // 휠 한 칸(deltaY 100)에 약 16% 확대. 방향키 한 번 80px, +/− 1.5배, 더블클릭 2배.
 const WHEEL_ZOOM = 0.0015
 // 트랙패드 두 손가락 확대는 ctrl + 작은 deltaY(1~10)로 온다. 그만큼 크게 친다.
+// Ctrl + 마우스 휠 한 칸(약 100)은 트랙패드가 아니라 브라우저 확대(WCAG 1.4.4)라 건드리지 않는다.
 const TRACKPAD_PINCH = 10
+const TRACKPAD_MAX_DELTA = 50
+// 휠 한 번에 최대 2배까지만(빠른 휠·관성 스크롤에서 확 튀지 않게).
+const WHEEL_STEP_MAX = 2
 const KEY_PAN_PX = 80
 const KEY_ZOOM = 1.5
 const DOUBLE_CLICK_ZOOM = 2
@@ -90,11 +94,14 @@ function attachGestures(el: HTMLElement, move: Move, read: () => { limits: Camer
   const onWheel = (e: WheelEvent) => {
     // 가로 스와이프(deltaY 0)는 지도를 움직이지 않는다(페이지에 넘긴다).
     if (!e.deltaY) return
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
+    const delta = e.deltaY * unit
+    if (e.ctrlKey && Math.abs(delta) >= TRACKPAD_MAX_DELTA) return
     e.preventDefault()
     const at = pointOf(el, e)
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
     const speed = WHEEL_ZOOM * (e.ctrlKey ? TRACKPAD_PINCH : 1)
-    move((vb, s) => zoomAt(vb, s, at, Math.exp(-e.deltaY * unit * speed)))
+    const factor = Math.min(WHEEL_STEP_MAX, Math.max(1 / WHEEL_STEP_MAX, Math.exp(-delta * speed)))
+    move((vb, s) => zoomAt(vb, s, at, factor))
   }
   const onDoubleClick = (e: MouseEvent) => {
     if ((e.target as Element).closest('button')) return
@@ -153,8 +160,8 @@ function attachPointers(el: HTMLElement, move: Move) {
     start = { points: [...down.values()], at: null }
   }
   const onDown = (e: PointerEvent) => {
-    // 마우스는 왼쪽 버튼만 끈다(오른쪽 버튼은 메뉴, 가운데는 브라우저 몫).
-    if (e.pointerType === 'mouse' && e.button !== 0) return
+    // 마우스·펜은 주 버튼만 끈다(오른쪽 버튼은 메뉴, 가운데는 브라우저 몫).
+    if (e.pointerType !== 'touch' && e.button !== 0) return
     // 새 손짓이 시작되면 지난 끌기의 클릭 막기는 끝난다(끌기 뒤 click이 오지 않는 브라우저가 있다).
     if (down.size === 0) guard.disarm()
     down.set(e.pointerId, pointOf(el, e))
@@ -164,7 +171,7 @@ function attachPointers(el: HTMLElement, move: Move) {
   const onMove = (e: PointerEvent) => {
     if (!down.has(e.pointerId)) return
     // pointerup을 놓친 마우스(메뉴가 가로챔 등)는 버튼을 떼고 움직이면 잊는다. 그냥 지나가는 마우스로 끌리지 않게.
-    if (e.pointerType === 'mouse' && e.buttons === 0) {
+    if (e.pointerType !== 'touch' && e.buttons === 0) {
       down.delete(e.pointerId)
       restart()
       return
