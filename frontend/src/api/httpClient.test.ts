@@ -301,6 +301,10 @@ describe('createHttpClient — buildings', () => {
     ['a building whose stored location is not a number pair', withBuilding((b) => ({ ...b, location: { lat: '37.5', lng: 127 } }))],
     ['a building whose expected steps are not a list', withBuilding((b) => ({ ...b, expected: { source: 'model', steps: {} } }))],
     ['a dong whose funnel is missing a step', withDong((d) => ({ ...d, funnel: { buildings: 1 } }))],
+    // 계약 밖 부족 사유·동 시세 모양은 그리다 멈추게 하므로 받지 않는다(santa 리뷰).
+    ['a dong with an unknown shortage reason', withDong((d) => ({ ...d, shortage_reason: 'FEW_SOMETHING' }))],
+    ['a dong whose rent has no sample count', withDong((d) => ({ ...d, rent: { median_rent: 50, median_deposit: 1000, fallback: 'dong' } }))],
+    ['a dong without a candidate count', withDong((d) => ({ ...d, candidates: undefined }))],
   ])('treats %s on the building path as a bad response', async (_, text) => {
     const { api } = client(() => Promise.resolve(new Response(text, { status: 200 })))
     expect(await api.recommendBuildings(B1)).toMatchObject({ ok: false, error: { kind: 'server', code: 'BAD_RESPONSE', status: 200 } })

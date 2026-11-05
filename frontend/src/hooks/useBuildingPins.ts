@@ -71,15 +71,17 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
     }
   }, [key, todoKey])
 
-  const all = buildings ?? []
-  // 저장 좌표도 서울 밖이거나 숫자가 아니면 찍지 않는다.
+  return placePins(buildings ?? [], found, failed, !!key)
+}
+
+// 저장 좌표(서울 안 숫자 쌍일 때만) 또는 찾은 자리로 핀을 만들고, 핀 없이 목록에만 둘 건물을 고른다.
+function placePins(all: readonly Building[], found: ReadonlyMap<string, LatLng | null>, failed: ReadonlySet<string>, hasKey: boolean) {
   const placeOf = (b: Building) => (b.location ? (usable(b.location) ? b.location : null) : found.get(b.building_id))
   const pins: BuildingPin[] = all.flatMap((b) => {
     const at = placeOf(b)
     return at ? [{ id: b.building_id, rank: b.rank, label: `${b.rank}위 ${b.name}`, lat: at.lat, lng: at.lng }] : []
   })
   const isMissing = (b: Building) =>
-    b.location ? placeOf(b) === null : !key || found.get(b.building_id) === null || (failed.has(b.building_id) && !found.has(b.building_id))
-  const missing = new Set(all.filter(isMissing).map((b) => b.building_id))
-  return { pins, missing }
+    b.location ? placeOf(b) === null : !hasKey || found.get(b.building_id) === null || (failed.has(b.building_id) && !found.has(b.building_id))
+  return { pins, missing: new Set(all.filter(isMissing).map((b) => b.building_id)) }
 }

@@ -264,7 +264,7 @@ describe('building pins (Kakao map + browser geocoder)', () => {
     expect(overlays).toHaveLength(shown.buildings.length - 1)
     // 핀이 지도를 누르는 동작으로 새지 않고(clickable), 지도는 그 동의 핀을 모두 담는다(MEDIUM 2·3).
     expect(overlays.every((o) => o.clickable === true)).toBe(true)
-    expect(setBounds).toHaveBeenCalled()
+    await waitFor(() => expect(setBounds).toHaveBeenCalled())
     expect(within(screen.getByRole('list', { name: '건물 후보 목록' })).getAllByText('지도 핀 없음')).toHaveLength(1)
 
     // 오버레이 핀 → 목록 행

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { FUNNEL_STEPS, type ApiError, type Basis, type Building, type BuildingDong, type BuildingMeta } from '../api/types'
 import type { BuildingsState } from '../hooks/useBuildings'
 import { apiFieldLabel, ERROR_LABEL } from '../lib/apiErrors'
@@ -15,6 +15,7 @@ import {
 } from '../lib/buildings'
 import { AMENITY_LABELS, FALLBACK_LABELS } from '../lib/format'
 import { fieldErrorsFromApi } from '../lib/form'
+import './BuildingList.css'
 import { prefersReducedMotion } from '../lib/motion'
 
 interface Props {
@@ -165,12 +166,21 @@ function BuildingItem({ building: b, dong, selected, noPin, onSelect }: ItemProp
 
 const BasisTag = ({ basis }: { basis: Basis }) => (isDongBasis(basis) ? <span className="tag tag-basis">{DONG_BASIS_LABEL}</span> : null)
 
-function Facts({ building: b, dong }: { building: Building; dong: BuildingDong }) {
-  const { recent, station, commute, amenity } = b
-  const step = expectedStep(b)
-  const amenities = Object.entries(amenity.counts).map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v ?? '—'}`)
+function Facts({ building, dong }: { building: Building; dong: BuildingDong }) {
   return (
     <dl className="building-facts">
+      <RentFacts building={building} dong={dong} />
+      <PlaceFacts building={building} />
+    </dl>
+  )
+}
+
+// 값: 최근 실거래, (작은 표본이면) 동 시세, 예상 월세와 그 출처.
+function RentFacts({ building: b, dong }: { building: Building; dong: BuildingDong }) {
+  const { recent } = b
+  const step = expectedStep(b)
+  return (
+    <>
       <div>
         <dt>최근 실거래</dt>
         <dd>
@@ -199,36 +209,35 @@ function Facts({ building: b, dong }: { building: Building; dong: BuildingDong }
           </dd>
         </div>
       )}
-      <div>
-        <dt>전용면적</dt>
-        <dd>{b.area_m2 === null ? '모름' : `${b.area_m2}㎡`}</dd>
-      </div>
-      <div>
-        <dt>건축</dt>
-        <dd>{b.build_year === null ? '모름' : `${b.build_year}년`}</dd>
-      </div>
-      <div>
-        <dt>역</dt>
-        <dd>
-          {station.name} 도보 {station.walk_min}분 · {station.distance_m.toLocaleString('ko-KR')}m <BasisTag basis={station.basis} />
-        </dd>
-      </div>
-      <div>
-        <dt>통근</dt>
-        <dd>
-          {commute.minutes}분{commute.transfers > 0 && ` · 환승 ${commute.transfers}회`} <BasisTag basis={commute.basis} />
-        </dd>
-      </div>
-      <div>
-        <dt>편의시설</dt>
-        <dd>
-          {amenities.join(' · ')} <BasisTag basis={amenity.basis} />
-        </dd>
-      </div>
-      <div>
-        <dt>적합도</dt>
-        <dd>{b.score.toLocaleString('ko-KR', { maximumFractionDigits: 1 })}점</dd>
-      </div>
-    </dl>
+    </>
+  )
+}
+
+const Fact = ({ term, children }: { term: string; children: ReactNode }) => (
+  <div>
+    <dt>{term}</dt>
+    <dd>{children}</dd>
+  </div>
+)
+
+// 건물: 면적·연도, 위치에서 나온 값(역·통근·편의시설, 동 기준이면 글로 밝힌다), 적합도.
+function PlaceFacts({ building: b }: { building: Building }) {
+  const { station, commute, amenity } = b
+  const amenities = Object.entries(amenity.counts).map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v ?? '—'}`)
+  return (
+    <>
+      <Fact term="전용면적">{b.area_m2 === null ? '모름' : `${b.area_m2}㎡`}</Fact>
+      <Fact term="건축">{b.build_year === null ? '모름' : `${b.build_year}년`}</Fact>
+      <Fact term="역">
+        {station.name} 도보 {station.walk_min}분 · {station.distance_m.toLocaleString('ko-KR')}m <BasisTag basis={station.basis} />
+      </Fact>
+      <Fact term="통근">
+        {commute.minutes}분{commute.transfers > 0 && ` · 환승 ${commute.transfers}회`} <BasisTag basis={commute.basis} />
+      </Fact>
+      <Fact term="편의시설">
+        {amenities.join(' · ')} <BasisTag basis={amenity.basis} />
+      </Fact>
+      <Fact term="적합도">{b.score.toLocaleString('ko-KR', { maximumFractionDigits: 1 })}점</Fact>
+    </>
   )
 }
