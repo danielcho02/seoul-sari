@@ -106,4 +106,17 @@ describe('pin layout at a distance', () => {
     for (let i = 0; i < 4; i++) await user.click(screen.getByRole('button', { name: '지도 축소' }))
     expect(screen.queryByRole('list', { name: '건물 핀' })).not.toBeInTheDocument()
   })
+
+  it('opens a long-route dong without building pins until the user zooms in once (결정 3 그대로)', async () => {
+    const user = userEvent.setup()
+    const rail = await searchWide(user)
+    expect(rail[4]).toHaveAccessibleName(/대학동/)
+    await user.click(rail[4])
+    // 목록이 온 뒤에 본다(핀 데이터가 아직 없어서 핀이 없는 것과 가리지 않는다).
+    await screen.findByRole('list', { name: '건물 후보 목록' })
+    // 경로 전체를 맞춘 보기는 BUILDING_MAX_VIEW_W보다 넓어 건물 핀을 찍지 않는다.
+    expect(screen.queryByRole('list', { name: '건물 핀' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '지도 확대' }))
+    expect(screen.getByRole('list', { name: '건물 핀' })).toBeInTheDocument()
+  })
 })
