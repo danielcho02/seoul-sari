@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
 import { projectDongs, type DongCollection } from './geo'
-import { fitToSafeArea, focusBox, focusCodes, focusOf } from './mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, focusOf, overlayInsets } from './mapFocus'
 
 const map = projectDongs(JSON.parse(geoRaw) as DongCollection)
 const ratio = (b: number[]) => b[2] / b[3]
@@ -91,5 +91,26 @@ describe('focusOf', () => {
     expect(focusOf(area, 'dong')).toEqual({ level: 'dong', code: '1162058500' })
     expect(focusOf(area, 'station')).toEqual({ level: 'station', lat: 37.4769, lng: 126.9637 })
     expect(focusOf({ ...area, nearest_station: { name: '없는역' } }, 'station')).toEqual({ level: 'dong', code: '1162058500' })
+  })
+})
+
+// QA Q2: 상세 패널이 열린 채 '서울' 단계면 1280×800에서 서울이 지도 면적의 15%뿐이었다(고정 여백을 다 빼고 맞춤).
+describe('overlayInsets', () => {
+  const FRAME = { w: 1246, h: 658 }
+  const share = (vb: number[]) => ((map.width * FRAME.w) / vb[2]) * ((map.height * FRAME.w) / vb[2]) / (FRAME.w * FRAME.h)
+
+  it('keeps the panel and bars out of the way when zoomed in (desktop)', () => {
+    expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong' })).toEqual({ top: 136, right: 420, bottom: 200, left: 24 })
+    expect(overlayInsets({ wide: true, panelOpen: false, level: 'gu' }).right).toBe(24)
+  })
+
+  it('lets the whole city use most of the map at the 서울 level, even with the panel open', () => {
+    const insets = overlayInsets({ wide: true, panelOpen: true, level: 'seoul' })
+    expect(insets.right).toBe(420)
+    expect(share(fitToSafeArea([0, 0, map.width, map.height], FRAME, insets))).toBeGreaterThanOrEqual(0.4)
+  })
+
+  it('uses the small mobile margins on narrow screens', () => {
+    expect(overlayInsets({ wide: false, panelOpen: true, level: 'seoul' })).toEqual({ top: 64, right: 16, bottom: 76, left: 16 })
   })
 })
