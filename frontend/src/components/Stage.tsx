@@ -1,6 +1,9 @@
-import type { Ref } from 'react'
-import type { ApiError, ApiErrorKind, Area, EmptyReason } from '../api/types'
+import { useState, type Ref } from 'react'
+import type { ApiError, Area, EmptyReason } from '../api/types'
+import { useBuildingPins } from '../hooks/useBuildingPins'
+import type { BuildingsState } from '../hooks/useBuildings'
 import type { RecommendationState } from '../hooks/useRecommendation'
+import { apiFieldLabel, ERROR_LABEL } from '../lib/apiErrors'
 import { fieldErrorsFromApi } from '../lib/form'
 import type { FocusLevel, MapFocus } from '../lib/mapFocus'
 import { SORT_LABELS, type SortKey } from '../lib/rank'
@@ -16,28 +19,6 @@ const EMPTY_TEXT: Record<EmptyReason, string> = {
   NO_AREA_IN_BUDGET: '예산에 맞는 동네가 없어요',
   NO_AREA_IN_COMMUTE: '통근시간 안 동네가 없어요',
   NO_AREA_IN_BOTH: '예산과 통근을 함께 맞는 동네가 없어요',
-}
-
-// API 오류의 fields 경로를 화면 이름으로 바꾼다.
-const API_FIELD_LABELS: Record<string, string> = {
-  destination: '목적지',
-  'budget.max_deposit': '보증금',
-  'budget.max_rent': '월세',
-  max_commute_min: '통근',
-  weights: '중요도',
-  area_band: '면적',
-  mode: '교통',
-  housing_types: '주거유형',
-  limit: '결과 수',
-  body: '요청 본문',
-}
-
-// 오류 줄 앞의 짧은 이름. 무엇이 실패했는지 먼저 말하고, 뒤에 API·클라이언트 문장이 온다.
-const ERROR_LABEL: Record<ApiErrorKind, (status: number | null) => string> = {
-  validation: () => '조건 확인',
-  server: (status) => (status ? `서버 오류(${status})` : '서버 오류'),
-  timeout: () => '응답 지연',
-  network: () => '연결 실패',
 }
 
 export type ResultView = 'list' | 'map'
@@ -73,6 +54,9 @@ interface Props {
   onLockLevel: (level: FocusLevel) => void
   onRetry: () => void
   onApply: (suggestion: Suggestion) => void
+  // 동 상세의 건물 후보(결과 동 전체를 한 요청으로 받은 상태)
+  buildings: BuildingsState
+  onRetryBuildings: () => void
 }
 
 function statusText(state: RecommendationState, shown: number): string {
@@ -91,6 +75,19 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { state, areas, sorted, selected } = p
   const success = state.status === 'success'
   const empty = success && !areas.length
+  // 고른 건물은 지도 핀과 상세 목록이 함께 쓴다. 다른 동을 열거나 새 결과가 오면(selected가 바뀌면) 잊는다.
+  // 렌더 중에 이전 값과 비교해 바로 고친다(React 문서의 "props가 바뀌면 상태 조정" 방식, 효과 없이).
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null)
+  const [pickedIn, setPickedIn] = useState(selected)
+  if (pickedIn !== selected) {
+    setPickedIn(selected)
+    setSelectedBuildingId(null)
+  }
+  const selectBuilding = (id: string) => setSelectedBuildingId(id)
+  // 열린 동의 건물만 지도에 찍는다. 저장 좌표가 없으면 브라우저에서 지오코딩해 표시만 한다(메모리에만).
+  const dongBuildings =
+    p.buildings.status === 'success' && selected ? (p.buildings.dongs.find((d) => d.adm_cd10 === selected.adm_cd10)?.buildings ?? null) : null
+  const { pins: buildingPins, missing: missingPins } = useBuildingPins(dongBuildings)
 
   return (
     <main id="main" tabIndex={-1} className={`stage is-${state.status} view-${p.view}`} aria-labelledby="results-title">
@@ -146,6 +143,9 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         onSelect={p.onSelect}
         onHover={p.onMapHover}
         onClear={p.onClearZoom}
+        buildingPins={buildingPins}
+        selectedBuildingId={selectedBuildingId}
+        onSelectBuilding={selectBuilding}
       />
 
       {state.status === 'error' && <ErrorLine error={state.error} messageRef={errorRef} onRetry={p.onRetry} onEdit={p.onEditConditions} />}
@@ -171,6 +171,12 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
           onPreview={p.onPreviewLevel}
           onLock={p.onLockLevel}
           onClose={p.onCloseDetail}
+          buildings={p.buildings}
+          selectedBuildingId={selectedBuildingId}
+          onSelectBuilding={selectBuilding}
+          missingPins={missingPins}
+          onRetryBuildings={p.onRetryBuildings}
+          onEditConditions={p.onEditConditions}
         />
       )}
     </main>
@@ -234,10 +240,6 @@ function ErrorLine({ error, messageRef, onRetry, onEdit }: ErrorLineProps) {
     </div>
   )
 }
-
-// 'destination.lat' → '목적지'. 모르는 경로는 그대로 둔다(계약에 새 필드가 생겨도 무엇인지는 보이게).
-const apiFieldLabel = (path: string) =>
-  API_FIELD_LABELS[path] ?? API_FIELD_LABELS[path.split('.')[0]] ?? path
 
 // 결과 줄과 같은 모양(순위·썸네일·이름·가격)의 회색 뼈대. 자리가 그대로라 결과가 와도 화면이 튀지 않는다.
 function RailSkeleton() {

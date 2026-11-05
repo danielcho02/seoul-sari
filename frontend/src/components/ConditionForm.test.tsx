@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { INITIAL_FORM, type FormValues } from '../lib/form'
+import { INITIAL_FORM, PRESET_DESTINATIONS, type FormValues } from '../lib/form'
 import ConditionForm from './ConditionForm'
 
 // 폼 값은 App이 들고 있다. 테스트에서는 같은 일을 하는 얇은 껍데기를 쓴다.
@@ -123,6 +123,41 @@ describe('ConditionForm (steps)', () => {
     expect(screen.getByRole('radio', { name: '33㎡ 이하' })).toBeChecked()
     expect(screen.getByRole('radio', { name: '지하철' })).toBeChecked()
     expect(screen.getByRole('radio', { name: '버스 준비 중' })).toBeDisabled()
+  })
+
+  it('offers an optional build-year floor under 더 보기, for building candidates only', async () => {
+    const { user } = setup()
+    await user.click(screen.getByRole('button', { name: '더 보기' }))
+    const year = screen.getByRole('textbox', { name: '최소 건축연도 (년 이후)' })
+    expect(year).toHaveValue('')
+    expect(year).not.toBeRequired()
+    expect(year).toHaveAccessibleDescription(/건물 후보에만/)
+  })
+
+  it('validates the build year on submit, opens 더 보기 and focuses the field', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness onSubmit={onSubmit} busy={false} mode="sheet" start={{ ...INITIAL_FORM, destination: PRESET_DESTINATIONS[0], minBuildYear: '1800' }} />)
+    await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+    expect(onSubmit).not.toHaveBeenCalled()
+    const year = screen.getByRole('textbox', { name: '최소 건축연도 (년 이후)' })
+    expect(year).toHaveFocus()
+    expect(year).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent(/건축연도/)
+  })
+
+  it('shows a server error on the build year with 더 보기 open', () => {
+    render(
+      <ConditionForm
+        values={{ ...INITIAL_FORM, destination: PRESET_DESTINATIONS[0], minBuildYear: '2010' }}
+        onChange={() => {}}
+        onSubmit={() => {}}
+        busy={false}
+        mode="sheet"
+        serverErrors={{ minBuildYear: '서버가 이 건축연도를 받지 않았어요. 값을 확인하세요.' }}
+      />,
+    )
+    expect(screen.getByRole('textbox', { name: '최소 건축연도 (년 이후)' })).toHaveAccessibleDescription(/서버가 이 건축연도/)
   })
 
   it('marks required fields and announces field errors as alerts (frontend-a11y)', async () => {

@@ -6,6 +6,7 @@ import { useSubway } from '../hooks/useSubway'
 import { scoreBucket } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
 import { fitToSafeArea, focusBox, focusCodes, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
+import type { BuildingPin } from '../lib/buildings'
 import { layoutPins } from '../lib/pins'
 import { drawRoute, projectSubway } from '../lib/subwayLayer'
 import { RouteLayer, StationLabels, Stations, SubwayLines } from './SubwayLayers'
@@ -28,6 +29,10 @@ export interface MapProps {
   onSelect: (admCd10: string) => void
   onHover: (admCd10: string | null) => void
   onClear: () => void
+  // 열린 동 상세의 건물 핀(S6b). 누르면 상세 목록의 그 행이 강조된다.
+  buildingPins?: BuildingPin[]
+  selectedBuildingId?: string | null
+  onSelectBuilding?: (buildingId: string) => void
 }
 
 const PIN_COUNT = 9
@@ -46,7 +51,7 @@ export default function SeoulMap(props: MapProps) {
   )
 }
 
-function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSelect, onHover, onClear }: MapProps & { map: ProjectedMap }) {
+function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSelect, onHover, onClear, ...b }: MapProps & { map: ProjectedMap }) {
   const frame = useRef<HTMLDivElement>(null)
   const size = useElementSize(frame)
   const clipId = useId()
@@ -186,6 +191,8 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         })}
       </ol>
 
+      <BuildingPins pins={b.buildingPins} selectedId={b.selectedBuildingId ?? null} onSelect={b.onSelectBuilding} place={(p) => pinPlacement(map.project(p.lng, p.lat), vb, size, insets)} />
+
       {subwayState.status === 'failed' && <p className="map-note map-note-corner">노선도를 불러오지 못했습니다</p>}
 
       {zoomed && (
@@ -225,6 +232,39 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         </div>
       )}
     </div>
+  )
+}
+
+// 건물 핀: 순위 번호 버튼. 이름은 "n위 건물명"이고 누름 상태로 고른 건물을 알린다. 키보드는 상세 목록의 행 버튼으로도 같은 일을 한다.
+interface BuildingPinsProps {
+  pins?: BuildingPin[]
+  selectedId: string | null
+  onSelect?: (buildingId: string) => void
+  place: (pin: BuildingPin) => ReturnType<typeof pinPlacement>
+}
+
+function BuildingPins({ pins = [], selectedId, onSelect, place }: BuildingPinsProps) {
+  const shown = pins.flatMap((pin) => {
+    const at = place(pin)
+    return at ? [{ pin, at }] : []
+  })
+  if (!shown.length) return null
+  return (
+    <ol className="pins building-pins" aria-label="건물 핀">
+      {shown.map(({ pin, at }) => (
+        <li key={pin.id} style={at.style}>
+          <button
+            type="button"
+            className="building-pin"
+            aria-label={pin.label}
+            aria-pressed={pin.id === selectedId}
+            onClick={() => onSelect?.(pin.id)}
+          >
+            {pin.rank}
+          </button>
+        </li>
+      ))}
+    </ol>
   )
 }
 

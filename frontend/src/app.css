@@ -2005,22 +2005,6 @@ img.media {
   text-wrap: pretty;
 }
 
-.buildings {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 16px;
-  padding: 14px 16px;
-  border: 1px dashed var(--control);
-  border-radius: var(--radius-control);
-}
-
-.buildings h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
 /* ── 시트·모달 ───────────────────────────── */
 .sheet-backdrop {
   position: fixed;
