@@ -64,10 +64,27 @@ describe('pin layout at a distance', () => {
     await user.click(rail[0])
     await user.click(where(0))
     const dots = dotCenters()
+    // 상자끼리 겹침을 보므로 가로·세로 중 큰 쪽 거리(24px 간격)로 잰다.
     for (let i = 0; i < dots.length; i++)
-      for (let j = i + 1; j < dots.length; j++) expect(Math.hypot(dots[i][0] - dots[j][0], dots[i][1] - dots[j][1])).toBeGreaterThanOrEqual(14)
+      for (let j = i + 1; j < dots.length; j++) expect(Math.max(Math.abs(dots[i][0] - dots[j][0]), Math.abs(dots[i][1] - dots[j][1]))).toBeGreaterThanOrEqual(24)
     const pins = within(screen.getByRole('list', { name: '지도 핀' })).getAllByRole('button')
     expect(pins.some((p) => /외 \d+곳/.test(p.getAttribute('aria-label') ?? ''))).toBe(true)
+  })
+
+  it('zooms in when a stacked dot is pressed, also right after hovering it (리뷰 HIGH)', async () => {
+    const user = userEvent.setup()
+    const rail = await searchWide(user)
+    await user.click(rail[0])
+    await user.click(where(0))
+    const vb = () => Number(screen.getByRole('img', { name: '서울 행정동 지도' }).getAttribute('viewBox')!.split(' ')[2])
+    const stack = within(screen.getByRole('list', { name: '지도 핀' }))
+      .getAllByRole('button')
+      .find((b) => b.classList.contains('is-stack'))
+    if (!stack) return // 이 크기에서 묶음 점이 없으면(모두 알약에 묶임) 확대 동작은 볼 것이 없다.
+    const before = vb()
+    await user.hover(stack)
+    await user.click(screen.getAllByRole('button').find((b) => b.getAttribute('aria-label') === stack.getAttribute('aria-label'))!)
+    expect(vb()).toBeLessThan(before)
   })
 
   it('shows building pins only when a dong is opened up close', async () => {

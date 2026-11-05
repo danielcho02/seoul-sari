@@ -49,10 +49,17 @@ describe('stackDots', () => {
     expect(extra.get('1')).toBe(1)
   })
 
-  it('hides a dot covered by an obstacle (a building pin) without counting it on a dot', () => {
-    const { hidden, extra } = stackDots([pin('1', 0, 0), pin('2', 200, 200)], new Set(['1']), [{ id: 'b', x: 190, y: 190, w: 28, h: 28 }])
-    expect([...hidden]).toEqual(['2'])
-    expect(extra.size).toBe(0)
+  it('counts a dot hidden by an obstacle or a non-dong pill on the nearest dong marker (리뷰: 세지 않고 사라졌다)', () => {
+    const pins = [pin('dest', 500, 500), pin('1', 0, 0), pin('2', 200, 200), pin('3', 505, 470)]
+    const { hidden, extra } = stackDots(pins, new Set(['dest', '1']), [{ id: 'b', x: 190, y: 190, w: 28, h: 28 }], new Set(['1', '2', '3']))
+    expect([...hidden].sort()).toEqual(['2', '3'])
+    expect(extra.get('1')).toBe(2)
+    expect(extra.has('dest')).toBe(false)
+  })
+
+  it('keeps dots at least 24px apart (WCAG 2.5.8 spacing), not just 14px', () => {
+    const { hidden } = stackDots([pin('1', 0, 0), pin('2', 300, 300), pin('3', 320, 300)], new Set(['1']))
+    expect([...hidden]).toEqual(['3'])
   })
 })
 
