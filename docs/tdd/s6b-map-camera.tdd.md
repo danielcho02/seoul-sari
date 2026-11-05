@@ -25,14 +25,14 @@
 
 | # | 기준 | 테스트 | 결과 |
 |---|---|---|---|
-| 1 | 휠·끌기·두 손가락·더블클릭·방향키·+/−로 지도만 움직인다, 휠이 페이지를 굴리지 않는다 | `useMapCamera.test.ts`(12개), `mapCamera.test.tsx` › 버튼·방향키 | PASS |
+| 1 | 휠·끌기·두 손가락·더블클릭·방향키·+/−로 지도만 움직인다, 휠이 페이지를 굴리지 않는다 | `useMapCamera.test.ts`(20개), `mapCamera.test.tsx` › 버튼·방향키 | PASS |
 | 2 | 끌기 뒤에는 핀·동이 눌리지 않고, 짧은 탭과 그다음 탭은 눌린다 | `useMapCamera.test.ts` › `pans with a one-finger drag and swallows the click…`·`lets a tap through…`·`lets the next tap through when the browser sent no click after a drag` | PASS |
 | 3 | 확대 범위·이동 한계(서울을 화면 밖으로 끌어내지 못함, 덮인 가장자리 기준) | `camera.test.ts` › `clampCamera`(4개), `useMapCamera.test.ts` › `never lets the map leave the view` | PASS |
 | 4 | 상세가 열린 서울 단계에서 서울이 지도 면적 40% 이상(1280×800) | `mapFocus.test.ts` › `lets the whole city use most of the map at the 서울 level…`(1246×658에서 43%), `mapCamera.test.tsx` › `shows Seoul large at the 서울 level even with the detail open on a wide screen` | PASS(서울 경계 상자 기준 43%) |
 | 5 | 직접 움직인 보기는 동을 바꿔도 그대로, 위치 줄·"전체 보기"에서 다시 맞춤(결정 2) | `mapCamera.test.tsx` › `keeps a view the user moved when another dong opens, and refits on 전체 보기`, `refits when a level on the location line is chosen`, `useMapCamera.test.ts` › `keeps the user view…` | PASS |
 | 6 | 키보드·끌기 없는 대안(WCAG 2.5.7), 지도가 Tab에 한 번 걸림 | `mapCamera.test.tsx` › `makes the map focusable…`, `App.test.tsx` › 키보드 흐름(정렬 → 지도 → 첫 핀) | PASS |
 | 7 | 움직임 줄이기면 애니메이션 없이 바로 | `useMapCamera.test.ts` › `follows the focus target…`(jsdom = 줄이기), SeoulMap 경로 맞춤 테스트 | PASS |
-| 8 | 모바일: 시트 밑을 끌어서 본다(Q6) | 브라우저 375×812: 방향키 아래 → viewBox y 597 → 679, `clampCamera` | PASS(브라우저 수동) |
+| 8 | 모바일: 시트 밑을 볼 수 있다(Q6). 지도는 페이지 흐름 안(60vh)이라 한 손가락 세로 끌기는 페이지 스크롤, 지도 이동은 가로 끌기·두 손가락·방향키·+/− | 브라우저 375×812: 방향키 아래 → viewBox y 597 → 679, `touch-action: pan-y`(데스크톱 `none`), 페이지 스크롤 됨 | PASS(브라우저 수동) |
 
 ## 4. RED → GREEN
 
@@ -48,6 +48,8 @@
 | GREEN | `a7e34b4` | 12개 통과, 브라우저에서 끌기 뒤 탭으로 행운동이 열림 |
 | RED 리뷰 | `eea3af9` | 9개 실패(위 리뷰 표) |
 | GREEN 리뷰 | `7c75425` | 41개 파일 527개 통과(이 실행에서는 타이밍 테스트도 통과). `attachPointers`는 `clickGuard`로 나눠 50줄 이하 |
+| RED santa 2 | `d739443` | 2개 실패(Ctrl+마우스 휠이 지도 4.5배·브라우저 확대 막음, 펜 오른쪽 버튼으로 끌림) |
+| GREEN santa 2 | (아래 커밋) | 41개 파일 529개 모두 통과. 모바일 `touch-action: pan-y`·초점 outline·`user-select` 는 브라우저 계산된 스타일로 확인 |
 
 ## 리뷰
 
@@ -66,12 +68,18 @@ React 리뷰어 1, santa 독립 리뷰어 2(같은 채점표). 셋 다 CRITICAL 
 | 문서의 64%가 틀림 | santa C | 고침(위) |
 | `refocus` 중복, `_` 키 | React LOW·santa C | 고침 |
 | 동을 더블클릭하면 그 동이 열리면서 확대 | santa B | 남김: 연 동을 확대해 보는 것과 같아 해가 없다 |
-| 모바일 +/−가 오른쪽 가장자리 핀을 가릴 수 있음, `touch-action: none`이 모바일 지도 칸에서 페이지 스크롤을 막음 | santa B·React LOW | 남김: 지도 보기에서는 지도 칸이 화면을 채워 스크롤할 페이지가 없다. 핀 겹침은 PR B에서 함께 본다 |
+| 모바일 +/−가 오른쪽 가장자리 핀을 가릴 수 있음 | santa B | 남김: 핀 겹침은 PR B에서 함께 본다 |
+| `touch-action: none`이 모바일 지도 칸(60vh, 페이지 흐름 안)에서 페이지 스크롤을 막음 | React LOW·santa 2라운드 B | 1라운드에서 "지도 칸이 화면을 채운다"며 남겼으나 틀린 판단이었다. 고침: 모바일은 `pan-y`(한 손가락 세로는 페이지, 두 손가락·가로 끌기·버튼·방향키는 지도) |
+| Ctrl + 마우스 휠 한 칸이 지도를 4.5배 확대하고 브라우저 확대를 막음, 휠 한 번 상한 없음 | santa 2라운드 B·C | 고침: Ctrl + 큰 delta(≥50)는 브라우저에 넘기고, 트랙패드 핀치(작은 delta)만 지도. 휠 한 번 최대 2배 |
+| 펜 오른쪽·배럴 버튼으로 끌림 | santa 2라운드 C | 고침: 터치가 아니면 주 버튼만 |
+| 초점 테두리(inset box-shadow)가 동 도형에 가림, 끌기·더블클릭으로 글자 선택 | santa 2라운드 B | 고침: `outline`(음수 offset), `user-select: none` |
+| 문서의 테스트 수·역할 이름이 오래됨 | santa 2라운드 B·C | 고침 |
+| 끌지 않는 이동 버튼(2.5.7), 키 안내를 눈에 보이게 | santa 2라운드 B·C 제안 | 남김: +/−·더블클릭·위치 줄·방향키로 끌기 없이 갈 수 있다. 눈에 보이는 안내는 PR B 디자인 때 |
 | 화면 크기가 바뀔 때 사용자 보기를 다시 한계 안으로 | santa B | 남김: 다음 조작 때 맞춰진다 |
 
 ## 5. 확인한 것
 
-- `npm ci` · `npm run lint` · `npm run coverage`(1개 실패는 Windows 로컬 타이밍 테스트 `announces loading politely`. 그것만 뺀 실행 41개 파일 518개 통과, 구문 97.78%·분기 93.02%·함수 98.56%·줄 98.79%) · `npm run build`(JS 356.85kB, gzip 111.67kB) · `npm run check:bundle` 통과 · `npm run gen:api` 뒤 차이 없음.
+- `npm ci` · `npm run lint` · `npm run coverage`(1개 실패는 Windows 로컬 타이밍 테스트 `announces loading politely`. 리뷰 1라운드 반영 뒤 그것만 뺀 실행 41개 파일 526개 통과, 구문 97.81%·분기 93.07%·함수 98.57%·줄 98.81%) · `npm run build`(JS 357.37kB, gzip 111.87kB) · `npm run check:bundle` 통과 · `npm run gen:api` 뒤 차이 없음.
 - 브라우저(목업, 1280×800): 실제 휠 → viewBox 폭 1899 → 1211, 페이지 스크롤 0, "전체 보기" 나타남 / 실제 끌기 → 이동 / 상세 열림·서울 단계에서 서울이 크게 보임(계산값: 1246×658 지도에서 서울 경계 상자 656×538, 43%. 전에는 15%. 브라우저에서 잰 802×657(64%)은 동 그룹 상자를 잘못 읽은 값이라 쓰지 않는다 — santa C 지적) / `touch-action: none`(계산된 스타일. vitest는 CSS를 빈 문자열로 읽어 자동 테스트하지 못한다). 휠 한 단계 처리 중앙값 13.7ms·p90 23.7ms(개발 빌드, 역 392개·핀 9개). 375×812: 지도 375×374, +/−가 "전체 보기"·범례와 겹치지 않음.
 - 브라우저 패널이 숨겨져 있어 rAF가 멈춰 트윈은 끝까지 볼 수 없었다. 제스처 확인 때는 페이지에서 움직임 줄이기를 켰다(트윈 없이 바로).
 
@@ -79,5 +87,5 @@ React 리뷰어 1, santa 독립 리뷰어 2(같은 채점표). 셋 다 CRITICAL 
 
 - 실기기 손가락(두 손가락 확대 감도, iOS Safari 제스처, 페이지 확대가 정말 막히는지)은 배포본에서 사람이 본다.
 - 휠 한 단계 p90 23.7ms(개발 빌드)는 한 프레임(16ms)을 넘는다. 운영 빌드에서 다시 재고, 넘으면 확대 중 `unit` 양자화를 굵게 하거나 역 점을 덜 그린다.
-- 스크린 리더에서 `role="application"`이 읽기 모드를 바꾸는 것(방향키가 지도로 간다)을 NVDA·VoiceOver로 확인한다.
+- NVDA·VoiceOver에서 지도 영역(`role="region"` "지도")과 설명, 둘러보기 모드에서 범례·핀이 읽히는지, 초점 모드에서 방향키가 지도로 가는지 사람이 확인한다.
 - PR B: 점↔점 겹침(Q3), 건물 핀을 배치에 넣고 동·역 단계에서만(Q4, 결정 3), 이름표와 핀(Q5), 역 점 모양(Q8). 따로: 카카오 지도(Q7).
