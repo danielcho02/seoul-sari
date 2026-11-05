@@ -22,9 +22,11 @@ export interface FormValues {
   maxCommute: string
   weights: Weights
   areaBand: AreaBand
+  // 선호 건축연도 하한(S6b). 건물 후보에만 쓰고, 비우면 제한 없음이라 요청에 넣지 않는다.
+  minBuildYear: string
 }
 
-export type FieldName = 'destination' | 'maxDeposit' | 'maxRent' | 'maxCommute' | 'weights'
+export type FieldName = 'destination' | 'maxDeposit' | 'maxRent' | 'maxCommute' | 'weights' | 'minBuildYear'
 export type FieldErrors = Partial<Record<FieldName, string>>
 
 // 기본값은 P1(대학생) 조건이다. 목적지만 고르면 바로 추천을 볼 수 있다.
@@ -35,6 +37,17 @@ export const INITIAL_FORM: FormValues = {
   maxCommute: '40',
   weights: { cost: 40, commute: 35, station: 15, amenity: 10 },
   areaBand: 'le33',
+  minBuildYear: '',
+}
+
+// 계약(BuildingRequest.min_build_year)은 1900~2100이다. 화면은 올해까지만 받는다(미래 건축연도 하한은 후보를 모두 지운다).
+const MIN_BUILD_YEAR = 1900
+
+// 비어 있으면 null(제한 없음), 네 자리 정수가 아니면 NaN.
+export function parseBuildYear(input: string): number | null {
+  const cleaned = input.trim()
+  if (!cleaned) return null
+  return /^\d{4}$/.test(cleaned) ? Number(cleaned) : Number.NaN
 }
 
 const NUMBER_FIELDS = [
@@ -59,6 +72,10 @@ export function validateForm(values: FormValues): FieldErrors {
       errors[f.name] = `${f.topic} ${f.min.toLocaleString('ko-KR')}~${f.max.toLocaleString('ko-KR')}${f.unit} 사이여야 합니다.`
   }
   if (!normalizeWeights(values.weights)) errors.weights = '중요도를 하나 이상 0보다 크게 두세요.'
+  const year = parseBuildYear(values.minBuildYear)
+  const thisYear = new Date().getFullYear()
+  if (year !== null && !(year >= MIN_BUILD_YEAR && year <= thisYear))
+    errors.minBuildYear = `건축연도는 ${MIN_BUILD_YEAR}~${thisYear}년 사이 네 자리로 입력하거나 비워 두세요.`
   return errors
 }
 
@@ -92,6 +109,7 @@ export const SERVER_FIELD_ERROR: Record<FieldName, string> = {
   maxRent: '서버가 이 월세를 받지 않았어요. 값을 확인하세요.',
   maxCommute: '서버가 이 통근시간을 받지 않았어요. 값을 확인하세요.',
   weights: '서버가 이 중요도를 받지 않았어요. 다시 조절하세요.',
+  minBuildYear: '서버가 이 건축연도를 받지 않았어요. 값을 확인하세요.',
 }
 
 const API_FIELD_PATHS: readonly [path: string, fields: readonly FieldName[]][] = [
@@ -101,6 +119,7 @@ const API_FIELD_PATHS: readonly [path: string, fields: readonly FieldName[]][] =
   ['budget', ['maxDeposit', 'maxRent']],
   ['max_commute_min', ['maxCommute']],
   ['weights', ['weights']],
+  ['min_build_year', ['minBuildYear']],
 ]
 
 export function fieldErrorsFromApi(paths: readonly string[]): FieldErrors {
