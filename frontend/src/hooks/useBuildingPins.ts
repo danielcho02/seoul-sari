@@ -38,6 +38,8 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
   const cache = useRef(new Map<string, LatLng | null>())
   const [found, setFound] = useState<ReadonlyMap<string, LatLng | null>>(() => new Map())
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
+  // 마지막으로 던진 질문. geocode는 늘 끝난다(GEOCODE_TIMEOUT_MS)라 기다려도 막히지 않는다.
+  const inflight = useRef<Promise<unknown>>(Promise.resolve())
   const todo = (buildings ?? []).filter((b) => !b.location).map((b) => [b.building_id, b.address] as const)
   const todoKey = JSON.stringify(todo)
 
@@ -54,8 +56,14 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
         const geocoder = new sdk.maps.services.Geocoder()
         // 한 번에 하나씩 묻는다(카카오 호출 한도). 상세를 닫거나 동을 바꾸면 남은 주소는 묻지 않는다.
         for (const [id, address] of items) {
+          // 동을 바꿔도 앞 실행의 질문이 끝난 뒤에 묻는다(한 번에 하나).
+          await inflight.current
           if (stopped) return
-          const at = await geocode(sdk, geocoder, address)
+          // 앞 실행이 이미 찾았다.
+          if (cache.current.has(id)) continue
+          const asking = geocode(sdk, geocoder, address)
+          inflight.current = asking
+          const at = await asking
           // 동을 바꾼 사이에 온 답도 맞는 답이라 기억하고 화면 상태에 올린다(돌아오면 다시 묻지 않는다).
           if (at !== 'error') {
             cache.current.set(id, at)

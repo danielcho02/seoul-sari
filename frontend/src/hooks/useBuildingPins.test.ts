@@ -118,6 +118,61 @@ describe('useBuildingPins', () => {
     expect(addressSearch).toHaveBeenCalledTimes(1)
   })
 
+  // 답을 손으로 보낸다. 동시에 몇 개를 묻고 있는지(peak)를 센다.
+  function heldGeocoder() {
+    const pending: (() => void)[] = []
+    let open = 0
+    let peak = 0
+    const addressSearch = vi.fn((_a: string, cb: (r: unknown[], s: string) => void) => {
+      peak = Math.max(peak, ++open)
+      pending.push(() => {
+        open--
+        cb([{ x: '126.95', y: '37.48' }], 'OK')
+      })
+    })
+    kakao.load.mockResolvedValue({ maps: { services: { Geocoder: function Geocoder() { return { addressSearch } }, Status: { OK: 'OK', ZERO_RESULT: 'ZERO_RESULT', ERROR: 'ERROR' } } } })
+    // 걸린 질문에 모두 답하고 다음 질문이 걸릴 때까지 기다린다. 끝나면 멈춘다(최대 20번).
+    const answerUntil = async (done: () => boolean) => {
+      for (let i = 0; i < 20 && !done(); i++) await act(async () => {
+        pending.splice(0).forEach((reply) => reply())
+        await new Promise((r) => setTimeout(r, 0))
+      })
+    }
+    return { addressSearch, answerUntil, peak: () => peak }
+  }
+  const askedPerAddress = (search: ReturnType<typeof vi.fn>, list: Building[]) => list.map((b) => search.mock.calls.filter(([a]) => a === b.address).length)
+
+  it('does not ask the same address twice at once when the dong switches away and back mid-geocode', async () => {
+    kakao.key = 'js-key'
+    const { addressSearch, answerUntil, peak } = heldGeocoder()
+    const a = unlocated.slice(0, 2)
+    const { result, rerender } = renderHook((props: { list: Building[] }) => useBuildingPins(props.list), { initialProps: { list: a } })
+    await waitFor(() => expect(addressSearch).toHaveBeenCalledTimes(1))
+    rerender({ list: [] })
+    rerender({ list: a })
+    await answerUntil(() => result.current.pins.length === a.length)
+    expect(result.current.pins).toHaveLength(a.length)
+    expect(askedPerAddress(addressSearch, a)).toEqual([1, 1])
+    expect(peak()).toBe(1)
+  })
+
+  it('asks one address at a time across dongs, also when the dong in between has addresses to find', async () => {
+    kakao.key = 'js-key'
+    const { addressSearch, answerUntil, peak } = heldGeocoder()
+    const a = unlocated.slice(0, 2)
+    const b = unlocated.slice(2, 4)
+    expect(b).toHaveLength(2)
+    const { result, rerender } = renderHook((props: { list: Building[] }) => useBuildingPins(props.list), { initialProps: { list: a } })
+    await waitFor(() => expect(addressSearch).toHaveBeenCalledTimes(1))
+    rerender({ list: b })
+    await act(async () => new Promise((r) => setTimeout(r, 0)))
+    rerender({ list: a })
+    await answerUntil(() => result.current.pins.length === a.length)
+    expect(result.current.pins).toHaveLength(a.length)
+    expect(askedPerAddress(addressSearch, a)).toEqual([1, 1])
+    expect(peak()).toBe(1)
+  })
+
   it('gives up on an address whose geocoder callback never comes', async () => {
     vi.useFakeTimers()
     try {
