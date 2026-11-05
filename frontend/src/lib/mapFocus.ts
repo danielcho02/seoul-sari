@@ -89,7 +89,7 @@ export function fitToSafeArea([x, y, w, h]: Box, size: { w: number; h: number },
 // 지도 위에 뜬 것들이 덮는 가장자리(px). 데스크톱: 위 요약 줄·제목·정렬(136), 아래 순위 띠와 범례(200), 열린 상세 패널(오른쪽 420).
 // 모바일: 지도 칸 안에는 위의 "전체 보기"와 아래 범례만 뜬다. 아래 가장자리는 범례(약 56px)까지 덮인 것으로 본다.
 // level을 주면 그 단계에 맞출 때 쓰는 여백이다: '서울' 단계는 도시 전체를 크게 보이는 것이 먼저라 위아래 막대 밑까지 쓴다
-// (덮인 가장자리는 끌어서 본다). 핀 숨김·이동 한계에는 level 없이 부른 전체 여백을 쓴다.
+// (덮인 가장자리는 끌어서 본다). 핀 숨김은 level과 pins: true로 부르고, 이동 한계는 level 없이 부른 전체 여백을 쓴다.
 const WIDE_INSETS = { top: 136, bottom: 200, left: 24 } as const
 const OVERVIEW_INSETS = { top: 56, bottom: 64 } as const
 // 오른쪽은 확대·축소 버튼 칸(40px)까지 덮인 것으로 본다(버튼이 핀을 가리지 않게).

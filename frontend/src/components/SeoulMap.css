@@ -79,3 +79,8 @@
   font-size: 11px;
   font-weight: 700;
 }
+
+/* 묶음 점은 버튼(24px) 자체가 누르는 자리다. 점 ::after의 -7px을 물려받으면 34px이 되어 이웃 점과 겹친다. */
+.pins .pin.is-dot.is-stack::after {
+  inset: 0;
+}

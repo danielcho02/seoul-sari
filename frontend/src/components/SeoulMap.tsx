@@ -94,7 +94,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
 
   // 크기를 알면 지도 위에 뜬 것들이 덮는 가장자리를 빼고 맞춘다(테스트 환경처럼 크기를 모르면 그대로).
   // 선택한 동을 볼 때는 경로 전체(목적지 포함)가 들어오게 넓힌다. 맞춤 여백은 단계마다 다르고(서울 단계는 넓게),
-  // 핀 숨김·이동 한계에는 전체 여백(insets)을 쓴다.
+  // 핀 숨김에는 단계별 핀 여백(insets, pins: true)을, 이동 한계에는 단계와 상관없는 전체 여백을 쓴다.
   const wide = isWide()
   const insets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level, pins: true }) : null
   const fitInsets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level }) : null

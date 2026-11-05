@@ -45,7 +45,7 @@ export function layoutPins(pins: PinPoint[], pinned: Set<string>, obstacles: rea
   return shown
 }
 
-// 점끼리 두는 최소 간격(px). 보이는 점은 14px이지만 누르는 자리끼리 겹치지 않게 24px(WCAG 2.5.8)로 잰다.
+// 점끼리 두는 최소 간격(px) = 점의 누르는 자리(24px, app.css .pin.is-dot::after). 이만큼 떼어 누르는 자리끼리 겹치지 않는다(WCAG 2.5.8).
 const DOT_SPACING = 24
 export const spacedBox = (p: PinPoint): LabelBox => ({ id: p.id, x: p.x - DOT_SPACING / 2, y: p.y - DOT_SPACING / 2, w: DOT_SPACING, h: DOT_SPACING })
 const dist2 = (a: LabelBox, p: PinPoint) => (a.x + a.w / 2 - p.x) ** 2 + (a.y + a.h / 2 - p.y) ** 2
