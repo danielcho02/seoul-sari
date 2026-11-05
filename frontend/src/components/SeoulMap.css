@@ -62,3 +62,20 @@
     right: 12px;
   }
 }
+
+/* 접힌 핀 점은 강조색이라 흰 역 점(동 단계 392개)과 구분된다(QA Q8). 묶음 점은 조금 크게, 묶인 수를 쓴다. */
+.pins .pin.is-dot {
+  background: var(--accent);
+  border-color: var(--surface);
+}
+
+.pins .pin.is-dot.is-stack {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  color: var(--on-accent);
+  font-size: 11px;
+  font-weight: 700;
+}

@@ -8,7 +8,10 @@ import { scoreBucket } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
 import { fitToSafeArea, focusBox, focusCodes, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
 import type { BuildingPin } from '../lib/buildings'
-import { layoutPins } from '../lib/pins'
+import { screenToMap } from '../lib/camera'
+import type { LabelBox } from '../lib/geo'
+import { placeMarkers } from '../lib/markers'
+import { BuildingPins, DongPins } from './MapPins'
 import { drawRoute, projectSubway } from '../lib/subwayLayer'
 import './SeoulMap.css'
 import { RouteLayer, StationLabels, Stations, SubwayLines } from './SubwayLayers'
@@ -45,6 +48,9 @@ const MIN_VIEW_W = 30
 // 가장 많이 축소했을 때: '서울' 단계 맞춤보다 이만큼 더 넓게.
 const MAX_ZOOM_OUT = 1.3
 const ZOOM_STEP = 1.5
+// 건물 핀은 동·역 단계에서 이만큼(지도 폭, 지도 좌표) 가까이 볼 때만 찍는다(결정 3). 멀리서는 읽을 수 없고 동 핀을 가린다.
+const BUILDING_MAX_VIEW_W = 400
+const STACK_ZOOM = 2
 const WIDE_QUERY = '(min-width: 1024px)'
 const isWide = () => typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
 const DEST_ID = 'destination'
@@ -90,12 +96,12 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   // 선택한 동을 볼 때는 경로 전체(목적지 포함)가 들어오게 넓힌다. 맞춤 여백은 단계마다 다르고(서울 단계는 넓게),
   // 핀 숨김·이동 한계에는 전체 여백(insets)을 쓴다.
   const wide = isWide()
-  const insets = sized ? overlayInsets({ wide, panelOpen: !!selectedId }) : null
+  const insets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level, pins: true }) : null
   const fitInsets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level }) : null
   const box = route && target.level === 'dong' && target.code === selectedId ? routeFocusBox(map, target.code, route.box) : focusBox(map, target)
   const whole: Box = [0, 0, map.width, map.height]
   const overview = sized ? fitToSafeArea(whole, size, overlayInsets({ wide, panelOpen: !!selectedId, level: 'seoul' })) : whole
-  const { vb, moved, zoomBy } = useMapCamera({
+  const { vb, moved, zoomBy, zoomAtPoint } = useMapCamera({
     frame,
     target: fitInsets ? fitToSafeArea(box, size, fitInsets) : box,
     size,
@@ -120,16 +126,22 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
     })
   const dest = destination && pinPlacement(map.project(destination.lng, destination.lat), vb, size, insets)
   const pinned = new Set([selectedId, hoveredId, revealed].filter((c): c is string => !!c))
-  // 목적지 알약은 늘 보이고, 결과 핀이 그 자리를 피한다.
-  const expanded = insets
-    ? layoutPins(
-        [
-          ...(dest && destination ? [{ id: DEST_ID, x: dest.x ?? 0, y: dest.y ?? 0, label: destination.name }] : []),
-          ...pins.map((p) => ({ id: p.area.adm_cd10, x: p.at.x ?? 0, y: p.at.y ?? 0, label: p.label })),
-        ],
-        new Set([DEST_ID, ...pinned]),
-      )
-    : null
+  const closeUp = (target.level === 'dong' || target.level === 'station') && vb[2] <= BUILDING_MAX_VIEW_W
+  const buildings = closeUp
+    ? (b.buildingPins ?? []).flatMap((pin) => {
+        const at = pinPlacement(map.project(pin.lng, pin.lat), vb, size, insets)
+        return at ? [{ pin, at }] : []
+      })
+    : []
+  // 목적지 알약은 늘 보이고, 결과 핀이 그 자리와 건물 핀을 피한다. 겹치는 점은 묶는다.
+  const destPoint = dest && destination ? { id: DEST_ID, x: dest.x ?? 0, y: dest.y ?? 0, label: destination.name } : null
+  const layout = placeMarkers(pins, buildings, destPoint, new Set([DEST_ID, ...pinned]))
+  // 표지가 덮는 화면 자리를 지도 좌표로(그 밑의 역 이름표를 뺀다).
+  const px = sized ? Math.min(size.w / vb[2], size.h / vb[3]) : 1
+  const labelCovers: LabelBox[] = layout.covers.map((c) => {
+    const [x, y] = screenToMap(vb, size, [c.x, c.y])
+    return { id: c.id, x, y, w: c.w / px, h: c.h / px }
+  })
   const zoomed = target.level !== 'seoul' || moved
 
   const codeOf = (e: MouseEvent | PointerEvent) => (e.target as Element).getAttribute('data-code')
@@ -193,7 +205,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         )}
         {route && <RouteLayer key={selectedId} route={route} unit={unit} drawing={!reduced} />}
         {city && <GuLabels gus={map.gus} scale={1 / unit} />}
-        {route && <StationLabels route={route} unit={unit} />}
+        {route && <StationLabels route={route} unit={unit} covers={labelCovers} />}
       </svg>
 
       {dest && destination && (
@@ -202,31 +214,17 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         </div>
       )}
 
-      {/* 핀은 순위 순서의 버튼이라 Tab으로 차례로 지나간다. 점으로 접힌 핀은 한 번 누르면 펼치고, 펼친 핀을 누르면 고른다. */}
-      <ol className="pins" aria-label="지도 핀">
-        {pins.map(({ area: a, at, label }) => {
-          const selected = a.adm_cd10 === selectedId
-          const collapsed = !!expanded && !expanded.has(a.adm_cd10)
-          return (
-            <li key={a.adm_cd10} className={collapsed ? 'is-dot' : undefined} style={at.style}>
-              <button
-                type="button"
-                className={collapsed ? 'pin is-dot' : 'pin'}
-                aria-label={`${a.rank}위 ${a.name}, ${a.rent.median_rent}만원`}
-                aria-pressed={selected}
-                data-state={selected ? 'selected' : a.adm_cd10 === hoveredId ? 'hover' : undefined}
-                onClick={() => (collapsed ? setRevealed(a.adm_cd10) : onSelect(a.adm_cd10))}
-                onPointerEnter={() => onHover(a.adm_cd10)}
-                onPointerLeave={() => onHover(null)}
-              >
-                {collapsed ? null : label}
-              </button>
-            </li>
-          )
-        })}
-      </ol>
-
-      <BuildingPins pins={b.buildingPins} selectedId={b.selectedBuildingId ?? null} onSelect={b.onSelectBuilding} place={(p) => pinPlacement(map.project(p.lng, p.lat), vb, size, insets)} />
+      <DongPins
+        pins={pins}
+        layout={layout}
+        selectedId={selectedId}
+        hoveredId={hoveredId}
+        onSelect={onSelect}
+        onHover={onHover}
+        onReveal={setRevealed}
+        onZoomAt={(point) => zoomAtPoint(point, STACK_ZOOM)}
+      />
+      <BuildingPins placed={buildings} selectedId={b.selectedBuildingId ?? null} onSelect={b.onSelectBuilding} />
 
       {subwayState.status === 'failed' && <p className="map-note map-note-corner">노선도를 불러오지 못했습니다</p>}
 
@@ -276,39 +274,6 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         </div>
       )}
     </div>
-  )
-}
-
-// 건물 핀: 순위 번호 버튼. 이름은 "n위 건물명"이고 누름 상태로 고른 건물을 알린다. 키보드는 상세 목록의 행 버튼으로도 같은 일을 한다.
-interface BuildingPinsProps {
-  pins?: BuildingPin[]
-  selectedId: string | null
-  onSelect?: (buildingId: string) => void
-  place: (pin: BuildingPin) => ReturnType<typeof pinPlacement>
-}
-
-function BuildingPins({ pins = [], selectedId, onSelect, place }: BuildingPinsProps) {
-  const shown = pins.flatMap((pin) => {
-    const at = place(pin)
-    return at ? [{ pin, at }] : []
-  })
-  if (!shown.length) return null
-  return (
-    <ol className="pins building-pins" aria-label="건물 핀">
-      {shown.map(({ pin, at }) => (
-        <li key={pin.id} style={at.style}>
-          <button
-            type="button"
-            className="building-pin"
-            aria-label={pin.label}
-            aria-pressed={pin.id === selectedId}
-            onClick={() => onSelect?.(pin.id)}
-          >
-            {pin.rank}
-          </button>
-        </li>
-      ))}
-    </ol>
   )
 }
 
