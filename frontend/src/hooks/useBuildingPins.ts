@@ -45,7 +45,6 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
     const items = (JSON.parse(todoKey) as [string, string][]).filter(([id]) => !cache.current.has(id))
     if (!key || !items.length) return
     let stopped = false
-    const publish = () => !stopped && setFound(new Map(cache.current))
     const mark = (id: string, isFailed: boolean) =>
       setFailed((s) => (s.has(id) === isFailed ? s : isFailed ? new Set([...s, id]) : new Set([...s].filter((x) => x !== id))))
     // SDK를 못 불러오면 이번에는 모두 핀 없이 둔다(일시 실패라 다음에 다시 시도한다).
@@ -57,14 +56,13 @@ export function useBuildingPins(buildings: readonly Building[] | null) {
         for (const [id, address] of items) {
           if (stopped) return
           const at = await geocode(sdk, geocoder, address)
-          if (stopped) return
-          if (at === 'error') {
-            mark(id, true)
-            continue
+          // 동을 바꾼 사이에 온 답도 맞는 답이라 기억하고 화면 상태에 올린다(돌아오면 다시 묻지 않는다).
+          if (at !== 'error') {
+            cache.current.set(id, at)
+            setFound(new Map(cache.current))
           }
-          cache.current.set(id, at)
-          mark(id, false)
-          publish()
+          if (stopped) return
+          mark(id, at === 'error')
         }
       })
       .catch(() => !stopped && giveUp())

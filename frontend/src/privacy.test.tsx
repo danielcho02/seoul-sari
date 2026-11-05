@@ -140,6 +140,12 @@ describe('destination privacy', () => {
         LatLng: function LatLng(lat: number, lng: number) {
           return { lat, lng, getLat: () => lat, getLng: () => lng }
         },
+        Map: function KakaoMap() {
+          return { setBounds() {}, setCenter() {}, panTo() {} }
+        },
+        LatLngBounds: function LatLngBounds() {
+          return { extend() {} }
+        },
         CustomOverlay: function CustomOverlay(o: { content: HTMLElement; position: unknown }) {
           overlays.push(o)
           return { setMap() {} }

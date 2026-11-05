@@ -38,7 +38,7 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
     <section className="buildings" aria-labelledby={headingId}>
       <h3 id={headingId}>건물 후보</h3>
       <p role="status" aria-live="polite" className="buildings-status">
-        {state.status === 'loading' || state.status === 'idle' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
+        {state.status === 'loading' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
       </p>
       {state.status === 'error' && <BuildingsError error={state.error} onRetry={onRetry} onEditConditions={onEditConditions} />}
       {state.status === 'success' && !dong && (
