@@ -8,8 +8,10 @@ import App from './App'
 import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
 
 // PR B(QA Q3·Q4): 멀리 본 지도에서 접힌 점끼리 겹치지 않고(겹치면 묶음 "외 n곳"), 건물 핀은 동·역 단계에서
-// 가까이 볼 때만 보인다(결정 3). 지도 칸 크기만 1000×900으로 주고, 데스크톱 폭·움직임 줄이기로 본다.
+// 가까이 볼 때만 보인다(결정 3). 지도 칸 크기만 1000×900으로 주고(테스트마다 바꿀 수 있다), 데스크톱 폭·움직임 줄이기로 본다.
+let frameSize = { width: 1000, height: 900 }
 beforeEach(() => {
+  frameSize = { width: 1000, height: 900 }
   window.history.replaceState(null, '')
   vi.stubGlobal(
     'fetch',
@@ -22,7 +24,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
   const original = HTMLElement.prototype.getBoundingClientRect
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    return this.classList.contains('map-frame') ? DOMRect.fromRect({ x: 0, y: 0, width: 1000, height: 900 }) : original.call(this)
+    return this.classList.contains('map-frame') ? DOMRect.fromRect({ x: 0, y: 0, ...frameSize }) : original.call(this)
   })
 })
 
@@ -72,6 +74,8 @@ describe('pin layout at a distance', () => {
   })
 
   it('zooms in when a stacked dot is pressed, also right after hovering it (리뷰 HIGH)', async () => {
+    // 이 크기의 서울 단계에는 묶음 점이 있다(1000×900에서는 모두 알약에 묶여 볼 것이 없다).
+    frameSize = { width: 800, height: 600 }
     const user = userEvent.setup()
     const rail = await searchWide(user)
     await user.click(rail[0])
@@ -80,10 +84,12 @@ describe('pin layout at a distance', () => {
     const stack = within(screen.getByRole('list', { name: '지도 핀' }))
       .getAllByRole('button')
       .find((b) => b.classList.contains('is-stack'))
-    if (!stack) return // 이 크기에서 묶음 점이 없으면(모두 알약에 묶임) 확대 동작은 볼 것이 없다.
+    expect(stack).toBeDefined()
     const before = vb()
-    await user.hover(stack)
-    await user.click(screen.getAllByRole('button').find((b) => b.getAttribute('aria-label') === stack.getAttribute('aria-label'))!)
+    await user.hover(stack!)
+    // 올려도 알약으로 펼치지 않는다(펼치면 자리가 움직여 누를 수 없다).
+    expect(stack).toHaveAccessibleName(/눌러서 확대/)
+    await user.click(screen.getAllByRole('button').find((b) => b.getAttribute('aria-label') === stack!.getAttribute('aria-label'))!)
     expect(vb()).toBeLessThan(before)
   })
 
