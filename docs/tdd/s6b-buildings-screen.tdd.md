@@ -55,8 +55,8 @@
 | 6 | 데이터 규칙 1: 지오코더 결과는 메모리에만(저장소·URL·history·로그·요청 본문 없음) | `privacy.test.tsx` › `keeps geocoder results in memory for pins only: never in storage, the URL, logs or any request (data rule 1)` + 정적 소스 검사(`keeps storage, console, URL and raw HTML APIs out of the app source`) | integration/static | PASS |
 | 7 | 선호 건축연도: 조건 폼에, 클라이언트 검사, 값이 있을 때만 전송, 422 `fields` → 칸 | `form.test.ts` › `minBuildYear`(10개), `ConditionForm.test.tsx` › 건축연도 3개, `buildingsFlow.test.tsx` › `asks for buildings again with min_build_year when only the build year changes…`, `puts a building 422 on min_build_year back on the field…`, `sends one request …`(`min_build_year` 없음) | unit/component/integration | PASS |
 | 8 | 목업: basis 건물·동, small_sample, 부족, `expected.source` 셋, 좌표 없는 건물 | `mockBuildings.test.ts`(16개), `contract.test.ts` › `mock building responses against the S6b openapi snapshot`(요청·200·422 계약 일치, nullable 칸마다 null 한 번 이상) | unit/contract | PASS |
-| 9 | 로딩·빈 결과·오류(봉투 + 다시 시도)·429, 동작 하나에 요청 하나 | `useBuildings.test.ts`(7개), `httpClient.test.ts` › `createHttpClient — buildings`(18개), `BuildingList.test.tsx` › loading·error·429·422 이름, `buildingsFlow.test.tsx` › `sends one request for every result dong when a detail opens, and none when switching dongs`, `shows a building error in the panel and retries the same request` | unit/integration | PASS |
-| 10 | 접근성: 진짜 목록 + 제목, 핀 이름, "동 기준"이 색만이 아님, 움직임 줄이기 | `BuildingList.test.tsx` › `is a real list of headed items, one per candidate`, `selects a building from its row button…`(aria-pressed), `scrolls the chosen row into view (reduced motion %s → %s)`(smooth/auto), 2번 행, `buildingsFlow.test.tsx` 핀 이름(`^\d+위 `), `useBuildingOverlays.test.ts` › `pans to the chosen pin, or jumps there with reduced motion`·`names each pin…` | component/integration/unit | PASS |
+| 9 | 로딩·빈 결과·오류(봉투 + 다시 시도)·429, 동작 하나에 요청 하나 | `useBuildings.test.ts`(7개), `httpClient.test.ts` › `createHttpClient — buildings`(24개), `BuildingList.test.tsx` › loading·error·429·422 이름, `buildingsFlow.test.tsx` › `sends one request for every result dong when a detail opens, and none when switching dongs`, `shows a building error in the panel and retries the same request` | unit/integration | PASS |
+| 10 | 접근성: 진짜 목록 + 제목, 핀 이름, "동 기준"이 색만이 아님, 움직임 줄이기 | `BuildingList.test.tsx` › `is a real list of headed items, one per candidate`, `selects a building from its row button…`(aria-pressed), `scrolls the chosen row into view (reduced motion %s → %s)`(smooth/auto), 2번 행, `buildingsFlow.test.tsx` 핀 이름(`^\d+위 `), `useBuildingOverlays.test.ts`(6개) › `pans to the chosen pin, or jumps there with reduced motion`·`names each pin…` | component/integration/unit | PASS |
 | S6b-1 | 페르소나 3개 × 상위 3개 동(9곳) 중 7곳 이상에서 예산 안 후보 5개 이상, 모자란 곳은 이유 표시 | 이유 표시는 4번. 9곳 측정은 실데이터 필요 | — | **미검증(실데이터)** |
 | S6b-2 | 모든 후보가 하드 필터를 만족 | 서버: PR #53. 목업: `mockBuildings.test.ts` › `keeps only candidates inside every filter for %s`(3개) | unit | PASS(목업) |
 | S6b-3 | 좌표 없는 건물은 동 대표점 값 + 화면에 "동 기준" | 2번 | component | PASS |
@@ -84,6 +84,8 @@
 | GREEN R2 | `08837b4` fix: 리뷰 반영(React) | 37개 파일 475개 통과 + 타이밍 테스트 1개 실패 |
 | 증명 보강 | `5a07006` test: 움직임 줄이기·오버레이 수명 | santa 리뷰 C 지적(요구 10의 움직임 줄이기에 테스트 없음). 지금 코드로 통과하는 테스트라서, 두 분기(`prefersReducedMotion()`)를 지운 변형을 돌려 2개가 실패함을 확인하고 되돌렸다 |
 | santa 1라운드 반영 | `26b3221` fix: 함수 크기·CSS 분리·동 모양 검사·지도 맞춤 | 새 봉투 테스트 3개(모르는 부족 사유·표본 수 없는 동 시세·후보 수 없음)는 고치기 전 `envelope.ts`로 돌려 실패를 확인했다. 지도 맞춤 테스트는 잇달아 오는 핀에 `setBounds`가 한 번만. 38개 파일 485개 통과 + 타이밍 테스트 1개 실패 |
+| RED santa 2 | `c467143` test: santa 2라운드 제안 | 4개 실패(건물을 고른 뒤 지도 맞춤이 그 핀을 덮고 다른 핀이 올 때마다 다시 이동, 역·통근·편의시설 `basis`가 계약 밖이어도 받음). privacy 테스트는 지오코딩 뒤 건축연도를 바꿔 건물 요청을 한 번 더 보내도록 늘렸다(지금 코드로 통과하는 회귀 방지 검사) |
+| GREEN santa 2 | (아래 커밋) fix: 고른 핀 시야·basis 검사 | 38개 파일 490개 모두 통과(이 실행에서는 타이밍 테스트도 통과). lint·tsc 통과 |
 
 **Windows 타이밍**: `App.test.tsx` › `announces loading politely, moves focus to the results, then to the error message`는 이 PC에서 첫 단언(`계산 중…`, 756행)에서 실패한다. 이 변경을 뺀(stash) 코드로 단독 실행해도 같은 줄에서 실패했다. 50ms 시간 초과가 단언보다 먼저 지나가는 타이밍 문제이고, CI(Linux)에서 판정한다.
 
@@ -113,6 +115,9 @@ TypeScript·React·보안 리뷰 에이전트 셋을 따로 돌렸다(각자 코
 | santa 1라운드 B·C | 제안 | 모르는 `shortage_reason`이면 그리다 멈춘다, 지오코딩 핀이 올 때마다 지도가 다시 맞춰진다, 테스트의 'm'·'예상' 같은 느슨한 문자열 | 고침: 동의 부족 사유·시세·후보 수까지 봉투에서 확인, 지도 맞춤은 핀이 300ms 잠잠해진 뒤 한 번, 값까지 보는 단언 |
 | santa 1라운드 C | 제안 | 동을 바꾸는 사이 묻던 주소를 다음 실행이 한 번 더 물을 수 있다 / SVG 지도에서 안전 영역 밖이라 안 보이는 핀은 "핀 없음"이 아니다 | 남김: 카카오 호출 한 번이 겹칠 뿐이다 / 지도를 옮기면 보이는 핀이라 "없음"이 아니다 |
 | santa 1라운드 B | 제안 | `indexedDB.open` 실행 중 감시 | 남김: jsdom에 `indexedDB`가 없다. 정적 검사가 소스 전체에서 `indexedDB`를 막는다 |
+| santa 2라운드 B·C | FAIL | R1~R5 통과, R6만 실패: 이 표의 `createHttpClient — buildings` 수가 18(실제 21) | 고침(지금은 basis 테스트 3개를 더해 24) |
+| santa 2라운드 B·C | 제안 | 고른 핀으로 옮긴 뒤 지도 맞춤이 덮어씀·핀이 올 때마다 다시 이동 / 계약 밖 `basis`면 '동 기준'이 빠짐 / 지오코딩 뒤 건물 요청이 한 번 더 나가는 경우 | 고침: 고르면 맞춤 건너뜀·고른 건물이 바뀔 때만 이동, `basis` 계약 값만, privacy 테스트 확장 |
+| santa 2라운드 B·C | 제안 | 그 밖의 enum(유형·출처·대체 수준)이 계약 밖이면 'undefined' 글자, `BuildingsError`와 Stage `ErrorLine`이 비슷, 오류로 펼친 '더 보기'를 눌러도 닫히지 않음, `createHttpClient`가 61→66줄 | 남김: 멈추지 않고 글자만 틀린다(계약 검사가 목업을 막는다) / 오류 줄 자리가 달라(지도 가운데·목록 안) 따로 둔다 / 오류를 고치면 닫힌다 / `post`를 안으로 넣어 늘었다(원래 50줄 넘던 함수) |
 
 ## 8. 확인한 것과 못 한 것
 

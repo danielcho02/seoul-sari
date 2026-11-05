@@ -55,8 +55,11 @@ function syncOverlays({ sdk, map }: DrawnMap, live: Map<string, Live>, next: Bui
 export function useBuildingOverlays(drawn: DrawnMap | null, pins: BuildingPin[] | undefined, selectedId: string | null, onPick: (id: string) => void) {
   const live = useRef(new Map<string, Live>())
   const pick = useRef(onPick)
+  // 효과 안에서 읽는 최신 값(지도 맞춤 타이머·이동이 렌더 사이의 값을 쓰도록).
+  const latest = useRef({ pins: pins ?? [], selectedId })
   useEffect(() => {
     pick.current = onPick
+    latest.current = { pins: pins ?? [], selectedId }
   })
   const pinsKey = JSON.stringify(pins ?? [])
 
@@ -76,7 +79,9 @@ export function useBuildingOverlays(drawn: DrawnMap | null, pins: BuildingPin[] 
     syncOverlays(drawn, live.current, next, (id) => pick.current(id))
     if (!next.length) return
     // 지오코딩 핀이 잇달아 오는 동안은 기다렸다가 한 번만 맞춘다(핀마다 지도가 튀지 않게).
+    // 건물을 고른 뒤에는 맞추지 않는다(고른 핀에서 시야를 빼앗지 않게).
     const timer = setTimeout(() => {
+      if (latest.current.selectedId) return
       const bounds = new maps.LatLngBounds()
       for (const p of next) bounds.extend(new maps.LatLng(p.lat, p.lng))
       drawn.map.setBounds(bounds)
@@ -87,10 +92,15 @@ export function useBuildingOverlays(drawn: DrawnMap | null, pins: BuildingPin[] 
   useEffect(() => {
     if (!drawn) return
     for (const [id, { button }] of live.current) button.setAttribute('aria-pressed', String(id === selectedId))
-    const chosen = selectedId ? (JSON.parse(pinsKey) as BuildingPin[]).find((p) => p.id === selectedId) : undefined
+  }, [drawn, pinsKey, selectedId])
+
+  // 고른 건물이 바뀔 때만 그 핀으로 옮긴다(다른 핀이 더 와도 다시 옮기지 않는다).
+  useEffect(() => {
+    if (!drawn || !selectedId) return
+    const chosen = latest.current.pins.find((p) => p.id === selectedId)
     if (!chosen) return
     const at = new drawn.sdk.maps.LatLng(chosen.lat, chosen.lng)
     if (prefersReducedMotion()) drawn.map.setCenter(at)
     else drawn.map.panTo(at)
-  }, [drawn, pinsKey, selectedId])
+  }, [drawn, selectedId])
 }
