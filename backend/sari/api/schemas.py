@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sari.commute.build import SEOUL_BBOX
 from sari.commute.params import MAX_WALK_KM
 from sari.recommend import EmptyReason, Fallback
+from sari.recommend_buildings import Basis, BuildingType, ExpectedSource, ShortageReason
 
 AreaBand = Literal["le33", "33to60", "gt60"]  # rent_contract.area_band와 같은 값
 HousingType = Literal["apartment", "officetel", "rowhouse", "detached"]
@@ -239,3 +240,215 @@ class ErrorEnvelope(BaseModel):
     data: None
     error: ErrorBody
     meta: None
+
+
+# ── S6b 건물·단지 추천 ──────────────────────────────────────
+
+MAX_TARGET_DONGS = 10  # plan S6b: 대상 행정동 최대 10개
+MIN_BUILD_YEAR = 1900
+MAX_BUILD_YEAR = 2100
+AdmCd10 = Annotated[
+    str, Field(pattern=r"^11[0-9]{8}$", description="서울 행정동 코드 10자리(2026-07-01 기준)")
+]
+
+
+class BuildingRequest(AreaRequest):
+    """지역 추천(S4)과 같은 조건 + 대상 행정동 + 건축연도 하한. 검증은 AreaRequest를 그대로 쓴다.
+
+    선호 면적은 area_band(건물 × 면적 구간 통계로 거른다), limit은 동마다 돌려줄 건물 수다.
+    """
+
+    adm_cd10s: list[AdmCd10] = Field(
+        min_length=1,
+        max_length=MAX_TARGET_DONGS,
+        description=f"대상 행정동(1~{MAX_TARGET_DONGS}개, 겹치면 거부). 모르는 코드는 422",
+    )
+    min_build_year: int | None = Field(
+        None,
+        ge=MIN_BUILD_YEAR,
+        le=MAX_BUILD_YEAR,
+        description="건축연도 하한. 값이 있으면 건축연도를 모르는 건물도 뺀다",
+    )
+
+    @field_validator("adm_cd10s")
+    @classmethod
+    def _unique_dongs(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("행정동이 겹친다")
+        return value
+
+
+class Point(BaseModel):
+    lat: float
+    lng: float
+
+
+class Recent(BaseModel):
+    """건물 × 선호 면적 구간의 최근 12개월 월세 신규 계약(S6a building_stats)."""
+
+    median_rent: float
+    median_deposit: float
+    rent_p25: float
+    rent_p75: float
+    n: int = Field(description="표본 수. 인기 지표가 아니다(2025-09-30 이후 공개 건수 감소)")
+    latest_contract: str = Field(description="가장 최근 계약일(YYYY-MM-DD)")
+    small_sample: bool = Field(
+        description="표본이 적어 중앙값이 흔들릴 수 있다. 동 시세(dongs[].rent)와 나란히 본다"
+    )
+
+
+class ExpectedStep(BaseModel):
+    deposit: float = Field(description="보증금(만원)")
+    rent: float = Field(description="그 보증금일 때 예상 월세(만원)")
+
+
+class Expected(BaseModel):
+    source: ExpectedSource = Field(
+        description="model·baseline = S7a 내보내기(보증금 단계별), recent_median = S7a 결과가 "
+        "없어 최근 중앙값(단계 하나)"
+    )
+    steps: list[ExpectedStep] = Field(description="보증금 오름차순")
+
+
+class BuildingStation(BaseModel):
+    id: str
+    name: str
+    lines: list[str]
+    walk_min: int = Field(description="직선거리 × 우회계수 ÷ 보행속도로 낸 추정 도보 분")
+    distance_m: int = Field(description="가장 가까운 역까지 직선거리(m)")
+    far_from_station: bool = Field(description=f"D4: {MAX_WALK_KM:g}km 안에 역이 없다")
+    basis: Basis = Field(description="building = 건물 좌표 기준, dong = 동 대표점 기준")
+
+
+class BuildingCommute(BaseModel):
+    minutes: int
+    transfers: int = Field(description="walk_only면 0")
+    mode: Literal["subway", "walk_only"]
+    basis: Basis = Field(
+        description="building = 건물 좌표(D1: OA-15818 아파트) 기준으로 새로 계산, "
+        "dong = 좌표가 없어 동 대표점 값(화면에 '동 기준'으로 밝힌다)"
+    )
+
+
+class BuildingAmenity(BaseModel):
+    counts: dict[str, int | None] = Field(
+        description="카테고리별 시설 수. null = 그 카테고리 자료가 없어 모른다"
+    )
+    basis: Basis
+
+
+class BuildingBreakdown(BaseModel):
+    """같은 요청의 모든 후보 건물 안 백분위(0~100). 후보끼리의 상대값이다."""
+
+    cost: float
+    commute: float
+    station: float | None = Field(description="null = 교통 점수를 모른다. 총점에는 50")
+    amenity: float | None = Field(description="null = 생활편의 점수를 모른다. 총점에는 50")
+
+
+class Building(BaseModel):
+    rank: int = Field(description="그 동 안의 순위")
+    building_id: str = Field(description="S6a 건물 키(PNU 19자리 + '-' + 유형)")
+    name: str
+    type: BuildingType
+    address: str = Field(
+        description="지번 주소(구 법정동 [산]본번-부번). 좌표가 없으면 프런트가 이 주소로 "
+        "브라우저에서 지오코딩해 표시만 한다(데이터 규칙 1)"
+    )
+    location: Point | None = Field(description="저장된 좌표(D1: OA-15818 아파트만). 없으면 null")
+    area_band: AreaBand
+    area_m2: float | None = Field(description="전용면적 중앙값(㎡). 적재 전 행이면 null")
+    build_year: int | None = Field(description="가장 많이 적힌 건축연도. 모르면 null")
+    recent: Recent
+    expected: Expected
+    station: BuildingStation
+    commute: BuildingCommute
+    amenity: BuildingAmenity
+    score: float = Field(description="Σ 중요도 × breakdown / Σ 중요도(0~100)")
+    breakdown: BuildingBreakdown
+    reason: Reason
+
+
+class Funnel(BaseModel):
+    """하드 필터 단계별로 남은 건물 수(앞 단계를 통과한 것 중)."""
+
+    buildings: int = Field(description="요청 유형의 후보 건물(S6a 후보 기준 통과)")
+    area_band: int
+    budget: int = Field(description="최근 중앙값이 보증금·월세 상한 안")
+    build_year: int
+    commute: int = Field(description="= candidates")
+
+
+class DongRent(BaseModel):
+    """같은 유형(단독다가구 제외)·면적 구간의 동 시세(S1b rent_stats). 건물 값과 나란히 본다."""
+
+    median_rent: float
+    median_deposit: float
+    n: int
+    fallback: Fallback
+
+
+class DongCommute(BaseModel):
+    minutes: int
+    transfers: int
+    mode: Literal["subway", "walk_only"]
+
+
+class BuildingDong(BaseModel):
+    adm_cd10: str
+    name: str
+    rent: DongRent | None = Field(description="동 시세. 같은 조건 계약이 서울 전체에도 없으면 null")
+    commute: DongCommute | None = Field(description="동 대표점 통근. 닿지 않으면 null")
+    candidates: int = Field(description="하드 필터를 모두 통과한 건물 수(limit 전)")
+    funnel: Funnel
+    shortage_reason: ShortageReason | None = Field(
+        description="candidates가 5개 미만일 때만 값이 있다. 처음으로 5개 밑이 된 단계"
+    )
+    buildings: list[Building]
+
+
+class RentModelSource(BaseModel):
+    as_of: str = Field(description="S7a 원본 수집일(YYYY-MM-DD)")
+    base_date: str = Field(description="S7a 학습 마지막 날(YYYY-MM-DD)")
+
+
+RentModelStatus = Literal["ok", "not_configured", "unavailable"]
+
+
+class BuildingSources(Sources):
+    rent_model: RentModelSource | None = Field(
+        description="예상 월세에 쓴 S7a 내보내기. 없으면 null(모든 expected가 recent_median)"
+    )
+    rent_model_status: RentModelStatus = Field(
+        description="ok = 내보내기를 읽었다, not_configured = 설정이 없다, unavailable = 설정은 "
+        "있지만 읽지 못했다(파일 없음·깨짐, 모든 expected가 recent_median)"
+    )
+
+
+class BuildingCommuteMeta(BaseModel):
+    mode: Literal["subway"]
+    dest_far_from_station: bool
+    building_basis: int = Field(description="돌려준 건물 중 건물 좌표 기준 통근 수")
+    dong_basis: int = Field(description="돌려준 건물 중 동 대표점 기준 통근 수")
+
+
+class BuildingMeta(BaseModel):
+    rent_period: str = Field(description="월세 통계 기간 YYYY-MM~YYYY-MM")
+    sources: BuildingSources
+    commute: BuildingCommuteMeta
+    candidates: int = Field(description="모든 대상 동의 하드 필터 통과 건물 수 합")
+    min_candidates: int = Field(description="이보다 적은 동에 shortage_reason을 붙인다")
+    detached_dong_only: bool = Field(
+        description="요청에 단독다가구가 있다. 지번이 없어 건물 후보가 없고 동 시세에만 쓴다(D2)"
+    )
+
+
+class BuildingData(BaseModel):
+    dongs: list[BuildingDong] = Field(description="요청한 adm_cd10s 순서")
+
+
+class BuildingEnvelope(BaseModel):
+    success: Literal[True]
+    data: BuildingData
+    error: None
+    meta: BuildingMeta
