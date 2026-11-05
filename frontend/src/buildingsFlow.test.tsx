@@ -152,6 +152,22 @@ describe('building pins (SVG map, no Kakao key)', () => {
     expect(pins[0]).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('forgets the chosen building when another dong opens, also on the way back (리뷰 React MEDIUM 6)', async () => {
+    const { user } = setup()
+    const rail = await searchWide(user)
+    await user.click(rail[0])
+    const first = within(await screen.findByRole('list', { name: '건물 후보 목록' })).getAllByRole('button')[0]
+    await user.click(first)
+    expect(first).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: '닫기' }))
+    await user.click(within(screen.getByRole('list', { name: '추천 동 순위' })).getAllByRole('button')[1])
+    await screen.findByRole('list', { name: '건물 후보 목록' })
+    await user.click(screen.getByRole('button', { name: '닫기' }))
+    await user.click(within(screen.getByRole('list', { name: '추천 동 순위' })).getAllByRole('button')[0])
+    const rows = within(await screen.findByRole('list', { name: '건물 후보 목록' })).getAllByRole('button')
+    expect(rows.every((r) => r.getAttribute('aria-pressed') === 'false')).toBe(true)
+  })
+
   it('keeps address-only buildings in the list and says they have no pin', async () => {
     const { user } = setup()
     const rail = await searchWide(user)
@@ -166,7 +182,8 @@ const PLACE = { id: '1', place_name: '우리 학교', road_address_name: '', add
 
 // 카카오 지도 + Geocoder 가짜. 오버레이 내용(버튼)은 실제 DOM 요소다.
 function fakeKakao(geocode: (address: string) => { x: string; y: string } | null) {
-  const overlays: { content: HTMLElement; position: { lat: number; lng: number }; map: unknown }[] = []
+  const overlays: { content: HTMLElement; position: { lat: number; lng: number }; map: unknown; clickable?: boolean }[] = []
+  const setBounds = vi.fn()
   const addressSearch = vi.fn((address: string, cb: (r: unknown[], s: string) => void) => {
     const hit = geocode(address)
     queueMicrotask(() => (hit ? cb([hit], 'OK') : cb([], 'ZERO_RESULT')))
@@ -177,13 +194,14 @@ function fakeKakao(geocode: (address: string) => { x: string; y: string } | null
         return { lat, lng, getLat: () => lat, getLng: () => lng }
       },
       Map: function KakaoMap() {
-        return {}
+        return { setBounds, setCenter() {}, panTo() {} }
       },
       Polygon: function Polygon() {
         return { setOptions() {} }
       },
       LatLngBounds: function LatLngBounds() {
-        return { extend() {} }
+        const points: unknown[] = []
+        return { points, extend: (p: unknown) => points.push(p) }
       },
       CustomOverlay: function CustomOverlay(o: { content: HTMLElement; position: { lat: number; lng: number }; map: unknown }) {
         const overlay = { ...o, setMap: (m: unknown) => (overlay.map = m) }
@@ -202,7 +220,7 @@ function fakeKakao(geocode: (address: string) => { x: string; y: string } | null
       },
     },
   }
-  return { sdk, overlays, addressSearch }
+  return { sdk, overlays, addressSearch, setBounds }
 }
 
 describe('building pins (Kakao map + browser geocoder)', () => {
@@ -225,7 +243,7 @@ describe('building pins (Kakao map + browser geocoder)', () => {
   it('geocodes address-only buildings, pins them as named buttons and drops the ones that fail', async () => {
     kakao.key = 'js-key'
     let n = 0
-    const { sdk, overlays, addressSearch } = fakeKakao(() => (++n === 1 ? null : { x: '126.951', y: '37.481' }))
+    const { sdk, overlays, addressSearch, setBounds } = fakeKakao(() => (++n === 1 ? null : { x: '126.951', y: '37.481' }))
     kakao.load.mockResolvedValue(sdk)
     const { user, buildings } = setup()
     const rail = await searchByPlace(user)
@@ -236,11 +254,17 @@ describe('building pins (Kakao map + browser geocoder)', () => {
     const shown = dong.dongs.find((d) => d.buildings.length && screen.queryByRole('heading', { level: 4, name: new RegExp(d.buildings[0].name) }))!
     const unlocated = shown.buildings.filter((b) => !b.location)
     await waitFor(() => expect(addressSearch).toHaveBeenCalledTimes(unlocated.length))
+    expect(unlocated.length).toBeGreaterThan(1)
     expect(addressSearch.mock.calls.map(([a]) => a)).toEqual(unlocated.map((b) => b.address))
     // 저장 좌표 + 지오코딩 성공(첫 주소만 실패)
     await waitFor(() => expect(overlays.filter((o) => o.map)).toHaveLength(shown.buildings.length - 1))
     const contents = overlays.filter((o) => o.map).map((o) => o.content)
     for (const c of contents) expect(c.getAttribute('aria-label')).toMatch(/^\d+위 /)
+    // 지오코딩 핀이 하나씩 와도 이미 찍은 핀은 다시 만들지 않는다(키보드 초점이 날아가지 않게, 리뷰 React MEDIUM 1).
+    expect(overlays).toHaveLength(shown.buildings.length - 1)
+    // 핀이 지도를 누르는 동작으로 새지 않고(clickable), 지도는 그 동의 핀을 모두 담는다(MEDIUM 2·3).
+    expect(overlays.every((o) => o.clickable === true)).toBe(true)
+    expect(setBounds).toHaveBeenCalled()
     expect(within(screen.getByRole('list', { name: '건물 후보 목록' })).getAllByText('지도 핀 없음')).toHaveLength(1)
 
     // 오버레이 핀 → 목록 행
