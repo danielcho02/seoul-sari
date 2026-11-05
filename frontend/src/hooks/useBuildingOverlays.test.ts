@@ -100,6 +100,17 @@ describe('useBuildingOverlays', () => {
     }
   })
 
+  it('pans to a chosen building once its pin arrives later (geocoded after the choice)', () => {
+    reduceMotion(false)
+    const { drawn, map } = fakeMap()
+    const { rerender } = renderHook((p: Props) => useBuildingOverlays(drawn, p.pins, p.selected, () => {}), {
+      initialProps: { pins: [pin('a', 1)], selected: 'b' } as Props,
+    })
+    expect(map.panTo).not.toHaveBeenCalled()
+    rerender({ pins: [pin('a', 1), pin('b', 2)], selected: 'b' })
+    expect(map.panTo).toHaveBeenCalledTimes(1)
+  })
+
   it('pans to the chosen pin, or jumps there with reduced motion', () => {
     reduceMotion(false)
     const smooth = fakeMap()

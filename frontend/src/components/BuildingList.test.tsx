@@ -48,6 +48,10 @@ describe('BuildingList', () => {
     expect(li).toHaveTextContent(/예상 월세월 \d+만 \(보증금 [\d,]+만\) 학습 모델/)
     expect(li).toHaveTextContent('서울대입구역 도보 3분 · 210m')
     expect(li).toHaveTextContent(/적합도[\d.]+점/)
+    // 주소와 통근 분도 값으로 본다(santa 3라운드).
+    const b = success().dongs[0].buildings.find((x) => x.name === '관악 청솔')!
+    expect(li).toHaveTextContent(b.address)
+    expect(li).toHaveTextContent(`통근${b.commute.minutes}분`)
     expect(li).toHaveTextContent(/최근 12개월 월세 중앙값/)
   })
 

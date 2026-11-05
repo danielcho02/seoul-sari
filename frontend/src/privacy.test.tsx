@@ -163,10 +163,11 @@ describe('destination privacy', () => {
     const fetchMock = vi.fn(async (url: string) => Response.json(url.endsWith('.geojson') ? { features: [] } : { status: 'ok' }))
     vi.stubGlobal('fetch', fetchMock)
     const recommendBuildings = vi.fn(createMockRecommendBuildings(0))
+    const recommend = vi.fn(createMockRecommend(0))
     const sinks = spyOnSinks()
     const user = userEvent.setup()
 
-    render(<App client={{ ...mockClient, recommend: createMockRecommend(0), recommendBuildings }} />)
+    render(<App client={{ ...mockClient, recommend, recommendBuildings }} />)
     await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '우리 회사{Enter}')
     await user.click(await screen.findByRole('button', { name: /우리 회사 선택/ }))
     for (const [name, value] of [
@@ -199,6 +200,8 @@ describe('destination privacy', () => {
     // 목적지 장소 이름·주소도 건물 요청에 없다(좌표만 나간다).
     expect(JSON.stringify(recommendBuildings.mock.calls.map(([req]) => req))).not.toMatch(/우리 회사|세종대로/)
     expect(JSON.stringify(fetchMock.mock.calls)).not.toMatch(GEO_TRACE)
+    // 지역 추천 요청에도 지오코더 결과가 없다.
+    expect(JSON.stringify(recommend.mock.calls.map(([req]) => req))).not.toMatch(GEO_TRACE)
     expect(addressSearch.mock.calls.every(([a]) => /^서울특별시 /.test(a))).toBe(true)
   })
 
