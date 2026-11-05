@@ -194,12 +194,19 @@ export default function App({ client = mockClient }: Props) {
     const year = buildYearOf(values)
     const sameArea = filterKey(request) === lastSent.current
     if (sameArea && year === buildYear) return
-    const timer = setTimeout(() => (sameArea ? setBuildYear(year) : run(request, values.destination?.label ?? '', values)), RERUN_MS)
+    // 지역이 같은지는 타이머가 울릴 때 다시 본다: 그 사이 "결과 보기"로 이미 보냈으면 또 찾지 않는다.
+    const timer = setTimeout(
+      () => (filterKey(request) === lastSent.current ? setBuildYear(year) : run(request, values.destination?.label ?? '', values)),
+      RERUN_MS,
+    )
     return () => clearTimeout(timer)
   }, [values, screen, run, buildYear])
 
   function start(request: AreaRequest) {
-    run(request, values.destination?.label ?? '', values)
+    // 결과 화면에서 지역 조건이 그대로면(건축연도만 바뀜) 지역을 다시 찾지 않는다. 지난 검색이 실패했으면 다시 찾는다.
+    const sameArea = screen === 'results' && filterKey(request) === lastSent.current && state.status !== 'error'
+    if (sameArea) setBuildYear(buildYearOf(values))
+    else run(request, values.destination?.label ?? '', values)
     setReloadNote(false)
     setSheet(null)
     if (screen === 'input') {

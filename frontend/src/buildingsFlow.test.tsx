@@ -80,6 +80,36 @@ describe('building candidates in the dong detail', () => {
     expect(recommend).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the area search and the open detail when "결과 보기" is pressed after only the build year changed', async () => {
+    const { user, recommend, buildings } = setup()
+    const rail = await searchP1(user)
+    await user.click(rail[0])
+    await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기/ }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    await user.click(within(sheet).getByRole('button', { name: '더 보기' }))
+    await user.type(within(sheet).getByRole('textbox', { name: '최소 건축연도 (년 이후)' }), '2010')
+    await user.click(within(sheet).getByRole('button', { name: '결과 보기' }))
+    await waitFor(() => expect(buildings).toHaveBeenCalledTimes(2))
+    expect(buildings.mock.calls[1][0].min_build_year).toBe(2010)
+    expect(recommend).toHaveBeenCalledTimes(1)
+    expect(buildingRegion()).toBeInTheDocument()
+  })
+
+  it('does not search the area twice when "결과 보기" is pressed before the sheet debounce fires', async () => {
+    const { user, recommend } = setup()
+    await searchP1(user)
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기/ }))
+    const sheet = screen.getByRole('dialog', { name: '조건' })
+    const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
+    await user.clear(rent)
+    await user.type(rent, '70')
+    await user.click(within(sheet).getByRole('button', { name: '결과 보기' }))
+    // 시트의 다시 찾기 지연(300 ms)이 지난 뒤에도 늘지 않아야 한다.
+    await new Promise((r) => setTimeout(r, 400))
+    expect(recommend).toHaveBeenCalledTimes(2)
+  })
+
   it('puts a building 422 on min_build_year back on the field in the condition sheet', async () => {
     const reject: RecommendBuildings = async () =>
       ({ ok: false, error: { kind: 'validation', code: 'VALIDATION_ERROR', status: 422, message: '입력값을 확인해 주세요.', fields: ['min_build_year'] } }) satisfies BuildingResult
@@ -91,6 +121,7 @@ describe('building candidates in the dong detail', () => {
     const field = within(screen.getByRole('dialog', { name: '조건' })).getByRole('textbox', { name: '최소 건축연도 (년 이후)' })
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(field).toHaveAccessibleDescription(new RegExp(SERVER_FIELD_ERROR.minBuildYear))
+    expect(field).toHaveFocus()
   })
 
   it('shows a building error in the panel and retries the same request', async () => {
