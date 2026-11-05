@@ -82,7 +82,9 @@ export function useMapCamera({ frame, target, size, limits, refocusKey }: Option
   }, [frame, move])
 
   const zoomBy = useCallback((factor: number) => move((vb, s, l) => zoomAt(vb, s, centerOf(s, l.insets), factor, l)), [move])
-  return { vb: moved || !still ? shown : target, moved, zoomBy }
+  // 화면의 한 점(px)을 중심으로 확대(묶음 핀을 누를 때).
+  const zoomAtPoint = useCallback((point: Point, factor: number) => move((vb, s, l) => zoomAt(vb, s, point, factor, l)), [move])
+  return { vb: moved || !still ? shown : target, moved, zoomBy, zoomAtPoint }
 }
 
 const pointOf = (el: HTMLElement, e: MouseEvent): Point => {

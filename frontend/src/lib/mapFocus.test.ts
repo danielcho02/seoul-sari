@@ -100,17 +100,27 @@ describe('overlayInsets', () => {
   const share = (vb: number[]) => ((map.width * FRAME.w) / vb[2]) * ((map.height * FRAME.w) / vb[2]) / (FRAME.w * FRAME.h)
 
   it('keeps the panel and bars out of the way when zoomed in (desktop)', () => {
-    expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong' })).toEqual({ top: 136, right: 420, bottom: 200, left: 24 })
-    expect(overlayInsets({ wide: true, panelOpen: false, level: 'gu' }).right).toBe(24)
+    // 오른쪽에는 패널(420)·가장자리(24)에 확대·축소 버튼 칸(40)을 더한다(PR B: 버튼이 핀을 가리지 않게).
+    expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong' })).toEqual({ top: 136, right: 460, bottom: 200, left: 24 })
+    expect(overlayInsets({ wide: true, panelOpen: false, level: 'gu' }).right).toBe(64)
   })
 
   it('lets the whole city use most of the map at the 서울 level, even with the panel open', () => {
     const insets = overlayInsets({ wide: true, panelOpen: true, level: 'seoul' })
-    expect(insets.right).toBe(420)
+    expect(insets.right).toBe(460)
     expect(share(fitToSafeArea([0, 0, map.width, map.height], FRAME, insets))).toBeGreaterThanOrEqual(0.4)
   })
 
   it('uses the small mobile margins on narrow screens', () => {
-    expect(overlayInsets({ wide: false, panelOpen: true, level: 'seoul' })).toEqual({ top: 64, right: 16, bottom: 76, left: 16 })
+    expect(overlayInsets({ wide: false, panelOpen: true, level: 'seoul' })).toEqual({ top: 64, right: 56, bottom: 76, left: 16 })
+  })
+})
+
+// PR B 브라우저 QA: 서울 단계에서 1246×658 지도의 결과 핀 9개 중 8개가 아래 200px 띠에 걸려 숨었다(실제로 덮는 것은 순위 띠 약 106px).
+describe('overlayInsets for pins', () => {
+  it('hides pins only under the rail strip at the 서울 level on wide screens', () => {
+    expect(overlayInsets({ wide: true, panelOpen: true, level: 'seoul', pins: true }).bottom).toBe(112)
+    expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong', pins: true }).bottom).toBe(200)
+    expect(overlayInsets({ wide: false, panelOpen: true, level: 'seoul', pins: true }).bottom).toBe(76)
   })
 })
