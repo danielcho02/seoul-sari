@@ -221,6 +221,18 @@ def test_decisions_follow_the_preregistered_rules():
     assert summary["settings"]["commute_proxy_kmh"] == COMMUTE_PROXY_KMH
 
 
+def test_engine_condition_shares_count_empty_picks_as_unmet():
+    # 참가자 KPI 3 판정(조건별 "맞다" 비율) 옆에 놓을 엔진 1위의 조건별 충족 비율(계획서 3.3).
+    shares = summarize(_results(), S)["engine_conditions"]
+
+    assert {c: (v["n"], v["mean"]) for c, v in shares.items()} == {
+        "deposit": (4, 0.75),
+        "rent": (4, 0.75),
+        "commute": (4, 0.75),
+        "area": (4, 0.75),
+    }
+
+
 def test_no_pairs_gives_no_ci_and_no_decision():
     only_empty = [
         PersonaResult(P, {"engine": None, "B1": None, "B2": None, "B3": None, "B4": None})

@@ -390,3 +390,99 @@ def test_cli_refuses_to_run_with_empty_placeholders(cli, monkeypatch):
 
     with pytest.raises(ValueError, match="KPI1_MARGIN_MAN"):
         run.main(["--split", "tuning", "--seed", "1", "--out", str(cli / "x")])
+
+
+# ── S8b: 참가자 통근 외부 정답(통근 모델 값) ──────────────────
+
+
+def _person(pid, gu, dong, station, minutes=30.0):
+    from sari.eval.participants import Participant
+
+    return Participant(
+        id=pid, order=1, a_minutes=10.0, b_minutes=5.0, a_choice_dong="청룡동",
+        b_choice_dong="청룡동", a_satisfaction=3, b_satisfaction=4, sus=(3,) * 10,
+        judged=(True, True, True, True), home_gu=gu, home_dong=dong, commute_station=station,
+        commute_minutes=minutes, commute_bus=False,
+    )  # fmt: skip
+
+
+def test_participant_model_minutes_use_the_engine_commute_model(seeded_dsn):
+    from sari.commute.calc import commute_minutes
+
+    people = [
+        _person("P01", "관악구", "청룡동", "서울대입구"),
+        _person("P02", "종로구", "사직동", "광화문역"),  # 끝 "역"은 무시한다
+        _person("P03", None, None, None, None),  # 집 정보 없음
+    ]
+    with psycopg.connect(seeded_dsn) as conn:
+        got = run.participant_model_minutes(conn, COMMUTE, people)
+
+    snu, ghm = GRAPH.stations["SNU"], GRAPH.stations["GHM"]
+    assert got == {
+        "P01": commute_minutes(GRAPH, snu.lat, snu.lng, COMMUTE.dongs).dongs["1162059500"].minutes,
+        "P02": commute_minutes(GRAPH, ghm.lat, ghm.lng, COMMUTE.dongs).dongs["1111053000"].minutes,
+    }
+
+
+def test_participant_model_minutes_stop_on_unknown_dongs_and_skip_unknown_stations(seeded_dsn):
+    with psycopg.connect(seeded_dsn) as conn:
+        with pytest.raises(ValueError, match="P01"):
+            run.participant_model_minutes(
+                conn, COMMUTE, [_person("P01", "강남구", "청룡동", "강남")]
+            )
+        # 서울 밖(판교 등)·없는 역은 실행을 멈추지 않고 "모델 값 없음"으로 센다
+        got = run.participant_model_minutes(
+            conn, COMMUTE, [_person("P02", "관악구", "청룡동", "판교")]
+        )
+        assert got == {"P02": None}
+
+
+def test_participant_model_minutes_are_none_when_unreachable(seeded_dsn, monkeypatch):
+    far = dataclasses.replace(COMMUTE, dongs={})  # 대표점 도보 자료가 없는 동
+    with psycopg.connect(seeded_dsn) as conn:
+        got = run.participant_model_minutes(conn, far, [_person("P01", "관악구", "청룡동", "강남")])
+    assert got == {"P01": None}
+
+
+def test_cli_report_computes_commute_error_statistics_from_the_model(cli, tmp_path):
+    from sari.eval.participants import COLUMNS, participant_rows
+
+    sim = tmp_path / "sim"
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(sim)]) == 0
+    people = [
+        _person("P01", "관악구", "청룡동", "서울대입구", 20.0),
+        _person("P02", "종로구", "사직동", "광화문", 25.0),
+    ]
+    csv_path = tmp_path / "participants.csv"
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(COLUMNS)
+        writer.writerows(participant_rows(people))
+    out = tmp_path / "report.md"
+
+    args = ["report", "--sim", str(sim), "--participants", str(csv_path), "--out", str(out)]
+    assert run.main(args) == 0
+
+    text = out.read_text(encoding="utf-8")
+    section = text.split("## 4. 통근 외부 정답")[1].split("## 5.")[0]
+    assert "| 전체 | 2 |" in section
+    assert "검증용(heldout)이 아닌 `tuning`" in text
+    assert "X_s(만족도 기준)를 정하지 않아" in text  # protocol의 X_s·X_sus는 아직 TODO다
+    # 참가자별 모델 값은 어떤 출력 파일에도 남지 않는다(보고서·차트에는 집계값만)
+    charts = (tmp_path / "report.charts.json").read_text(encoding="utf-8")
+    assert "P01" not in section and "P01" not in charts
+
+
+def test_cli_report_stops_cleanly_on_an_unknown_home_dong(cli, tmp_path):
+    from sari.eval.participants import COLUMNS, participant_rows
+
+    sim = tmp_path / "sim"
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(sim)]) == 0
+    csv_path = tmp_path / "participants.csv"
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(COLUMNS)
+        writer.writerows(participant_rows([_person("P01", "강남구", "청룡동", "강남")]))
+
+    with pytest.raises(SystemExit, match="P01"):
+        run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", "r.md"])

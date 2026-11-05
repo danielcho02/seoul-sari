@@ -7,7 +7,8 @@ import jsxA11y from 'eslint-plugin-jsx-a11y-x'
 import tseslint from 'typescript-eslint'
 
 export default defineConfig([
-  globalIgnores(['dist', 'coverage']),
+  // schema.gen.ts는 openapi-typescript가 만든다(npm run gen:api).
+  globalIgnores(['dist', 'coverage', 'src/api/schema.gen.ts']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

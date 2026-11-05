@@ -5,7 +5,8 @@ import { COMMUTES } from './fixtures'
 import { createMockRecommend, recommendNow, VALIDATION_ERROR_FIXTURE } from './mockClient'
 import { LINE_IDS, type AreaRequest } from './types'
 
-const recommend = createMockRecommend(0)
+// 계약 모양(봉투)을 보는 테스트는 recommendNow를 쓴다. 화면이 받는 결과(AreaResult)는 아래 'mock client results'에서 본다.
+const recommend = async (req: AreaRequest) => recommendNow(req)
 const geojson = JSON.parse(geoRaw) as { features: { properties: { adm_cd10: string; name: string } }[] }
 const DONG_NAMES = new Map(geojson.features.map((f) => [f.properties.adm_cd10, f.properties.name]))
 
@@ -156,7 +157,22 @@ describe('mock recommendAreas', () => {
   })
 
   it('rejects immediately when the signal is already aborted', async () => {
-    await expect(recommend(P1, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(createMockRecommend(0)(P1, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+describe('mock client results', () => {
+  it('hands the screen the same result shape as the real client', async () => {
+    const body = recommendNow(P1)
+    if (!body.success) throw new Error('expected success')
+    expect(await createMockRecommend(0)(P1)).toEqual({ ok: true, areas: body.data.areas, meta: body.meta })
+  })
+
+  it('reports its input errors as a 422 validation error', async () => {
+    expect(await createMockRecommend(0)({ ...P1, destination: { lat: 35.1, lng: 129.0 } })).toEqual({
+      ok: false,
+      error: { kind: 'validation', status: 422, ...VALIDATION_ERROR_FIXTURE.error, fields: ['destination'] },
+    })
   })
 })
 

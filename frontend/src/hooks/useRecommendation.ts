@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { clientError } from '../api/envelope'
 import type { ApiError, Area, AreaMeta, AreaRequest, RecommendAreas } from '../api/types'
 
 export type RecommendationState =
@@ -26,14 +27,12 @@ export function useRecommendation(recommend: RecommendAreas) {
       recommend(request, current.signal)
         .then((res) => {
           if (current.signal.aborted) return
-          setState(res.success ? { status: 'success', areas: res.data.areas, meta: res.meta } : { status: 'error', error: res.error })
+          setState(res.ok ? { status: 'success', areas: res.areas, meta: res.meta } : { status: 'error', error: res.error })
         })
-        .catch((error: unknown) => {
+        // 클라이언트는 실패를 결과로 돌려준다. 여기 오는 것은 예상 밖 예외라 연결 실패로 보이고, 예외 메시지는 옮기지 않는다.
+        .catch(() => {
           if (current.signal.aborted) return
-          setState({
-            status: 'error',
-            error: { code: 'NETWORK_ERROR', message: error instanceof Error ? error.message : '알 수 없는 오류', fields: [] },
-          })
+          setState({ status: 'error', error: clientError('network') })
         })
     },
     [recommend],

@@ -69,14 +69,14 @@ CROSS JOIN LATERAL (
 """
 
 
-def _create_database(admin_dsn: str) -> str:
+def create_database(admin_dsn: str) -> str:
     name = f"sari_bench_{uuid.uuid4().hex[:8]}"
     with psycopg.connect(admin_dsn, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     return make_conninfo(admin_dsn, dbname=name)
 
 
-def _drop_database(admin_dsn: str, dsn: str) -> None:
+def drop_database(admin_dsn: str, dsn: str) -> None:
     name = conninfo_to_dict(dsn)["dbname"]
     with psycopg.connect(admin_dsn, autocommit=True) as conn:
         stmt = sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)")
@@ -201,7 +201,7 @@ def frontend_graph(rng: random.Random) -> Graph:
     )
 
 
-def _request(rng: random.Random, graph: Graph) -> dict[str, Any]:
+def request_body(rng: random.Random, graph: Graph) -> dict[str, Any]:
     station = rng.choice(list(graph.stations.values()))
     return {
         "destination": {
@@ -220,23 +220,23 @@ def _request(rng: random.Random, graph: Graph) -> dict[str, Any]:
     }
 
 
-def _summary(times: list[float]) -> dict[str, float]:
+def summary(times: list[float]) -> dict[str, float]:
     ms = sorted(t * 1000 for t in times)
     p95 = statistics.quantiles(ms, n=20)[18] if len(ms) >= 2 else ms[0]
     return {"p50_ms": round(statistics.median(ms), 1), "p95_ms": round(p95, 1),
             "max_ms": round(ms[-1], 1)}  # fmt: skip
 
 
-def _lambda_event(body: dict[str, Any]) -> dict[str, Any]:
+def lambda_event(body: dict[str, Any], url: str = URL) -> dict[str, Any]:
     """API Gateway HTTP API(페이로드 2.0) 이벤트. 배포본과 같은 Mangum 경로로 부른다."""
     return {
         "version": "2.0",
-        "routeKey": f"POST {URL}",
-        "rawPath": URL,
+        "routeKey": f"POST {url}",
+        "rawPath": url,
         "rawQueryString": "",
         "headers": {"host": "bench.local", "content-type": "application/json"},
         "requestContext": {
-            "http": {"method": "POST", "path": URL, "sourceIp": "127.0.0.1"},
+            "http": {"method": "POST", "path": url, "sourceIp": "127.0.0.1"},
             "stage": "$default",
         },
         "body": json.dumps(body),
@@ -246,14 +246,14 @@ def _lambda_event(body: dict[str, Any]) -> dict[str, Any]:
 
 def measure(dsn: str, commute: CommuteData, repeats: int, rng: random.Random) -> dict[str, Any]:
     """웜 상태(첫 3번 버림)의 전체 요청 경로(Mangum 핸들러)와 월세 SQL만의 시간."""
-    requests = [_request(rng, commute.graph) for _ in range(repeats + 3)]
+    requests = [request_body(rng, commute.graph) for _ in range(repeats + 3)]
     previous = os.environ.get("DATABASE_URL")
     os.environ["DATABASE_URL"] = dsn
     app.dependency_overrides[get_commute_store] = lambda: CommuteStore(commute)
     try:
         full, statuses = [], []
         for i, body in enumerate(requests):
-            event = _lambda_event(body)
+            event = lambda_event(body)
             start = time.perf_counter()
             res = handler(event, None)  # type: ignore[arg-type]  # Lambda 컨텍스트는 쓰지 않는다
             if i >= 3:
@@ -276,15 +276,15 @@ def measure(dsn: str, commute: CommuteData, repeats: int, rng: random.Random) ->
         else:
             os.environ["DATABASE_URL"] = previous
     return {
-        "full_request": _summary(full),
-        "rent_sql_with_connect": _summary(facts),
+        "full_request": summary(full),
+        "rent_sql_with_connect": summary(facts),
         "statuses": {str(s): statuses.count(s) for s in sorted(set(statuses))},
     }
 
 
 def run(admin_dsn: str, rows: int = 1_000_000, repeats: int = 50, seed_: int = 42) -> dict:
     rng = random.Random(seed_)  # noqa: S311 — 재현 가능한 합성 데이터용, 보안과 무관
-    dsn = _create_database(admin_dsn)
+    dsn = create_database(admin_dsn)
     try:
         started = time.perf_counter()
         with psycopg.connect(dsn) as conn:
@@ -296,7 +296,7 @@ def run(admin_dsn: str, rows: int = 1_000_000, repeats: int = 50, seed_: int = 4
         walks = dong_station_walk({c: (lat, lng) for c, lat, lng in reps}, graph.stations.values())
         result = measure(dsn, CommuteData(graph, walks), repeats, rng)
     finally:
-        _drop_database(admin_dsn, dsn)
+        drop_database(admin_dsn, dsn)
     return {
         "rent_contract_rows": contracts[0] if contracts else 0,
         "dongs": DONGS,
