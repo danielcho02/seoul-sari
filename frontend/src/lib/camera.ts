@@ -31,10 +31,12 @@ export function screenToMap(vb: Box, size: Size, [px, py]: Point): Point {
 }
 
 // factor > 1이면 확대. 포인터 아래 지도 지점은 화면에서 그대로다(meet 여백은 확대해도 같다).
-export function zoomAt(vb: Box, size: Size, point: Point, factor: number): Box {
+export function zoomAt(vb: Box, size: Size, point: Point, factor: number, limits?: Pick<CameraLimits, 'minW' | 'maxW'>): Box {
   const [mx, my] = screenToMap(vb, size, point)
   const [x, y, w, h] = vb
-  return [mx - (mx - x) / factor, my - (my - y) / factor, w / factor, h / factor]
+  // 한계 너머 배율은 clampCamera가 상자 가운데 기준으로 되돌려 포인터 아래 지점이 밀린다. 그래서 배율을 먼저 깎는다.
+  const f = limits ? w / Math.min(limits.maxW, Math.max(limits.minW, w / factor)) : factor
+  return [mx - (mx - x) / f, my - (my - y) / f, w / f, h / f]
 }
 
 // 손가락이 dx·dy(px)만큼 움직이면 지도 내용도 같이 움직인다.
