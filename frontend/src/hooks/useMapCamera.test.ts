@@ -28,7 +28,9 @@ function pointer(type: string, x: number, y: number, id = 1, target: Element = f
 
 type Props = { target: Box; refocusKey: number }
 function setup(initial: Props = { target: TARGET, refocusKey: 0 }) {
-  return renderHook((p: Props) => useMapCamera({ frame: { current: frame }, target: p.target, size: SIZE, limits: LIMITS, refocusKey: p.refocusKey }), {
+  // 실제로는 useRef라 렌더마다 같은 객체다(새 객체면 끌기 중에 이벤트를 다시 달아 끌기 상태를 잃는다).
+  const ref = { current: frame }
+  return renderHook((p: Props) => useMapCamera({ frame: ref, target: p.target, size: SIZE, limits: LIMITS, refocusKey: p.refocusKey }), {
     initialProps: initial,
   })
 }
