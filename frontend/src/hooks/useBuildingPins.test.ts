@@ -173,6 +173,38 @@ describe('useBuildingPins', () => {
     expect(peak()).toBe(1)
   })
 
+  it('keeps geocoding after addressSearch throws once (주소 하나의 일시 실패로 본다)', async () => {
+    kakao.key = 'js-key'
+    const [first] = unlocated
+    let calls = 0
+    const { sdk, addressSearch } = fakeSdk(() => {
+      calls += 1
+      if (calls === 1) throw new Error('SDK 내부 오류')
+      return [{ x: '126.95', y: '37.48' }]
+    })
+    kakao.load.mockResolvedValue(sdk)
+    const { result, rerender } = renderHook((props: { list: Building[] }) => useBuildingPins(props.list), { initialProps: { list: [first] } })
+    await waitFor(() => expect(result.current.missing).toEqual(new Set([first.building_id])))
+    // 다른 동을 열었다가 돌아오면 그 주소를 다시 묻는다.
+    rerender({ list: [] })
+    rerender({ list: [first] })
+    await waitFor(() => expect(result.current.pins.map((p) => p.id)).toEqual([first.building_id]))
+    expect(addressSearch).toHaveBeenCalledTimes(2)
+  })
+
+  it('moves on to the next address when a geocoder reply cannot be read', async () => {
+    kakao.key = 'js-key'
+    const [first, second] = unlocated
+    // OK인데 결과 배열이 없는 답: 읽다가 예외가 난다.
+    const addressSearch = vi.fn((address: string, cb: (r: unknown, s: string) => void) =>
+      queueMicrotask(() => (address === first.address ? cb(undefined, 'OK') : cb([{ x: '126.95', y: '37.48' }], 'OK'))),
+    )
+    kakao.load.mockResolvedValue({ maps: { services: { Geocoder: function Geocoder() { return { addressSearch } }, Status: { OK: 'OK', ZERO_RESULT: 'ZERO_RESULT', ERROR: 'ERROR' } } } })
+    const { result } = renderHook(() => useBuildingPins([first, second]))
+    await waitFor(() => expect(result.current.pins.map((p) => p.id)).toEqual([second.building_id]))
+    expect(result.current.missing).toEqual(new Set([first.building_id]))
+  })
+
   it('gives up on an address whose geocoder callback never comes', async () => {
     vi.useFakeTimers()
     try {
