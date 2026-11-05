@@ -125,6 +125,7 @@ TypeScript·React·보안 리뷰 에이전트 셋을 따로 돌렸다(각자 코
 
 ## 8. 확인한 것과 못 한 것
 
+- **최종(santa 3라운드 반영 뒤)**: `npm ci` · `npm run lint` · `npm run coverage` → 38개 파일 491개 모두 통과(이 실행에서는 타이밍 테스트도 통과), 구문 97.58%·분기 92.26%·함수 98.47%·줄 98.68% · `npm run build`(JS 352.55kB, gzip 109.91kB) · `npm run check:bundle` 통과 · `npm run gen:api` 뒤 차이 없음.
 - 확인(2026-11-05, 로컬 Windows·Node 24.21.0, CI는 Linux·Node 24, 리뷰 반영 뒤 `08837b4`. santa 1라운드 반영 뒤에는 38개 파일 486개 중 485개 통과(타이밍 테스트 1개 실패), lint·tsc 통과, JS 352.29kB·gzip 109.83kB): `npm ci` · `npm run lint`(경고 0) · `npx tsc -b` · `npm run coverage`(위 타이밍 테스트 1개 실패. 그 테스트 하나만 뺀 `npx vitest run --coverage -t …`은 37개 파일 475개 통과·1개 제외, 구문 97.5%·분기 91.93%·함수 98.44%·줄 98.6%, 기준 80%) · `npm run build`(JS 351.92kB, gzip 109.61kB) · `npm run check:bundle` 통과 · `npm run gen:api` 뒤 `git status` 차이 없음.
 - 브라우저(목업, Vite 개발 서버): P1으로 낙성대동 상세 → 건물 6곳, 연립다세대 "114-3"에 "지도 핀 없음"·표본 6건과 동 시세(월세 48만·보증금 700만)·"동 기준" 꼬리표 셋·예상 월세 "최근 중앙값". 375px에서 `scrollWidth = 375`(가로 넘침 없음). 스타일을 `BuildingList.css`로 옮긴 뒤 넓은 예산으로 다시 열어 SVG 지도에 건물 핀 2개, 핀을 누르면 그 행이 강조되고 꼬리표·행 모양이 그대로인지 확인했다.
 - 미검증(배포본): 실제 카카오 키로 지오코딩 핀이 제자리에 찍히는지, 카카오 오버레이 모양·겹침, 실제 API로 건물 요청(CORS·스로틀 429 빈도), 따뜻한 상태 p95.
