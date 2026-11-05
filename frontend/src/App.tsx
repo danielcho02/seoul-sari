@@ -9,8 +9,20 @@ import { PhotoCredits } from './components/Media'
 import Sheet from './components/Sheet'
 import type { MapDestination } from './components/SeoulMap'
 import Stage, { type ResultView } from './components/Stage'
+import { useBuildings } from './hooks/useBuildings'
 import { useRecommendation, type RecommendationState } from './hooks/useRecommendation'
-import { fieldErrorsFromApi, INITIAL_FORM, sameField, toRequest, validateForm, type FieldErrors, type FieldName, type FormValues } from './lib/form'
+import {
+  fieldErrorsFromApi,
+  INITIAL_FORM,
+  parseBuildYear,
+  sameField,
+  toBuildingRequest,
+  toRequest,
+  validateForm,
+  type FieldErrors,
+  type FieldName,
+  type FormValues,
+} from './lib/form'
 import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
 import { sortAreas, type SortKey } from './lib/rank'
@@ -45,6 +57,11 @@ function summary(v: FormValues): string {
 
 // 다시 찾을지 비교하는 열쇠. 중요도도 넣는다: 서버가 가중합 순으로 자른 상위 N이 중요도에 따라 달라진다.
 const filterKey = (r: AreaRequest) => JSON.stringify(r)
+// 검사를 통과한 건축연도 하한(비었거나 잘못이면 null). 건물 요청에만 쓴다.
+const buildYearOf = (v: FormValues) => {
+  const year = parseBuildYear(v.minBuildYear)
+  return year === null || Number.isNaN(year) ? null : year
+}
 
 export default function App({ client = mockClient }: Props) {
   const { state, submit, retry } = useRecommendation(client.recommend)
@@ -71,19 +88,33 @@ export default function App({ client = mockClient }: Props) {
   const errorMessage = useRef<HTMLParagraphElement>(null)
   const lastSent = useRef('')
   const [sentDest, setSentDest] = useState<MapDestination | null>(null)
+  // 결과를 낸 지역 요청과 건축연도 하한. 건물 요청은 이 둘 + 결과 동으로 만든다(목적지 좌표는 메모리에만).
+  const [sentRequest, setSentRequest] = useState<AreaRequest | null>(null)
+  const [buildYear, setBuildYear] = useState<number | null>(null)
 
   // 지도의 427개 경로가 결과가 바뀔 때만 다시 그려지도록 같은 배열을 유지한다.
   const areas = useMemo(() => (state.status === 'success' ? state.areas : []), [state])
   const sorted = useMemo(() => sortAreas(areas, sort), [areas, sort])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
+  // 동 상세가 처음 열릴 때 결과 동 전체(순위 순)를 한 요청에 묶어 부른다. 동을 바꿔도 다시 부르지 않는다.
+  const buildingRequest = useMemo(
+    () => (sentRequest && areas.length ? toBuildingRequest(sentRequest, areas.map((a) => a.adm_cd10), buildYear) : null),
+    [sentRequest, areas, buildYear],
+  )
+  const buildings = useBuildings(client.recommendBuildings, buildingRequest, screen === 'results' && !!selected)
   // 422로 거절된 칸 중 아직 고치지 않은 칸. 조건 시트와 입력 화면이 그 칸에 오류를 띄운다.
   // 다시 찾으면(loading) 모두 사라지고, 그 칸을 거절된 요청의 값에서 바꿔도 사라진다(되돌리면 다시 보인다).
   const [failedValues, setFailedValues] = useState<FormValues>(INITIAL_FORM)
+  // 건물 요청의 422도 같은 칸에 띄운다. 건축연도는 그 요청의 값(buildYear)과, 나머지는 결과를 낸 요청의 값과 비교한다.
+  const buildingState = buildings.state
   const serverErrors = useMemo<FieldErrors | undefined>(() => {
-    if (state.status !== 'error' || state.error.kind !== 'validation') return undefined
-    const open = Object.entries(fieldErrorsFromApi(state.error.fields)).filter(([f]) => sameField(values, failedValues, f as FieldName))
+    const areaPaths = state.status === 'error' && state.error.kind === 'validation' ? state.error.fields : []
+    const buildingPaths = buildingState.status === 'error' && buildingState.error.kind === 'validation' ? buildingState.error.fields : []
+    const stillOpen = ([f]: [string, unknown]) =>
+      f === 'minBuildYear' ? buildYearOf(values) === buildYear : sameField(values, failedValues, f as FieldName)
+    const open = Object.entries({ ...fieldErrorsFromApi(buildingPaths), ...fieldErrorsFromApi(areaPaths) }).filter(stillOpen)
     return open.length ? Object.fromEntries(open) : undefined
-  }, [state, values, failedValues])
+  }, [state, buildingState, values, failedValues, buildYear])
   // 조건 넓히기 칩은 클라이언트에 후보 수를 물어 채운다. 결과가 올 때마다 한 번, 그 결과를 낸 조건(sentValues)에서 넓혀 센다.
   // 칩은 그 칩을 센 결과와 같을 때만 보이고, null은 아직 세는 중이다. 실패한 칩은 보이지 않는다.
   const sentValues = useRef<FormValues>(INITIAL_FORM)
@@ -146,6 +177,8 @@ export default function App({ client = mockClient }: Props) {
       setFailedValues(sent)
       // 지도의 목적지 핀은 결과를 낸 요청의 목적지다(고치는 중인 입력값이 아니라).
       setSentDest({ name: placeName(label), ...request.destination })
+      setSentRequest(request)
+      setBuildYear(buildYearOf(sent))
       setSelectedId(null)
       setCityView(false)
       if (stepOf(window.history.state) === 'detail') window.history.replaceState({ [HISTORY_KEY]: 'results' }, '')
@@ -154,17 +187,26 @@ export default function App({ client = mockClient }: Props) {
     [submit, setFailedValues],
   )
 
-  // 결과 화면에서 조건을 고치면(시트) 곧바로 다시 찾는다.
+  // 결과 화면에서 조건을 고치면(시트) 곧바로 다시 찾는다. 건축연도만 바뀌면 지역은 그대로 두고 건물 요청만 바꾼다.
   useEffect(() => {
     if (screen !== 'results' || Object.keys(validateForm(values)).length) return
     const request = toRequest(values)
-    if (filterKey(request) === lastSent.current) return
-    const timer = setTimeout(() => run(request, values.destination?.label ?? '', values), RERUN_MS)
+    const year = buildYearOf(values)
+    const sameArea = filterKey(request) === lastSent.current
+    if (sameArea && year === buildYear) return
+    // 지역이 같은지는 타이머가 울릴 때 다시 본다: 그 사이 "결과 보기"로 이미 보냈으면 또 찾지 않는다.
+    const timer = setTimeout(
+      () => (filterKey(request) === lastSent.current ? setBuildYear(year) : run(request, values.destination?.label ?? '', values)),
+      RERUN_MS,
+    )
     return () => clearTimeout(timer)
-  }, [values, screen, run])
+  }, [values, screen, run, buildYear])
 
   function start(request: AreaRequest) {
-    run(request, values.destination?.label ?? '', values)
+    // 결과 화면에서 지역 조건이 그대로면(건축연도만 바뀜) 지역을 다시 찾지 않는다. 지난 검색이 실패했으면 다시 찾는다.
+    const sameArea = screen === 'results' && filterKey(request) === lastSent.current && state.status !== 'error'
+    if (sameArea) setBuildYear(buildYearOf(values))
+    else run(request, values.destination?.label ?? '', values)
     setReloadNote(false)
     setSheet(null)
     if (screen === 'input') {
@@ -194,8 +236,10 @@ export default function App({ client = mockClient }: Props) {
   }
 
   function apply(suggestion: Suggestion) {
-    setValues(suggestion.values)
-    run(toRequest(suggestion.values), suggestion.values.destination?.label ?? '', suggestion.values)
+    // 칩은 지난 지역 검색 때의 값으로 만들었다. 그 뒤 바꾼 건축연도(칩은 넓히지 않는다)는 지금 값을 쓴다.
+    const next = { ...suggestion.values, minBuildYear: values.minBuildYear }
+    setValues(next)
+    run(toRequest(next), next.destination?.label ?? '', next)
   }
 
   return (
@@ -276,6 +320,8 @@ export default function App({ client = mockClient }: Props) {
             retry()
           }}
           onApply={apply}
+          buildings={buildings.state}
+          onRetryBuildings={buildings.retry}
         />
       )}
 

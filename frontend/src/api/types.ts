@@ -28,6 +28,21 @@ export type ErrorCode = ErrorBody['code']
 export type LineId = Schemas['RideLeg']['line']
 export type AreaResponse = Schemas['AreaEnvelope'] | Schemas['ErrorEnvelope']
 
+// S6b 건물 추천(POST /v1/recommendations/buildings). 요청은 지역 조건 + 대상 동(1~10개) + 건축연도 하한(선택).
+export type BuildingRequest = Schemas['BuildingRequest']
+export type Building = Schemas['Building']
+export type BuildingType = Building['type']
+export type BuildingDong = Schemas['BuildingDong']
+export type BuildingMeta = Schemas['BuildingMeta']
+export type DongRent = Schemas['DongRent']
+export type Funnel = Schemas['Funnel']
+// building = 저장 좌표(D1: OA-15818 아파트) 기준, dong = 동 대표점 값(화면에 "동 기준"으로 밝힌다).
+export type Basis = Schemas['BuildingCommute']['basis']
+export type ShortageReason = NonNullable<BuildingDong['shortage_reason']>
+export type ExpectedSource = Schemas['Expected']['source']
+export type RentModelStatus = Schemas['BuildingSources']['rent_model_status']
+export type BuildingResponse = Schemas['BuildingEnvelope'] | Schemas['ErrorEnvelope']
+
 // 생성 타입은 런타임 값을 만들지 않는다. 화면이 순회하는 열거값만 여기 두고, 생성된 유니언과 같은지 컴파일 때 확인한다.
 // 어긋나면 아래 두 별칭이 tsc 오류를 낸다(런타임 코드 없음).
 // any는 무엇과도 같다고 나오므로 따로 막는다.
@@ -51,6 +66,14 @@ export const ERROR_CODES = [
 ] as const
 export type ErrorCodesMatchContract = Assert<Same<(typeof ERROR_CODES)[number], ErrorCode>>
 
+// 퍼널 단계는 계약 순서(하드 필터 순서)다. 화면은 이 순서로 단계별 남은 수를 보인다.
+export const FUNNEL_STEPS = ['buildings', 'area_band', 'budget', 'build_year', 'commute'] as const
+export type FunnelStepsMatchContract = Assert<Same<(typeof FUNNEL_STEPS)[number], keyof Funnel>>
+export const SHORTAGE_REASONS = ['NO_BUILDING_TYPE', 'FEW_BUILDINGS', 'FEW_IN_AREA_BAND', 'FEW_IN_BUDGET', 'FEW_IN_BUILD_YEAR', 'FEW_IN_COMMUTE'] as const
+export type ShortageReasonsMatchContract = Assert<Same<(typeof SHORTAGE_REASONS)[number], ShortageReason>>
+export const EXPECTED_SOURCES = ['model', 'baseline', 'recent_median'] as const
+export type ExpectedSourcesMatchContract = Assert<Same<(typeof EXPECTED_SOURCES)[number], ExpectedSource>>
+
 // ── 화면이 받는 결과(계약 밖, 클라이언트가 만든다) ──
 // validation: 422(입력 필드 경로가 fields에 있다). server: 그 밖의 HTTP 오류·봉투가 아닌 응답.
 // timeout: 제한 시간 안에 답이 없었다. network: 응답을 아예 못 받았다(오프라인·DNS·CORS).
@@ -68,10 +91,13 @@ export interface ApiError {
   fields: string[]
 }
 
-export type AreaResult = { ok: true; areas: Area[]; meta: AreaMeta } | { ok: false; error: ApiError }
+export type FailedResult = { ok: false; error: ApiError }
+export type AreaResult = { ok: true; areas: Area[]; meta: AreaMeta } | FailedResult
+export type BuildingResult = { ok: true; dongs: BuildingDong[]; meta: BuildingMeta } | FailedResult
 
 // 호출한 쪽이 signal로 취소하면 AbortError로 reject한다(결과를 쓸 곳이 없다). 그 밖의 실패는 AreaResult로 돌려준다.
 export type RecommendAreas = (request: AreaRequest, signal?: AbortSignal) => Promise<AreaResult>
+export type RecommendBuildings = (request: BuildingRequest, signal?: AbortSignal) => Promise<BuildingResult>
 
 // 목업과 실제 API 클라이언트가 같이 따르는 경계(config.ts의 pickClient가 고른다). 추천과 조건 넓히기 후보 수를 같은 출처에서 낸다.
 export interface AreaClient {
@@ -80,4 +106,6 @@ export interface AreaClient {
   recommend: RecommendAreas
   // 조건을 넓혔을 때의 후보 수. 실패하면 reject한다(0으로 바꾸지 않는다). 화면은 그 칩을 숨긴다.
   countCandidates: (request: AreaRequest, signal?: AbortSignal) => Promise<number>
+  // 동 상세의 건물 후보. 대상 동을 한 요청에 묶어 보낸다(스로틀 2 rps — 동마다 따로 부르지 않는다).
+  recommendBuildings: RecommendBuildings
 }

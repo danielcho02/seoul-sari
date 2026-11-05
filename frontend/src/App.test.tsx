@@ -220,7 +220,10 @@ describe('results (personas on the mock API)', () => {
     ])
     expect(detail).toHaveTextContent('표본 812건 · 동 단위 값 · 2025-08~2026-07')
     expect(within(detail).getByText('근거').closest('details')).not.toHaveAttribute('open')
-    expect(within(detail).getByRole('region', { name: '건물 후보' })).toHaveTextContent('준비 중')
+    // S6b: 자리표시(준비 중) 대신 건물 후보 목록이 온다.
+    const buildings = within(detail).getByRole('region', { name: '건물 후보' })
+    expect(buildings).not.toHaveTextContent('준비 중')
+    expect(await within(buildings).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
   })
 
   it('shows the subway route of the chosen dong as a strip and on the map, ending at the destination pin', async () => {
@@ -647,6 +650,25 @@ describe('request states', () => {
     await waitFor(() =>
       expect(within(screen.getByRole('group', { name: '조건 넓히기' })).getAllByRole('button')[0]).toHaveTextContent('월세 +10만 → 7곳'),
     )
+  })
+
+  it('keeps a build year changed after the search when a relaxation chip is applied', async () => {
+    const { user } = setup()
+    await search(user, { ...P1, rent: '42' })
+    await waitFor(() => expect(within(screen.getByRole('group', { name: '조건 넓히기' })).getAllByRole('button')[0]).toHaveTextContent('→ 7곳'))
+    // 건축연도만 바꾸면 지역을 다시 찾지 않는다. 칩은 그 전에 센 것이다.
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기: / }))
+    let sheet = screen.getByRole('dialog', { name: '조건' })
+    await user.click(within(sheet).getByRole('button', { name: '더 보기' }))
+    await user.type(within(sheet).getByRole('textbox', { name: '최소 건축연도 (년 이후)' }), '2010')
+    await user.click(within(sheet).getByRole('button', { name: '결과 보기' }))
+    await user.click(within(screen.getByRole('group', { name: '조건 넓히기' })).getByRole('button', { name: /^월세 \+10만 → 7곳/ }))
+    expect(await railItems()).toHaveLength(7)
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기: / }))
+    sheet = screen.getByRole('dialog', { name: '조건' })
+    const more = within(sheet).queryByRole('button', { name: '더 보기' })
+    if (more?.getAttribute('aria-expanded') !== 'true' && more) await user.click(more)
+    expect(within(sheet).getByRole('textbox', { name: '최소 건축연도 (년 이후)' })).toHaveValue('2010')
   })
 })
 

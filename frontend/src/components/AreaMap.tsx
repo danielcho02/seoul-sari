@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DongFeature } from '../lib/geo'
 import { NEUTRAL_FILL, SCORE_FILLS, scoreFill } from '../lib/format'
-import { kakaoJsKey, loadKakao, type KakaoPolygon, type KakaoSdk } from '../lib/kakao'
+import { useBuildingOverlays, type DrawnMap } from '../hooks/useBuildingOverlays'
+import { kakaoJsKey, loadKakao, type KakaoMap, type KakaoPolygon, type KakaoSdk } from '../lib/kakao'
 import SeoulMap, { type MapProps } from './SeoulMap'
 
 type Props = MapProps
@@ -18,14 +19,15 @@ export default function AreaMap(props: Props) {
   return <KakaoAreaMap {...props} jsKey={key} />
 }
 
-function KakaoAreaMap({ areas, selectedId, onSelect, jsKey }: Props & { jsKey: string }) {
+function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, selectedBuildingId, onSelectBuilding }: Props & { jsKey: string }) {
   const container = useRef<HTMLDivElement>(null)
   const polygons = useRef(new Map<string, KakaoPolygon[]>())
-  const current = useRef({ areas, onSelect })
+  const [drawn, setDrawn] = useState<DrawnMap | null>(null)
+  const current = useRef({ areas, onSelect, onSelectBuilding })
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
 
   useEffect(() => {
-    current.current = { areas, onSelect }
+    current.current = { areas, onSelect, onSelectBuilding }
   })
 
   useEffect(() => {
@@ -37,9 +39,10 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey }: Props & { jsKey: s
     Promise.all([loadKakao(jsKey), boundaries])
       .then(([sdk, geo]) => {
         if (controller.signal.aborted || !container.current) return
-        drawDongs(sdk, container.current, geo.features, polygons.current, (cd) => {
+        const map = drawDongs(sdk, container.current, geo.features, polygons.current, (cd) => {
           if (current.current.areas.some((a) => a.adm_cd10 === cd)) current.current.onSelect(cd)
         })
+        setDrawn({ sdk, map })
         setStatus('ready')
       })
       .catch(() => {
@@ -49,20 +52,10 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey }: Props & { jsKey: s
   }, [jsKey])
 
   useEffect(() => {
-    if (status !== 'ready') return
-    const scores = new Map(areas.map((a) => [a.adm_cd10, a.score]))
-    for (const [cd, parts] of polygons.current) {
-      const score = scores.get(cd)
-      const selected = cd === selectedId
-      for (const p of parts)
-        p.setOptions({
-          fillColor: score === undefined ? NEUTRAL_FILL : scoreFill(score),
-          fillOpacity: score === undefined ? 0.25 : 0.75,
-          strokeColor: selected ? '#1d1b16' : '#8a8273',
-          strokeWeight: selected ? 3 : 1,
-        })
-    }
+    if (status === 'ready') paintDongs(polygons.current, areas, selectedId)
   }, [areas, selectedId, status])
+
+  useBuildingOverlays(drawn, buildingPins, selectedBuildingId ?? null, (id) => current.current.onSelectBuilding?.(id))
 
   return (
     <section className="map" aria-label="추천 동 지도">
@@ -74,13 +67,29 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey }: Props & { jsKey: s
   )
 }
 
+// 추천 동은 점수 색, 고른 동은 굵은 테두리로 칠한다.
+function paintDongs(polygons: Map<string, KakaoPolygon[]>, areas: Props['areas'], selectedId: string | null) {
+  const scores = new Map(areas.map((a) => [a.adm_cd10, a.score]))
+  for (const [cd, parts] of polygons) {
+    const score = scores.get(cd)
+    const selected = cd === selectedId
+    for (const p of parts)
+      p.setOptions({
+        fillColor: score === undefined ? NEUTRAL_FILL : scoreFill(score),
+        fillOpacity: score === undefined ? 0.25 : 0.75,
+        strokeColor: selected ? '#1d1b16' : '#8a8273',
+        strokeWeight: selected ? 3 : 1,
+      })
+  }
+}
+
 function drawDongs(
   sdk: KakaoSdk,
   el: HTMLElement,
   features: DongFeature[],
   out: Map<string, KakaoPolygon[]>,
   onClick: (admCd10: string) => void,
-) {
+): KakaoMap {
   const { maps } = sdk
   const map = new maps.Map(el, { center: new maps.LatLng(SEOUL_CENTER.lat, SEOUL_CENTER.lng), level: 9 })
   const toPath = (rings: Ring[]) => rings.map((ring) => ring.map(([lng, lat]) => new maps.LatLng(lat, lng)))
@@ -102,6 +111,7 @@ function drawDongs(
     })
     out.set(cd, parts)
   }
+  return map
 }
 
 function ScoreLegend() {

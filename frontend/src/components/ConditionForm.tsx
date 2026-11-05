@@ -19,7 +19,7 @@ interface Props {
 
 // 단계 제목은 칸 이름과 겹치지 않게 짧은 질문·묶음 이름으로 둔다.
 const STEPS = ['어디로 다녀요', '예산', '통근', '우선순위'] as const
-const STEP_FIELDS: readonly FieldName[][] = [['destination'], ['maxDeposit', 'maxRent'], ['maxCommute'], ['weights']]
+const STEP_FIELDS: readonly FieldName[][] = [['destination'], ['maxDeposit', 'maxRent'], ['maxCommute'], ['weights', 'minBuildYear']]
 const FIELD_ORDER = STEP_FIELDS.flat()
 const stepOf = (field: FieldName) => STEP_FIELDS.findIndex((fs) => fs.includes(field))
 const FOCUSABLE = 'input:not([disabled]), select:not([disabled]), button:not([disabled])'
@@ -52,9 +52,12 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
   const rentRef = useRef<HTMLInputElement>(null)
   const commuteRef = useRef<HTMLInputElement>(null)
   const weightsRef = useRef<HTMLInputElement>(null)
+  const yearRef = useRef<HTMLInputElement>(null)
   const shares = normalizeWeights(values.weights)
   const preset = presetOf(values.weights)
   const showSliders = customOpen || !preset || !!shown.weights
+  // 더 보기 안의 칸에 오류가 있으면 펼쳐 둔다(숨은 칸은 초점을 받을 수 없다).
+  const showMore = moreOpen || !!shown.minBuildYear
   const steps = mode === 'steps'
   const last = STEPS.length - 1
 
@@ -62,7 +65,7 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
     const target = focusNext.current
     if (!target) return
     focusNext.current = null
-    const fields = { destination: destinationRef, maxDeposit: depositRef, maxRent: rentRef, maxCommute: commuteRef, weights: weightsRef }
+    const fields = { destination: destinationRef, maxDeposit: depositRef, maxRent: rentRef, maxCommute: commuteRef, weights: weightsRef, minBuildYear: yearRef }
     if (target in fields) fields[target as FieldName].current?.focus()
     else form.current?.querySelector(`[data-step="${target}"]`)?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
   }, [step, errors])
@@ -204,10 +207,10 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
             )}
           </fieldset>
 
-          <button type="button" className="disclosure" aria-expanded={moreOpen} aria-controls={`${id}-more`} onClick={() => setMoreOpen(!moreOpen)}>
+          <button type="button" className="disclosure" aria-expanded={showMore} aria-controls={`${id}-more`} onClick={() => setMoreOpen(!showMore)}>
             더 보기
           </button>
-          <div id={`${id}-more`} className="more" hidden={!moreOpen}>
+          <div id={`${id}-more`} className="more" hidden={!showMore}>
             <fieldset className="choice">
               <legend>면적</legend>
               {AREA_BANDS.map((b) => (
@@ -217,6 +220,16 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
                 </label>
               ))}
             </fieldset>
+            <NumberField
+              label={<>{sr('최소')} 건축연도 {sr('(년 이후)')}</>}
+              unit="년 이후"
+              value={values.minBuildYear}
+              error={shown.minBuildYear}
+              hint="건물 후보에만 적용해요. 비우면 제한 없음."
+              isRequired={false}
+              ref={yearRef}
+              onChange={(v) => set('minBuildYear', v)}
+            />
             <fieldset className="choice">
               <legend>교통</legend>
               <label className="chip">
@@ -256,12 +269,16 @@ interface NumberFieldProps {
   unit: string
   value: string
   error?: string
+  // 칸 아래 늘 보이는 도움말(설명으로 연결된다).
+  hint?: string
+  isRequired?: boolean
   ref: Ref<HTMLInputElement>
   onChange: (value: string) => void
 }
 
-function NumberField({ label, unit, value, error, ref, onChange }: NumberFieldProps) {
+function NumberField({ label, unit, value, error, hint, isRequired = true, ref, onChange }: NumberFieldProps) {
   const id = useId()
+  const described = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ')
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
@@ -273,13 +290,18 @@ function NumberField({ label, unit, value, error, ref, onChange }: NumberFieldPr
           inputMode="numeric"
           autoComplete="off"
           value={value}
-          aria-required="true"
+          aria-required={isRequired ? true : undefined}
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? `${id}-error` : undefined}
+          aria-describedby={described || undefined}
           onChange={(e) => onChange(e.target.value)}
         />
         <span aria-hidden="true">{unit}</span>
       </div>
+      {hint && (
+        <p id={`${id}-hint`} className="field-hint">
+          {hint}
+        </p>
+      )}
       {error && (
         <p id={`${id}-error`} className="field-error" role="alert">
           {error}
