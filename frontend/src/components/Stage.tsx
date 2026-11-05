@@ -75,12 +75,15 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { state, areas, sorted, selected } = p
   const success = state.status === 'success'
   const empty = success && !areas.length
-  // 고른 건물은 지도 핀과 상세 목록이 함께 쓴다. 다른 동을 열면 그 동의 선택이 아니므로 보이지 않는다.
-  const [pick, setPick] = useState<{ dong: string; id: string } | null>(null)
-  const selectedBuildingId = pick && pick.dong === selected?.adm_cd10 ? pick.id : null
-  const selectBuilding = (id: string) => {
-    if (selected) setPick({ dong: selected.adm_cd10, id })
+  // 고른 건물은 지도 핀과 상세 목록이 함께 쓴다. 다른 동을 열거나 새 결과가 오면(selected가 바뀌면) 잊는다.
+  // 렌더 중에 이전 값과 비교해 바로 고친다(React 문서의 "props가 바뀌면 상태 조정" 방식, 효과 없이).
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null)
+  const [pickedIn, setPickedIn] = useState(selected)
+  if (pickedIn !== selected) {
+    setPickedIn(selected)
+    setSelectedBuildingId(null)
   }
+  const selectBuilding = (id: string) => setSelectedBuildingId(id)
   // 열린 동의 건물만 지도에 찍는다. 저장 좌표가 없으면 브라우저에서 지오코딩해 표시만 한다(메모리에만).
   const dongBuildings =
     p.buildings.status === 'success' && selected ? (p.buildings.dongs.find((d) => d.adm_cd10 === selected.adm_cd10)?.buildings ?? null) : null

@@ -43,6 +43,18 @@ export interface KakaoCustomOverlayOptions {
   map?: unknown
   position: KakaoLatLng
   content: HTMLElement
+  // true면 오버레이를 누르거나 끌어도 지도가 움직이거나 눌리지 않는다.
+  clickable?: boolean
+}
+
+export interface KakaoLatLngBounds {
+  extend(latlng: KakaoLatLng): void
+}
+
+export interface KakaoMap {
+  setBounds(bounds: KakaoLatLngBounds): void
+  setCenter(latlng: KakaoLatLng): void
+  panTo(latlng: KakaoLatLng): void
 }
 
 export interface KakaoCustomOverlay {
@@ -53,7 +65,8 @@ export interface KakaoSdk {
   maps: {
     load(callback: () => void): void
     LatLng: new (lat: number, lng: number) => KakaoLatLng
-    Map: new (container: HTMLElement, options: { center: KakaoLatLng; level: number }) => unknown
+    Map: new (container: HTMLElement, options: { center: KakaoLatLng; level: number }) => KakaoMap
+    LatLngBounds: new () => KakaoLatLngBounds
     Polygon: new (options: KakaoPolygonOptions) => KakaoPolygon
     CustomOverlay: new (options: KakaoCustomOverlayOptions) => KakaoCustomOverlay
     event: { addListener(target: unknown, type: string, handler: () => void): void }

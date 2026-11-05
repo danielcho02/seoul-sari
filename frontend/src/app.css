@@ -2230,6 +2230,11 @@ img.media {
   transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
 }
 
+/* 고른 핀은 채움색에 더해 바깥 고리로도 보인다(색만으로 알리지 않는다). */
+.building-pin[aria-pressed='true'] {
+  box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--accent), var(--shadow-float);
+}
+
 /* 보이는 원은 28px, 누르는 자리는 40px. */
 .building-pin::after {
   content: '';
