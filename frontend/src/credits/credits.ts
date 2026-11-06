@@ -18,11 +18,20 @@ export interface MediaCredit {
   revision_id?: string
   checked_at?: string
   reviewer?: string
+  // Commons가 아닌 출처(공공누리)의 작품 제목.
+  subject?: string
 }
 
 export type Slots = Record<string, MediaCredit>
 
 export const SLOTS = (JSON.parse(creditsRaw) as { slots: Slots }).slots
+
+// 작품 제목: Commons면 원본 파일 이름, 아니면 적어 둔 subject, 그것도 없으면 "원본".
+export function workTitle(c: MediaCredit): string {
+  const file = c.source_page?.match(/^https:\/\/commons\.wikimedia\.org\/wiki\/File:([^?#]+)/)?.[1]
+  if (file) return decodeURIComponent(file).replace(/_/g, ' ')
+  return c.subject ?? '원본'
+}
 
 export interface CreditItem {
   slot: string

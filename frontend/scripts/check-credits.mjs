@@ -52,7 +52,8 @@ for (const [slot, c] of Object.entries(slots)) {
     need(c.adm_cd10 === code, `adm_cd10(${c.adm_cd10})이 슬롯 코드와 다름`)
     need(DONGS.has(code), '행정동 경계 파일에 없는 코드')
     need(!DONGS.has(code) || c.label === DONGS.get(code), `이름이 경계 파일(${DONGS.get(code)})과 다름`)
-    need(c.revision_id, '원본 판(revision_id) 없음')
+    // 판 번호는 Commons에만 있다. 공공누리(기관 누리집) 사진은 원본 주소와 확인 날짜로 남긴다.
+    need(!/^https:\/\/commons\.wikimedia\.org\//.test(c.source_page ?? '') || c.revision_id, '원본 판(revision_id) 없음')
     need(c.reviewer, '확인한 이(reviewer) 없음')
   }
   expected.set(`${kind}/${code}.webp`, [slot, SIZES[kind].hero])
@@ -70,7 +71,12 @@ for (const kind of Object.keys(SIZES)) {
       continue
     }
     expected.delete(file)
-    const size = webpSize(readFileSync(join(dir, name)))
+    let size = null
+    try {
+      size = webpSize(readFileSync(join(dir, name)))
+    } catch {
+      // 잘린 파일은 머리를 읽다 범위를 넘는다. 아래에서 "WebP 아님"으로 알린다.
+    }
     if (!size || size[0] !== want[1][0] || size[1] !== want[1][1])
       problems.push(`${file}: 크기 ${size ? size.join('×') : 'WebP 아님'}, ${want[1].join('×')}이어야 함`)
   }

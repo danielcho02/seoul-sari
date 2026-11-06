@@ -355,7 +355,8 @@ export default function App({ client = mockClient }: Props) {
           {!client.isSample && <><span>과거 실거래 기반 추정 시세(관리비 별도)</span> · </>}
           <span>통근시간은 지하철 기준</span>
         </p>
-        <a className="text-button" href={CREDITS_PAGE}>
+        {/* 새 탭: 같은 탭으로 가면 메모리에만 있는 검색 결과를 잃는다. */}
+        <a className="text-button" href={CREDITS_PAGE} target="_blank" rel="noopener noreferrer">
           사진 출처
         </a>
         <button type="button" className="text-button" onClick={() => setSheet('guide')}>

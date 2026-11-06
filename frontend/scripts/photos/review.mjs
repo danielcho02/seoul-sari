@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ADM, arg, CREDITS, DONG_DIR, dongs, outsideRepo } from './common.mjs'
+import { escapeHtml } from './safe.mjs'
 
 const out = outsideRepo(arg('out'))
 const picks = JSON.parse(readFileSync(arg('picks'), 'utf8'))
@@ -13,8 +14,9 @@ const title = arg('title', 'review')
 const { slots } = JSON.parse(readFileSync(CREDITS, 'utf8'))
 const NAMES = new Map(dongs().map((d) => [d.adm_cd10, d.name]))
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`)
-const link = (href, text) => (/^https:\/\//.test(href ?? '') ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text))
+const esc = escapeHtml
+const isHttps = (href) => /^https:\/\//.test(href ?? '')
+const link = (href, text) => (isHttps(href) ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text))
 const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null)
 
 function picked(adm, pick) {
@@ -22,7 +24,9 @@ function picked(adm, pick) {
   const file = join(DONG_DIR, `${adm}.webp`)
   const img = existsSync(file) ? `<img src="data:image/webp;base64,${readFileSync(file).toString('base64')}" width="480" height="300" alt="">` : '<p class="bad">변환한 파일 없음</p>'
   const recheck = readJson(join(out, 'recheck', `${adm}.json`))
-  const others = (readJson(join(out, 'candidates', `${adm}.json`))?.candidates ?? []).filter((x) => x.title !== pick.title).slice(0, 8)
+  const others = (readJson(join(out, 'candidates', `${adm}.json`))?.candidates ?? [])
+    .filter((x) => x.title !== pick.title && isHttps(x.source_page) && isHttps(x.thumb_url))
+    .slice(0, 8)
   return `<section><h2>${esc(NAMES.get(adm))} <small>${adm}</small></h2>
   <div class="row">${img}<dl>
     <dt>파일</dt><dd>${link(c?.source_page, pick.title)}</dd>

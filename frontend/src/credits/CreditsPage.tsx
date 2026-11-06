@@ -1,8 +1,8 @@
-import { creditGroups, SLOTS, type MediaCredit, type Slots } from './credits'
+import { creditGroups, SLOTS, workTitle, type MediaCredit, type Slots } from './credits'
 
 const HOME = import.meta.env.BASE_URL
 
-// 저작자 · 라이선스(링크) · 원본(링크) · 손질 내역.
+// 저작자 · 라이선스(링크) · 작품 제목(원본으로 가는 링크) · 손질 내역.
 export function Credit({ credit: c }: { credit: MediaCredit }) {
   return (
     <>
@@ -16,7 +16,7 @@ export function Credit({ credit: c }: { credit: MediaCredit }) {
       )}{' '}
       ·{' '}
       <a href={c.source_page ?? undefined} target="_blank" rel="noopener noreferrer">
-        원본
+        {workTitle(c)}
       </a>
       {c.edited && <> · {c.edited}</>}
     </>
