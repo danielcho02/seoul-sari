@@ -1787,30 +1787,6 @@ img.media {
   background: var(--accent-soft);
 }
 
-.detail-media figcaption {
-  padding: 8px 16px 0;
-  font-size: 12px;
-  color: var(--muted);
-  text-wrap: pretty;
-}
-
-.detail-media figcaption a,
-.detail-media figcaption .credit-link {
-  color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-/* 글자처럼 보이는 단추(사진 출처). 누르는 자리는 글줄 높이보다 위아래로 넓힌다(WCAG 2.5.8 24px). */
-.detail-media figcaption .credit-link {
-  padding: 4px 2px;
-  margin: -4px -2px;
-  border: 0;
-  background: none;
-  font: inherit;
-  cursor: pointer;
-}
-
 .detail-close {
   position: absolute;
   top: 12px;

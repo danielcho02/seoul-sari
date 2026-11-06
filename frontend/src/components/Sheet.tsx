@@ -10,18 +10,16 @@ interface Props {
   className?: string
   // 연 버튼이 닫힐 때 이미 사라졌으면(예: 오류 줄의 "조건 고치기") 초점을 돌려줄 곳.
   returnFocus?: RefObject<HTMLElement | null>
-  // 열릴 때 초점을 줄 요소(없으면 첫 번째 초점 가능한 요소).
-  initialFocus?: RefObject<HTMLElement | null>
 }
 
 // 결과 화면의 조건 시트와 데이터 안내가 같이 쓰는 모달(motion-patterns 모달 규칙):
 // 초점 가두기, Esc로 닫기, 뒤 페이지 스크롤 잠금, role="dialog" + aria-modal, 짧은 퇴장.
 // 모바일은 아래에서 올라오는 시트, 데스크톱은 가운데 패널(CSS).
-export default function Sheet({ title, onClose, children, className = '', returnFocus, initialFocus }: Props) {
+export default function Sheet({ title, onClose, children, className = '', returnFocus }: Props) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   const [closing, close] = useExit(onClose)
-  useDialog(true, close, root, { trap: true, returnFocus, initialFocus })
+  useDialog(true, close, root, { trap: true, returnFocus })
 
   useEffect(() => {
     const previous = document.body.style.overflow
