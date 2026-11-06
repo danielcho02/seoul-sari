@@ -1,5 +1,5 @@
 {
-  "note": "사진 출처 기록(사진 출처 페이지 credits.html이 이 파일을 그린다). slots[\"gu/<4자리>\"]는 첫 화면 슬라이드쇼의 구 사진, slots[\"dong/<adm_cd10>\"]는 상세 화면의 동 사진. downloaded가 true인 항목만 파일(public/media/<gu|dong>/<코드>.webp와 -thumb.webp)이 있고 페이지에 나온다. 구 사진 24장: 2026-10-19 Wikimedia Commons에서 받아 1200×750·240×150 WebP로 변환. 그중 23장은 2026-11-06 원본 페이지를 다시 확인했고, 강서구(gu/1150)는 사용자 결정 대기라 2026-10-19 기록을 그대로 둔다. 구로구 구 사진과 영상은 쓰지 않는다. 파일과 기록의 일치는 npm run check:credits가 검사한다.",
+  "note": "사진 출처 기록(사진 출처 페이지 credits.html이 이 파일을 그린다). slots[\"gu/<4자리>\"]는 첫 화면 슬라이드쇼의 구 사진, slots[\"dong/<adm_cd10>\"]는 상세 화면의 동 사진. downloaded가 true인 항목만 파일(public/media/<gu|dong>/<코드>.webp와 -thumb.webp)이 있고 페이지에 나온다. 구 사진 24장: 2026-10-19 Wikimedia Commons에서 받아 1200×750·240×150 WebP로 변환. 그중 23장은 2026-11-06 원본 페이지를 다시 확인했고, 강서구(gu/1150)는 사용자 결정 대기라 라이선스와 확인 날짜(2026-10-19)를 그대로 두고, 저작자 표기만 원본 페이지가 정한 형식으로 고쳤다. 구로구 구 사진과 영상은 쓰지 않는다. 파일과 기록의 일치는 npm run check:credits가 검사한다.",
   "slots": {
     "gu/1111": {
       "label": "종로구",
@@ -533,11 +533,12 @@
       "height": 750,
       "bytes": 46444,
       "thumb_bytes": 4106,
-      "edited": "아래 22%·양옆 약 9% 잘라 16:10, 1200×750 축소, WebP 변환",
+      "edited": "아래 약 22~23%·양옆 약 8~9% 잘라 16:10, 1200×750 축소, WebP 변환",
       "checked_at": "2026-11-06",
       "revision_id": "1153527841",
       "webp_sha1": "0284670f97cea3245daa921be9516e6793c1354b",
-      "thumb_sha1": "d3481fadeb97d93f1c29e90defeb29eb2ada9d9f"
+      "thumb_sha1": "d3481fadeb97d93f1c29e90defeb29eb2ada9d9f",
+      "work_title": "Han River (36)"
     },
     "gu/1168": {
       "label": "강남구",
