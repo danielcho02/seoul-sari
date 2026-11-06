@@ -52,5 +52,5 @@ export function stepLabel([lo, hi]: [number, number]) {
 
 // 지도 색은 카카오 SDK에 문자열로 넘겨야 해서 CSS 변수 대신 상수로 둔다(index.css --scale-*의 밝은 화면 값과 같다).
 export const NEUTRAL_FILL = '#c3c8d0'
-export const SCORE_FILLS = ['#5598e7', '#256abf', '#104281'] as const
+export const SCORE_FILLS = ['#8873de', '#5739d0', '#2d1b74'] as const
 export const scoreFill = (score: number, steps: ScoreSteps) => SCORE_FILLS[scoreStep(score, steps)]
