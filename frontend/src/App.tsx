@@ -23,7 +23,7 @@ import {
   type FieldName,
   type FormValues,
 } from './lib/form'
-import { focusOf, type FocusLevel, type MapFocus } from './lib/mapFocus'
+import { focusOf, isWide, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
 import { sortAreas, type SortKey } from './lib/rank'
 import { suggestRelaxations, type Suggestion } from './lib/relax'
@@ -75,6 +75,18 @@ export default function App({ client = mockClient }: Props) {
   })
   const [sheet, setSheet] = useState<'conditions' | 'guide' | null>(null)
   const [view, setView] = useState<ResultView>('list')
+  // 좁은 화면에서 지도로 갔다 오면 목록 길이가 바뀌어 스크롤 자리를 잃는다. 떠날 때 재 두고 돌아오면 되돌린다.
+  const listScroll = useRef<number | null>(null)
+  const showView = (next: ResultView) => {
+    if (next === view) return
+    if (next === 'map') listScroll.current = window.scrollY
+    setView(next)
+  }
+  useEffect(() => {
+    if (view !== 'list' || listScroll.current === null) return
+    window.scrollTo(0, listScroll.current)
+    listScroll.current = null
+  }, [view])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [railHover, setRailHover] = useState<string | null>(null)
   const [mapHover, setMapHover] = useState<string | null>(null)
@@ -305,7 +317,7 @@ export default function App({ client = mockClient }: Props) {
           onBack={backToInput}
           onEditConditions={() => setSheet('conditions')}
           onOpenGuide={() => setSheet('guide')}
-          onView={setView}
+          onView={showView}
           onSort={setSort}
           onSelect={select}
           onRailHover={setRailHover}
@@ -321,6 +333,8 @@ export default function App({ client = mockClient }: Props) {
             setRefocusKey((n) => n + 1)
             setLevel(lv)
             setPreview(null)
+            // 좁은 화면의 목록 보기에는 지도가 없다. 단계를 고르면 지도로 넘어가 그 단계를 보여 준다(브라우저 QA F2).
+            if (!isWide()) showView('map')
           }}
           onRetry={() => {
             // 다시 시도 버튼은 오류 줄과 함께 사라진다. 초점을 결과 제목에 맡겨 둔다.
