@@ -7,10 +7,10 @@ import { AMENITY_LABELS, dongName, FALLBACK_LABELS, guName, isFarFromStation } f
 import type { FocusLevel } from '../lib/mapFocus'
 import { prefersReducedMotion } from '../lib/motion'
 import { FACTOR_LABELS, FACTORS } from '../lib/weights'
-import { guCredit, hasGuPhoto, sggOf } from '../media/media'
+import { hasGuPhoto, sggOf } from '../media/media'
 import BuildingList from './BuildingList'
 import { Icon, Num } from './Icon'
-import { Credit, GuPhoto } from './Media'
+import { GuPhoto } from './Media'
 import RouteStrip from './RouteStrip'
 import Silhouette from './Silhouette'
 
@@ -46,7 +46,6 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
     onEscape: (e) => ((e.target as HTMLElement).dataset.level && level !== 'seoul' ? onLock('seoul') : close()),
   })
   const sgg = sggOf(a.adm_cd10)
-  const credit = guCredit(sgg)
   const photo = usePhotoReveal(sgg, level === 'dong')
   // 가장 높은 항목 하나만 강조색으로 칠한다. 모르는 점수(null)는 고르지 않는다.
   const known = (k: (typeof FACTORS)[number]) => a.breakdown[k] ?? -1
@@ -61,17 +60,12 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
   return (
     <section ref={root} className={closing ? 'detail is-closing' : 'detail'} aria-label={`${a.name} 상세`}>
-      {/* 동 실루엣에서 구 대표 사진으로 넘어간다. 사진은 그 동이 아니라 구를 대표한다고 밝힌다. */}
+      {/* 동 실루엣에서 구 대표 사진으로 넘어간다. 사진 밑 글은 두지 않는다(저작자·라이선스는 바닥글 "사진 출처"와 데이터 안내에). */}
       <figure className={photo ? 'detail-media show-photo' : 'detail-media'}>
         <Silhouette admCd10={a.adm_cd10} className="media media-hero hero-ph" />
         <span className="photo-layer">
           <GuPhoto sgg5={sgg} variant="hero" />
         </span>
-        {hasGuPhoto(sgg) && credit && (
-          <figcaption>
-            {guName(a.name)} 대표 사진 · <Credit credit={credit} />
-          </figcaption>
-        )}
       </figure>
       <button type="button" className="icon-button detail-close" aria-label="닫기" onClick={close}>
         <Icon name="close" />

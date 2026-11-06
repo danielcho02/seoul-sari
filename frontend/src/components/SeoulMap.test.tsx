@@ -7,6 +7,7 @@ import subwayRaw from '../../public/data/subway_osm.geojson?raw'
 import { recommendNow } from '../api/mockClient'
 import type { Area, CommuteLeg } from '../api/types'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toRequest } from '../lib/form'
+import { scoreSteps, stepLabel } from '../lib/format'
 import { projectDongs, type DongCollection } from '../lib/geo'
 import SeoulMap from './SeoulMap'
 
@@ -133,8 +134,12 @@ describe('SeoulMap', () => {
     const { container } = setup({ dimmed: true })
     await screen.findByRole('img', { name: '서울 행정동 지도' })
     const legend = screen.getByRole('group', { name: '지도 범례' })
-    expect(legend).toHaveTextContent(/점수 낮음.*높음/)
-    expect(legend.querySelectorAll('.ramp > span')).toHaveLength(5)
+    // 결정 D5: 이 검색 결과 안의 3단계와 그 점수 범위. 결과 동은 세 단계를 모두 쓴다.
+    const steps = scoreSteps(AREAS.map((a) => a.score))
+    expect(legend.querySelectorAll('.ramp-step')).toHaveLength(3)
+    expect(legend).toHaveTextContent(new RegExp(`점수.*${steps.ranges.map((r) => stepLabel(r!)).join('.*')}`))
+    const tones = new Set(Array.from(container.querySelectorAll('path.dong[data-score]'), (p) => p.getAttribute('class')))
+    expect(tones).toEqual(new Set(['dong s0', 'dong s1', 'dong s2']))
     // 경로가 없으면 경로 범례도 없다.
     expect(legend).not.toHaveTextContent('지하철')
     expect(container.querySelector('.map')).toHaveClass('is-dimmed')
