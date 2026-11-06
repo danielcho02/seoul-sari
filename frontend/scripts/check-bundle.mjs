@@ -53,8 +53,11 @@ for (const file of files(dist)) {
 // 3) 앱(index.html)이 받는 JS에 사진 출처 전체(credits.json)가 섞이지 않았는지. 출처는 credits.html만 읽는다.
 // shortcut: index.html의 script·modulepreload만 본다. 앱에 동적 import 조각이 생기면 그 조각도 따라가야 한다.
 const appScripts = [...readFileSync(join(dist, 'index.html'), 'utf8').matchAll(/(?:src|href)="\/?([^"]+\.js)"/g)].map((m) => m[1])
-for (const script of appScripts)
-  if (readFileSync(join(dist, script), 'utf8').includes('source_page')) problems.push(`${script}: 앱 번들에 사진 출처 전체(credits.json)`)
+const CREDITS_ONLY_KEYS = ['source_page', 'license_url']
+for (const script of appScripts) {
+  const text = readFileSync(join(dist, script), 'utf8')
+  if (CREDITS_ONLY_KEYS.some((key) => text.includes(key))) problems.push(`${script}: 앱 번들에 사진 출처 전체(credits.json)`)
+}
 
 if (problems.length) {
   console.error(`번들 검사 실패:\n- ${problems.join('\n- ')}`)

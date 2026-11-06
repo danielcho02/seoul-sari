@@ -10,6 +10,7 @@ export const DONG_DIR = join(FRONTEND, 'public', 'media', 'dong')
 export const UA = 'seoul-sari-photo-collect/0.1 (https://github.com/danielcho02/seoul-sari)'
 export const COMMONS_API = 'https://commons.wikimedia.org/w/api.php'
 export const ADM = /^\d{10}$/
+export const TIMEOUT_MS = 60_000
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -31,8 +32,8 @@ export function dongs() {
 export async function commons(params) {
   const body = new URLSearchParams({ format: 'json', formatversion: '2', maxlag: '5', ...params })
   for (let attempt = 1; attempt <= 5; attempt++) {
-    const res = await fetch(COMMONS_API, { method: 'POST', body, headers: { 'User-Agent': UA } })
-    const json = res.ok ? await res.json() : null
+    const res = await fetch(COMMONS_API, { method: 'POST', body, headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => null)
+    const json = res?.ok ? await res.json() : null
     if (json && !json.error) return json
     await sleep(1500 * attempt)
   }
@@ -42,6 +43,7 @@ export async function commons(params) {
 export async function sparql(query) {
   const res = await fetch(`https://query.wikidata.org/sparql?query=${encodeURIComponent(query)}`, {
     headers: { 'User-Agent': UA, Accept: 'application/sparql-results+json' },
+    signal: AbortSignal.timeout(2 * TIMEOUT_MS),
   })
   if (!res.ok) throw new Error(`Wikidata SPARQL 실패: ${res.status}`)
   return (await res.json()).results.bindings

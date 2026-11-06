@@ -58,12 +58,26 @@ def main() -> None:
             raise SystemExit(f"행정동 코드가 아님: {adm}")
         if not pick:
             continue
-        raws = list((out / "raw").glob(f"{adm}.*"))
+        # 원본 기록(fetch.mjs가 남김)의 파일이 지금 고른 파일과 같을 때만 바꾼다.
+        record_path = out / "raw" / f"{adm}.json"
+        record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exists() else {}
+        if record.get("title") != pick["title"]:
+            print(f"{adm}: 원본 기록이 고른 파일과 다름({record.get('title')}) — fetch 먼저")
+            continue
+        raws = [p for p in (out / "raw").glob(f"{adm}.*") if p.suffix != ".json"]
         if len(raws) != 1:
             print(f"{adm}: 원본 {len(raws)}개(1개여야 함)")
             continue
         focus = tuple(pick.get("focus") or (0.5, 0.5))
-        print(f"{adm}: {convert(raws[0], dest_dir, adm, focus)}")
+        result = convert(raws[0], dest_dir, adm, focus)
+        print(f"{adm}: {result}")
+        if result.endswith("KB"):
+            done = out / "converted" / f"{adm}.json"
+            done.parent.mkdir(exist_ok=True)
+            done.write_text(
+                json.dumps({"title": record["title"], "sha1": record.get("sha1"), "focus": focus}),
+                encoding="utf-8",
+            )
 
 
 if __name__ == "__main__":

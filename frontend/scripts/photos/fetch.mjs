@@ -2,31 +2,41 @@
 // usage:
 //   node scripts/photos/fetch.mjs thumbs --out <dir> [--max 16] [--adm 1162058500,...]  → <out>/thumbs/<adm>/<번호>.jpg (480px, 검수용)
 //   node scripts/photos/fetch.mjs originals --out <dir> --picks <picks.json>          → <out>/raw/<adm>.<jpg|png|webp|tif>
-// picks.json: { "<adm_cd10>": { "title": "File:...", "focus": [0.5, 0.4]? } | null }
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+// picks.json: { "<adm_cd10>": { "title": "File:...", "focus": [0.5, 0.4]?, "license"?, "flickr_checked"? } | null }
+// 원본은 <out>/raw/<adm>.json에 {title, file_url, sha1}을 함께 남긴다. Commons가 알려 준 sha1과 받은 파일이 다르면 버린다.
+// 고른 파일(title)이 바뀌면 옛 원본을 지우고 다시 받는다(옛 사진에 새 출처가 붙지 않게).
+// 공공누리 후보(manual)는 받지 않는다: 사람이 원본 페이지에서 받아 raw/<adm>.<확장자>와 raw/<adm>.json을 둔다.
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ADM, arg, outsideRepo, sleep, UA } from './common.mjs'
+import { ADM, arg, outsideRepo, sleep, TIMEOUT_MS, UA } from './common.mjs'
+import { allowedDownload } from './safe.mjs'
 
-// Commons 원본(upload)과 작은 사진(thumb)만.
-const HOSTS = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org'])
 const TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/tiff': 'tif' }
 const LIMIT = { thumbs: 5 * 2 ** 20, originals: 100 * 2 ** 20 }
 
-async function download(url, dest, maxBytes) {
-  const u = new URL(url)
-  if (u.protocol !== 'https:' || !HOSTS.has(u.hostname)) throw new Error(`허용하지 않는 주소: ${u.origin}`)
-  const res = await fetch(u, { headers: { 'User-Agent': UA }, redirect: 'error' })
+// 받으면서 크기를 센다(content-length가 없거나 틀려도 상한을 넘으면 멈춘다).
+async function download(url, maxBytes) {
+  if (!allowedDownload(url)) throw new Error(`허용하지 않는 주소: ${url}`)
+  const res = await fetch(url, { headers: { 'User-Agent': UA }, redirect: 'error', signal: AbortSignal.timeout(5 * TIMEOUT_MS) })
   if (!res.ok) throw new Error(`${res.status} ${url}`)
   const ext = TYPES[(res.headers.get('content-type') ?? '').split(';')[0].trim()]
   if (!ext) throw new Error(`이미지가 아님: ${res.headers.get('content-type')} ${url}`)
   if (Number(res.headers.get('content-length') ?? 0) > maxBytes) throw new Error(`너무 큼: ${url}`)
-  const buf = Buffer.from(await res.arrayBuffer())
-  if (buf.length > maxBytes) throw new Error(`너무 큼: ${url}`)
-  writeFileSync(`${dest}.${ext}`, buf)
-  return `${dest}.${ext}`
+  const chunks = []
+  let size = 0
+  for await (const chunk of res.body) {
+    size += chunk.length
+    if (size > maxBytes) throw new Error(`너무 큼: ${url}`)
+    chunks.push(chunk)
+  }
+  return { ext, buf: Buffer.concat(chunks) }
 }
 
 const candidatesOf = (out, adm) => JSON.parse(readFileSync(join(out, 'candidates', `${adm}.json`), 'utf8')).candidates
+const checkAdm = (adm) => {
+  if (!ADM.test(adm)) throw new Error(`행정동 코드가 아님: ${adm}`)
+}
 
 const [mode] = process.argv.slice(2)
 const out = outsideRepo(arg('out'))
@@ -36,27 +46,46 @@ if (mode === 'thumbs') {
   const only = arg('adm')?.split(',')
   const adms = only ?? readdirSync(join(out, 'candidates')).map((f) => f.replace('.json', ''))
   for (const adm of adms) {
-    if (!ADM.test(adm)) throw new Error(`행정동 코드가 아님: ${adm}`)
+    checkAdm(adm)
     const dir = join(out, 'thumbs', adm)
     mkdirSync(dir, { recursive: true })
     const list = candidatesOf(out, adm).slice(0, max)
     for (const [i, c] of list.entries()) {
       if (!c.thumb_url || readdirSync(dir).some((f) => f.startsWith(`${i}.`))) continue
-      await download(c.thumb_url, join(dir, String(i)), LIMIT.thumbs).catch((e) => console.error(`${adm} #${i}: ${e.message}`))
+      try {
+        const { ext, buf } = await download(c.thumb_url, LIMIT.thumbs)
+        writeFileSync(join(dir, `${i}.${ext}`), buf)
+      } catch (e) {
+        console.error(`${adm} #${i}: ${e.message}`)
+      }
       await sleep(100)
     }
     console.log(`${adm}: 작은 사진 ${list.length}장`)
   }
 } else if (mode === 'originals') {
   const picks = JSON.parse(readFileSync(arg('picks'), 'utf8'))
-  mkdirSync(join(out, 'raw'), { recursive: true })
+  const rawDir = join(out, 'raw')
+  mkdirSync(rawDir, { recursive: true })
   for (const [adm, pick] of Object.entries(picks)) {
-    if (!ADM.test(adm)) throw new Error(`행정동 코드가 아님: ${adm}`)
+    checkAdm(adm)
     if (!pick) continue
-    if (readdirSync(join(out, 'raw')).some((f) => f.startsWith(`${adm}.`))) continue
+    const recordPath = join(rawDir, `${adm}.json`)
+    const record = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, 'utf8')) : null
+    if (record?.title === pick.title) continue
+    for (const f of readdirSync(rawDir).filter((f) => f.startsWith(`${adm}.`))) rmSync(join(rawDir, f))
     const c = candidatesOf(out, adm).find((x) => x.title === pick.title)
-    if (!c?.file_url) throw new Error(`${adm}: 후보 목록에 없는 파일 ${pick.title}`)
-    console.log(`${adm}: ${await download(c.file_url, join(out, 'raw', adm), LIMIT.originals)}`)
+    if (!c) throw new Error(`${adm}: 후보 목록에 없는 파일 ${pick.title}`)
+    if (c.sources.includes('manual')) {
+      console.error(`${adm}: 공공누리 후보는 받지 않음 — 원본 페이지에서 사람이 받아 raw/${adm}.<확장자>와 raw/${adm}.json을 둘 것`)
+      continue
+    }
+    if (!c.sha1) throw new Error(`${adm}: 후보에 sha1이 없음(collect.mjs --force로 다시 모을 것)`)
+    const { ext, buf } = await download(c.file_url, LIMIT.originals)
+    const sha1 = createHash('sha1').update(buf).digest('hex')
+    if (sha1 !== c.sha1) throw new Error(`${adm}: 받은 파일의 sha1이 Commons와 다름(${pick.title})`)
+    writeFileSync(join(rawDir, `${adm}.${ext}`), buf)
+    writeFileSync(recordPath, JSON.stringify({ title: c.title, file_url: c.file_url, sha1 }, null, 1))
+    console.log(`${adm}: ${c.title} (${Math.round(buf.length / 1024)}KB)`)
     await sleep(300)
   }
 } else {

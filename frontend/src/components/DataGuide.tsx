@@ -58,7 +58,9 @@ export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; i
         <dt>사진</dt>
         <dd>
           공개 라이선스 사진을 16:10으로 자르고 WebP로 바꿨습니다.{' '}
-          <a href={CREDITS_PAGE}>사진 출처</a>
+          <a href={CREDITS_PAGE} target="_blank" rel="noopener noreferrer">
+            사진 출처
+          </a>
         </dd>
       </div>
       <div>
