@@ -1,0 +1,64 @@
+// 사진 수집 도구가 같이 쓰는 것: Commons·Wikidata API, 저장소 밖 폴더 확인, 경계 파일.
+import { readFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const FRONTEND = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+export const REPO = join(FRONTEND, '..')
+export const CREDITS = join(FRONTEND, 'src', 'media', 'credits.json')
+export const DONG_DIR = join(FRONTEND, 'public', 'media', 'dong')
+export const UA = 'seoul-sari-photo-collect/0.1 (https://github.com/danielcho02/seoul-sari)'
+export const COMMONS_API = 'https://commons.wikimedia.org/w/api.php'
+export const ADM = /^\d{10}$/
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// 내려받은 파일·후보는 저장소 밖에만 둔다(실수로 커밋하지 않게).
+export function outsideRepo(dir) {
+  if (!dir) throw new Error('작업 폴더(--out)를 주세요. 저장소 밖이어야 합니다.')
+  const abs = resolve(dir)
+  const rel = relative(REPO, abs)
+  if (!rel.startsWith('..') && !isAbsolute(rel)) throw new Error(`작업 폴더가 저장소 안입니다: ${abs}`)
+  return abs
+}
+
+export function dongs() {
+  const geo = JSON.parse(readFileSync(join(FRONTEND, 'public', 'data', 'adm_dong_20260701.geojson'), 'utf8'))
+  return geo.features.map((f) => ({ adm_cd10: f.properties.adm_cd10, name: f.properties.name, geometry: f.geometry }))
+}
+
+// 긴 파일 이름 목록은 GET 주소 한도를 넘는다. POST로 보낸다. 서버가 바쁘면(maxlag) 기다렸다 다시.
+export async function commons(params) {
+  const body = new URLSearchParams({ format: 'json', formatversion: '2', maxlag: '5', ...params })
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const res = await fetch(COMMONS_API, { method: 'POST', body, headers: { 'User-Agent': UA } })
+    const json = res.ok ? await res.json() : null
+    if (json && !json.error) return json
+    await sleep(1500 * attempt)
+  }
+  throw new Error(`Commons API 실패: ${params.action} ${params.list ?? params.prop ?? ''}`)
+}
+
+export async function sparql(query) {
+  const res = await fetch(`https://query.wikidata.org/sparql?query=${encodeURIComponent(query)}`, {
+    headers: { 'User-Agent': UA, Accept: 'application/sparql-results+json' },
+  })
+  if (!res.ok) throw new Error(`Wikidata SPARQL 실패: ${res.status}`)
+  return (await res.json()).results.bindings
+}
+
+const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' }
+export const plainText = (html) =>
+  (html ?? '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (m) => ENTITIES[m])
+    .replace(/\s+/g, ' ')
+    .trim()
+
+// 같은 동 이름인지: 띄어쓰기·가운뎃점 표기 차이만 없앤다(추측해서 비슷한 이름을 맞추지 않는다).
+export const sameName = (a, b) => a.replace(/[\s·ㆍ‧.,]/g, '') === b.replace(/[\s·ㆍ‧.,]/g, '')
+
+export function arg(name, fallback) {
+  const i = process.argv.indexOf(`--${name}`)
+  return i > 0 ? process.argv[i + 1] : fallback
+}
