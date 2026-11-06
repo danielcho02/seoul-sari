@@ -37,6 +37,10 @@ describe('workTitle', () => {
     expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://www.example.go.kr/photo/1' })).toBe('원본')
   })
 
+  it('uses the title the licensor gave (work_title, e.g. the Flickr title) before the Commons file name (R3-10)', () => {
+    expect(workTitle({ ...DONG['dong/1162058500'], work_title: 'Han River (36)' })).toBe('Han River (36)')
+  })
+
   it('keeps the raw file name when the address has a broken % escape, instead of breaking the page (R1-16)', () => {
     expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://commons.wikimedia.org/wiki/File:100%_bad.jpg' })).toBe('100% bad.jpg')
   })
