@@ -29,7 +29,16 @@ export const SLOTS = (JSON.parse(creditsRaw) as { slots: Slots }).slots
 // 작품 제목: Commons면 원본 파일 이름, 아니면 적어 둔 subject, 그것도 없으면 "원본".
 export function workTitle(c: MediaCredit): string {
   const file = c.source_page?.match(/^https:\/\/commons\.wikimedia\.org\/wiki\/File:([^?#]+)/)?.[1]
-  if (file) return decodeURIComponent(file).replace(/_/g, ' ')
+  if (file) {
+    // 주소의 %가 깨져 있어도 페이지 전체가 멈추지 않게 원문을 쓴다.
+    let name = file
+    try {
+      name = decodeURIComponent(file)
+    } catch {
+      // URIError: 그대로 둔다
+    }
+    return name.replace(/_/g, ' ')
+  }
   return c.subject ?? '원본'
 }
 
