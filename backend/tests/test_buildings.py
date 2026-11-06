@@ -693,7 +693,8 @@ def test_points_run_refuses_while_another_points_run_is_going(scored):
         other.execute("SELECT pg_advisory_lock(hashtext('building'))")
         with pytest.raises(RuntimeError, match="점수 계산"):
             _points(w, graph, sha)
-        # 연결을 닫아 풀면 서버가 비동기로 풀어 다음 실행이 아직 잠긴 것을 볼 수 있다(CI 간헐 실패). 닫기 전에 직접 푼다.
+        # 연결을 닫아 풀면 서버가 비동기로 풀어 다음 실행이 아직 잠긴 것을 볼 수 있다
+        # (CI 간헐 실패). 닫기 전에 직접 푼다.
         other.execute("SELECT pg_advisory_unlock(hashtext('building'))")
 
     assert _points(w, graph, sha).buildings == 3  # 잠금을 풀면 다시 돈다
