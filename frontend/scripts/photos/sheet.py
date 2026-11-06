@@ -13,6 +13,18 @@ COLS = 4
 HEAD = 44
 
 
+# 작업 폴더는 저장소 밖이어야 한다(내려받은 원본을 실수로 커밋하지 않게).
+# scripts/photos → frontend → 저장소.
+REPO = Path(__file__).resolve().parents[3]
+
+
+def outside_repo(path: Path) -> Path:
+    resolved = path.resolve()
+    if resolved == REPO or REPO in resolved.parents:
+        raise SystemExit(f"작업 폴더가 저장소 안입니다: {resolved}")
+    return resolved
+
+
 def font(size):
     for path in ("C:/Windows/Fonts/malgunbd.ttf", "C:/Windows/Fonts/malgun.ttf"):
         if Path(path).exists():
@@ -54,7 +66,8 @@ def sheet(out: Path, adm: str) -> None:
 def main() -> None:
     # Windows 콘솔(cp949)은 일부 글자를 못 써서 멈춘다.
     sys.stdout.reconfigure(encoding="utf-8")
-    out = Path(sys.argv[1])
+    sys.stderr.reconfigure(encoding="utf-8")
+    out = outside_repo(Path(sys.argv[1]))
     adms = sys.argv[2:] or sorted(p.name for p in (out / "thumbs").iterdir())
     for adm in adms:
         if not re.fullmatch(r"\d{10}", adm):

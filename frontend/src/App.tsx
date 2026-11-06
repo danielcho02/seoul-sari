@@ -357,7 +357,7 @@ export default function App({ client = mockClient }: Props) {
         </p>
         {/* 새 탭: 같은 탭으로 가면 메모리에만 있는 검색 결과를 잃는다. */}
         <a className="text-button" href={CREDITS_PAGE} target="_blank" rel="noopener noreferrer">
-          사진 출처
+          사진 출처 <span className="sr-only">(새 탭에서 열림)</span>
         </a>
         <button type="button" className="text-button" onClick={() => setSheet('guide')}>
           데이터 안내

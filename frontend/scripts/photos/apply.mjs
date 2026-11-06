@@ -13,7 +13,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path'
 import { ADM, arg, commons, CREDITS, DONG_DIR, dongs, outsideRepo, sleep } from './common.mjs'
 import { licenceTemplates, pageVerdict, templatesOf } from './license.mjs'
-import { authorOf } from './safe.mjs'
+import { authorOf, authorPlaceholder } from './safe.mjs'
 
 const out = outsideRepo(arg('out'))
 const picks = JSON.parse(readFileSync(arg('picks'), 'utf8'))
@@ -40,6 +40,12 @@ async function reread(title) {
   if (page.missing) throw new Error('파일이 지워졌음')
   const meta = Object.fromEntries(Object.entries(page.imageinfo[0].extmetadata ?? {}).map(([k, v]) => [k, String(v.value ?? '')]))
   return { page, meta, wikitext: page.revisions[0].slots.main.content, revid: page.revisions[0].revid }
+}
+
+// 실제로 한 손질만 적는다: 원본이 이미 16:10이면 자르지 않았고, 자른 가로가 960이면 줄이지 않았다.
+function editsOf({ focus: [fx, fy], crop, source }) {
+  const cut = !source || crop[0] !== source[0] || crop[1] !== source[1]
+  return [cut && `16:10 ${fx === 0.5 && fy === 0.5 ? '가운데 맞춤 ' : ''}자르기`, crop[0] > 960 && '960×600 축소', 'WebP 변환'].filter(Boolean).join(', ')
 }
 
 const credits = JSON.parse(readFileSync(CREDITS, 'utf8'))
@@ -85,13 +91,12 @@ for (const [adm, pick] of Object.entries(picks)) {
     continue
   }
   const author = authorOf(meta)
-  if (!author) {
-    skip('저작자 표시가 비어 있음')
+  if (!author || authorPlaceholder(author)) {
+    skip(author ? `저작자 표시에 빈칸이 남아 있음(${author}) — 사람이 원본 페이지를 보고 채울 것` : '저작자 표시가 비어 있음')
     continue
   }
   copyFileSync(staged.hero, join(DONG_DIR, `${adm}.webp`))
   copyFileSync(staged.thumb, join(DONG_DIR, `${adm}-thumb.webp`))
-  const [fx, fy] = converted.focus
   credits.slots[`dong/${adm}`] = {
     label: NAMES.get(adm),
     downloaded: true,
@@ -106,8 +111,7 @@ for (const [adm, pick] of Object.entries(picks)) {
     license: verdict.licence,
     license_url: verdict.licenceUrl,
     subject: c.title.replace(/^File:/, ''),
-    // 자른 크기가 960보다 크면 줄였다. 같으면 줄이지 않았으니 쓰지 않는다.
-    edited: `16:10 ${fx === 0.5 && fy === 0.5 ? '가운데 맞춤 ' : ''}자르기, ${converted.crop[0] > 960 ? '960×600 축소, ' : ''}WebP 변환`,
+    edited: editsOf(converted),
     revision_id: String(revid),
     checked_at: date,
     reviewer,

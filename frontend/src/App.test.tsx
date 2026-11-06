@@ -108,7 +108,7 @@ describe('shell and input screen', () => {
     // 사진 450장 가까이의 출처는 별도 페이지(credits.html)에 둔다. 바닥글에는 링크 하나만.
     // 새 탭으로 열린다는 것은 화면 읽기 프로그램에만 알린다(보이는 글은 "사진 출처" 하나).
     const creditsLink = within(footer).getByRole('link', { name: '사진 출처 (새 탭에서 열림)' })
-    expect(creditsLink).toHaveTextContent(/^사진 출처\(새 탭에서 열림\)$/)
+    expect(creditsLink).toHaveTextContent(/^사진 출처 \(새 탭에서 열림\)$/)
     expect(creditsLink.querySelector('.sr-only')).toHaveTextContent('(새 탭에서 열림)')
     expect(creditsLink).toHaveAttribute('href', '/credits.html')
     // 새 탭으로 연다. 같은 탭이면 검색 결과(메모리에만 있음)를 잃는다.

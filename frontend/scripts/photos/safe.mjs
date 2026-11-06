@@ -24,3 +24,6 @@ export const plainText = (html) =>
 
 // 라이선스가 정한 저작자 표시(Commons extmetadata Attribution)가 있으면 그것을, 없으면 Artist를 쓴다.
 export const authorOf = (meta) => plainText(meta.Attribution) || plainText(meta.Artist)
+
+// Commons 틀이 비워 둔 칸("(Photographer name)")이 그대로 남은 저작자 표시. 사람이 채워야 한다.
+export const authorPlaceholder = (author) => /\(\s*photographer(?:'s)? name\s*\)/i.test(author ?? '')
