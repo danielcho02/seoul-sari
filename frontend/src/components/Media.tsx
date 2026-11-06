@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useReducedMotion } from '../hooks/useMotion'
-import { guCredit, guPhotoUrl, guWithPhotos, usedCredits, type MediaCredit } from '../media/media'
+import { guCredit, guPhotoUrl, guWithPhotos, type MediaCredit } from '../media/media'
 
 const SIZE = { hero: [1200, 750], thumb: [240, 150] } as const
 
@@ -29,41 +29,6 @@ export function GuPhoto({ sgg5, variant, credit }: GuPhotoProps) {
       decoding="async"
       onError={() => setFailed(true)}
     />
-  )
-}
-
-// 작가·라이선스·원본 링크·손질 내역. 상세 사진 설명과 사진 출처 목록이 같이 쓴다.
-export function Credit({ credit }: { credit: MediaCredit }) {
-  return (
-    <>
-      {credit.author} ·{' '}
-      {credit.license_url ? (
-        <a href={credit.license_url} target="_blank" rel="noopener noreferrer">
-          {credit.license}
-        </a>
-      ) : (
-        credit.license
-      )}{' '}
-      ·{' '}
-      <a href={credit.source_page ?? undefined} target="_blank" rel="noopener noreferrer">
-        원본
-      </a>
-      {credit.edited && <> · {credit.edited}</>}
-    </>
-  )
-}
-
-export function PhotoCredits() {
-  const credits = usedCredits()
-  if (!credits.length) return <p>구 대표 사진은 준비 중입니다.</p>
-  return (
-    <ul className="credits" aria-label="사진 출처">
-      {credits.map(([sgg5, c]) => (
-        <li key={sgg5}>
-          {c.label}: <Credit credit={c} />
-        </li>
-      ))}
-    </ul>
   )
 }
 
