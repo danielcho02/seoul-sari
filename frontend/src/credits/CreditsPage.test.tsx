@@ -49,8 +49,8 @@ describe('CreditsPage (사진 출처 페이지)', () => {
     render(<CreditsPage />)
     expect(DOWNLOADED.length).toBeGreaterThan(0)
     expect(items()).toHaveLength(DOWNLOADED.length)
-    // 받지 않은 슬롯(구로구, 영상)은 싣지 않는다.
-    expect(screen.queryByText(/^구로구$/)).not.toBeInTheDocument()
+    // 받지 않은 슬롯(구로구 구 사진, 영상)은 싣지 않는다.
+    expect(document.querySelector('[data-slot="gu/1153"]')).toBeNull()
     expect(screen.queryByText('서울 영상')).not.toBeInTheDocument()
   })
 
@@ -59,7 +59,8 @@ describe('CreditsPage (사진 출처 페이지)', () => {
     for (const [slot, c] of DOWNLOADED) {
       const li = items().find((el) => el.dataset.slot === slot)!
       expect(li).toHaveTextContent(c.label)
-      expect(li.querySelector('img')).toHaveAttribute('src', `/media/gu/${c.sgg_cd5}-thumb.webp`)
+      const thumb = slot.startsWith('gu/') ? `/media/gu/${c.sgg_cd5}-thumb.webp` : `/media/dong/${c.adm_cd10}-thumb.webp`
+      expect(li.querySelector('img')).toHaveAttribute('src', thumb)
       expect(li).toHaveTextContent(c.author!)
       if (c.license_url) expect(within(li).getByRole('link', { name: c.license! })).toHaveAttribute('href', c.license_url)
       else expect(li).toHaveTextContent(c.license!)
