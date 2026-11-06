@@ -26,8 +26,9 @@ export const dotBox = (p: PinPoint): LabelBox => ({ id: p.id, x: p.x - DOT / 2, 
 // 겹치는 핀 중 순위가 낮은 것은 점으로 접는다. 선택·hover·펼친 핀(pinned)이 먼저 자리를 잡는다.
 // obstacles(건물 핀 등)는 알약이 덮지 않는다.
 // 알약은 다른 핀의 점 자리도 덮지 않는다(덮인 점은 누를 수 없다). 맨 앞 핀과 pinned는 늘 알약이고,
-// 그 알약 밑에 깔린 점은 CSS에서 알약보다 위에 그린다. 반환값은 알약으로 보여 줄 핀 id.
-export function layoutPins(pins: PinPoint[], pinned: Set<string>, obstacles: readonly LabelBox[] = []): Set<string> {
+// 그 알약 밑에 깔린 점은 CSS에서 알약보다 위에 그린다. lead(1위)를 주면 "맨 앞 핀" 대신 lead가 먼저 자리 잡은 pinned 알약에
+// 덮일 때만 접는다(우선순위 선택 > 1위 > 나머지, 브라우저 QA F1). lead가 null이면 늘 알약인 맨 앞 핀이 없다. 반환값은 알약으로 보여 줄 핀 id.
+export function layoutPins(pins: PinPoint[], pinned: Set<string>, obstacles: readonly LabelBox[] = [], lead?: string | null): Set<string> {
   const ordered = [...pins.filter((p) => pinned.has(p.id)), ...pins.filter((p) => !pinned.has(p.id))]
   const shown = new Set<string>()
   const pills: LabelBox[] = []
@@ -37,7 +38,8 @@ export function layoutPins(pins: PinPoint[], pinned: Set<string>, obstacles: rea
       pills.some((k) => overlaps(k, box)) ||
       obstacles.some((o) => overlaps(o, box)) ||
       pins.some((q) => q.id !== p.id && !shown.has(q.id) && overlaps(dotBox(q), box))
-    if (i === 0 || pinned.has(p.id) || !blocked) {
+    const first = lead === undefined ? i === 0 : p.id === lead && !pills.some((k) => overlaps(k, box))
+    if (first || pinned.has(p.id) || !blocked) {
       pills.push(box)
       shown.add(p.id)
     }
