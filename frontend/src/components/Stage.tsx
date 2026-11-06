@@ -43,6 +43,7 @@ interface Props {
   onBack: () => void
   onEditConditions: () => void
   onOpenGuide: () => void
+  onShowCredit: (sgg5: string) => void
   onView: (view: ResultView) => void
   onSort: (key: SortKey) => void
   onSelect: (admCd10: string) => void
@@ -174,6 +175,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
           onPreview={p.onPreviewLevel}
           onLock={p.onLockLevel}
           onClose={p.onCloseDetail}
+          onShowCredit={p.onShowCredit}
           buildings={p.buildings}
           selectedBuildingId={selectedBuildingId}
           onSelectBuilding={selectBuilding}
