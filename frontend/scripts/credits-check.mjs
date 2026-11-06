@@ -1,0 +1,73 @@
+// check:credits의 판정. 파일을 읽지 않는 순수 함수라 테스트한다(credits-check.test.mjs). 파일 읽기는 check-credits.mjs.
+// 1) public/media/{gu,dong}의 파일마다 downloaded 항목이 있고, 항목마다 파일(사진·작은 사진)이 있다.
+// 2) 받은 항목은 저작자·라이선스(허용 목록, 주소가 이름과 맞음)·원본·손질 내역·확인 날짜(실제 날짜, 미래 아님)가 있다.
+//    동은 행정동 코드·이름·판(Commons만)·확인한 이, 사진 파일 sha1도. 같은 파일을 두 항목이 가리키지 않는다.
+// 3) 파일 크기(픽셀)가 정한 크기이고, 동 사진은 파일 sha1이 항목과 같다.
+import { licenceUrlOf, licenceVerdict } from './photos/license.mjs'
+
+export const SIZES = { gu: { hero: [1200, 750], thumb: [240, 150] }, dong: { hero: [960, 600], thumb: [240, 150] } }
+const DATE = /^\d{4}-\d{2}-\d{2}$/
+const SHA1 = /^[0-9a-f]{40}$/
+
+function realDate(s) {
+  const d = new Date(`${s}T00:00:00Z`)
+  return DATE.test(s ?? '') && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s
+}
+
+// http/https, 끝의 /, /deed.ko 같은 꼬리 차이는 같은 주소로 본다.
+const norm = (u) => u.replace(/^http:/i, 'https:').replace(/\/deed\.[a-z-]+$/i, '').replace(/\/$/, '').toLowerCase()
+
+// slots: credits.json의 slots, dongNames: adm_cd10 → 이름, files: [{ path: 'gu/11110.webp', size: [w, h] | null, sha1 }],
+// today: 'YYYY-MM-DD'. 문제 목록(문자열)을 돌려준다. 비어 있으면 통과.
+export function checkCredits({ slots, dongNames, files, today }) {
+  const problems = []
+  const expected = new Map() // 'gu/11110.webp' → { slot, size, sha1(동만) }
+  const seen = new Map()
+
+  for (const [slot, c] of Object.entries(slots)) {
+    const [kind] = slot.split('/')
+    if (!(kind in SIZES) || !c.downloaded) continue
+    const code = kind === 'gu' ? (c.sgg_cd5 ?? slot.slice(3).padEnd(5, '0')) : slot.slice(5)
+    const need = (ok, what) => ok || problems.push(`${slot}: ${what}`)
+    need(!seen.has(`${kind}/${code}`), `${seen.get(`${kind}/${code}`)}와 같은 파일(${kind}/${code})을 가리킴`)
+    seen.set(`${kind}/${code}`, slot)
+    need(c.label, 'label 없음')
+    need(/^https:\/\//.test(c.source_page ?? ''), '원본 주소(source_page) 없음')
+    need(c.author, '저작자(author) 없음')
+    const verdict = licenceVerdict({ shortName: c.license })
+    need(verdict.ok, `쓸 수 없는 라이선스: ${c.license} (${verdict.reason})`)
+    // 퍼블릭 도메인 말고는 라이선스 주소가 있어야 하고, 라이선스 이름과 맞아야 한다.
+    need(/^(public domain|pd\b|pd-)/i.test(c.license ?? '') || c.license_url, '라이선스 주소(license_url) 없음')
+    const expectUrl = licenceUrlOf(c.license ?? '')
+    need(!expectUrl || !c.license_url || norm(c.license_url) === norm(expectUrl), `라이선스 주소(${c.license_url})가 ${c.license}와 맞지 않음`)
+    need(c.edited, '손질 내역(edited) 없음')
+    if (!realDate(c.checked_at)) need(false, `확인 날짜(checked_at)가 날짜가 아님: ${c.checked_at}`)
+    else need(c.checked_at <= today, `확인 날짜(checked_at)가 미래: ${c.checked_at}`)
+    if (kind === 'dong') {
+      need(c.adm_cd10 === code, `adm_cd10(${c.adm_cd10})이 슬롯 코드와 다름`)
+      need(dongNames.has(code), '행정동 경계 파일에 없는 코드')
+      need(!dongNames.has(code) || c.label === dongNames.get(code), `이름이 경계 파일(${dongNames.get(code)})과 다름`)
+      // 판 번호는 Commons에만 있다. 공공누리(기관 누리집) 사진은 원본 주소와 확인 날짜로 남긴다.
+      need(!/^https:\/\/commons\.wikimedia\.org\//.test(c.source_page ?? '') || c.revision_id, '원본 판(revision_id) 없음')
+      need(c.reviewer, '확인한 이(reviewer) 없음')
+      // 사진 파일의 sha1: 출처를 적은 그 파일이 저장소에 있는지(다른 사진으로 바뀌면 걸린다).
+      need(SHA1.test(c.webp_sha1 ?? '') && SHA1.test(c.thumb_sha1 ?? ''), '사진 파일 sha1(webp_sha1·thumb_sha1) 없음')
+    }
+    expected.set(`${kind}/${code}.webp`, { slot, size: SIZES[kind].hero, sha1: kind === 'dong' ? c.webp_sha1 : null })
+    expected.set(`${kind}/${code}-thumb.webp`, { slot, size: SIZES[kind].thumb, sha1: kind === 'dong' ? c.thumb_sha1 : null })
+  }
+
+  for (const f of files) {
+    const want = expected.get(f.path)
+    if (!want) {
+      problems.push(`${f.path}: 받은 사진 항목(downloaded)이 없는 파일`)
+      continue
+    }
+    expected.delete(f.path)
+    if (!f.size || f.size[0] !== want.size[0] || f.size[1] !== want.size[1])
+      problems.push(`${f.path}: 크기 ${f.size ? f.size.join('×') : 'WebP 아님'}, ${want.size.join('×')}이어야 함`)
+    if (want.sha1 && f.sha1 !== want.sha1) problems.push(`${f.path}: 파일이 ${want.slot} 항목의 sha1과 다름(다른 사진으로 바뀜)`)
+  }
+  for (const [path, { slot }] of expected) problems.push(`${slot}: 파일 없음(public/media/${path})`)
+  return problems
+}

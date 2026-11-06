@@ -4,7 +4,8 @@
 # ICC가 있으면 sRGB로 바꾼 다음 버린다. 투명한 부분은 흰 바탕에 얹는다.
 # 키우지 않는다: 자른 크기가 960×600보다 작으면 그 동은 건너뛰고 알린다.
 # 결과는 저장소가 아니라 <out>/converted/에 둔다. apply.mjs가 판정을 통과한 뒤에만 저장소로 옮긴다.
-# <out>/converted/<adm>.json: 원본 파일 이름(title)·원본 sha1(다시 계산)·focus·결과 두 파일의 sha1.
+# <out>/converted/<adm>.json: 원본 파일 이름(title)·원본 sha1(다시 계산)·focus·
+#   자른 크기·원본 크기·결과 두 파일의 sha1.
 # usage: python -I scripts/photos/convert.py <out> <picks.json>
 import hashlib
 import io
@@ -19,6 +20,18 @@ HERO = (960, 600)
 THUMB = (240, 150)
 RATIO = HERO[0] / HERO[1]
 QUALITY = 80
+
+
+# 작업 폴더는 저장소 밖이어야 한다(내려받은 원본을 실수로 커밋하지 않게).
+# scripts/photos → frontend → 저장소.
+REPO = Path(__file__).resolve().parents[3]
+
+
+def outside_repo(path: Path) -> Path:
+    resolved = path.resolve()
+    if resolved == REPO or REPO in resolved.parents:
+        raise SystemExit(f"작업 폴더가 저장소 안입니다: {resolved}")
+    return resolved
 
 
 def sha1(path: Path) -> str:
@@ -52,7 +65,9 @@ def crop_box(w: int, h: int, focus: tuple[float, float]) -> tuple[int, int, int,
     return left, top, left + cw, top + ch
 
 
-def convert(src: Path, dest_dir: Path, adm: str, focus: tuple[float, float]) -> list[int] | None:
+def convert(
+    src: Path, dest_dir: Path, adm: str, focus: tuple[float, float]
+) -> tuple[list[int], list[int]] | None:
     with Image.open(src) as opened:
         im = to_srgb(ImageOps.exif_transpose(opened))
     box = crop_box(*im.size, focus)
@@ -67,13 +82,14 @@ def convert(src: Path, dest_dir: Path, adm: str, focus: tuple[float, float]) -> 
     cropped.resize(THUMB, Image.Resampling.LANCZOS).save(
         dest_dir / f"{adm}-thumb.webp", "WEBP", quality=QUALITY, method=6
     )
-    return [box[2] - box[0], box[3] - box[1]]
+    return [box[2] - box[0], box[3] - box[1]], list(im.size)
 
 
 def main() -> None:
     # Windows 콘솔(cp949)은 줄표 등 일부 글자를 못 써서 멈춘다.
     sys.stdout.reconfigure(encoding="utf-8")
-    out, picks_path = Path(sys.argv[1]), Path(sys.argv[2])
+    sys.stderr.reconfigure(encoding="utf-8")
+    out, picks_path = outside_repo(Path(sys.argv[1])), Path(sys.argv[2])
     dest_dir = out / "converted"
     dest_dir.mkdir(exist_ok=True)
     picks = json.loads(picks_path.read_text(encoding="utf-8"))
@@ -100,14 +116,16 @@ def main() -> None:
             print(f"{adm}: 원본 파일이 받은 때와 다름(sha1) — fetch 다시")
             continue
         focus = tuple(pick.get("focus") or (0.5, 0.5))
-        crop = convert(raws[0], dest_dir, adm, focus)
-        if crop is None:
+        result = convert(raws[0], dest_dir, adm, focus)
+        if result is None:
             continue
+        crop, source = result
         info = {
             "title": record["title"],
             "raw_sha1": raw_sha1,
             "focus": focus,
             "crop": crop,
+            "source": source,
             "hero_sha1": sha1(dest_dir / f"{adm}.webp"),
             "thumb_sha1": sha1(dest_dir / f"{adm}-thumb.webp"),
         }

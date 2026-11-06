@@ -1,7 +1,7 @@
 // 동마다 사진 후보를 모은다(읽기 전용, 파일은 받지 않는다). 결과: <out>/candidates/<adm_cd10>.json
 // usage: node scripts/photos/collect.mjs --gu 11110,11140 --out <저장소 밖 폴더> [--force]
 // 찾는 순서(plan): ① Wikidata 동 항목의 대표 이미지(P18) ② 그 항목의 Commons 분류(P373)
-//   ③ Commons 좌표 검색(원으로 묻고 동 경계 안만) ④ 공공누리 제1유형 — 공식 API가 없어(2026-11-06 확인) 사람이
+//   ③ Commons 좌표 검색(원으로 묻고 동 경계 안만) ④ 공공누리 제1유형 — 동 단위로 찾을 수 있는 공식 검색 API를 찾지 못해(2026-11-06) 사람이
 //   원본 페이지에서 유형을 확인해 <out>/manual.json에 적는다: { "<adm_cd10>": [{ source_page, author, license, license_url, title }] }
 // Wikidata에는 한국행정구역분류 속성(P14697)이 있지만 서울 동 항목(742개, 2026-11-06 조사)에는 거의 쓰이지 않았고,
 // 행정동 코드(adm_cd10)와 체계도 다르다. 그래서 구 이름·동 이름(표기 차이만 없앰)·좌표(P625가 동 경계 안)가
@@ -35,14 +35,16 @@ async function wikidataDongs() {
     ?item wdt:P31 wd:Q490329; wdt:P131 ?gu. ?gu wdt:P131 wd:Q8684.
     ?item rdfs:label ?label FILTER(LANG(?label) = "ko")
     ?gu rdfs:label ?guLabel FILTER(LANG(?guLabel) = "ko")
-    OPTIONAL { ?item wdt:P625 ?coord } OPTIONAL { ?item wdt:P18 ?image } OPTIONAL { ?item wdt:P373 ?cat } }`)
+    OPTIONAL { ?item wdt:P625 ?coord } OPTIONAL { ?item wdt:P18 ?image } OPTIONAL { ?item wdt:P373 ?cat }
+    OPTIONAL { ?site schema:about ?item; schema:isPartOf <https://commons.wikimedia.org/>; schema:name ?siteName } }`)
   const items = rows.map((r) => ({
     id: r.item.value.split('/').pop(),
     label: r.label.value,
     gu: r.guLabel.value,
     coord: r.coord ? r.coord.value.match(/Point\(([-\d.]+) ([-\d.]+)\)/).slice(1).map(Number) : null,
     image: r.image ? `File:${decodeURIComponent(r.image.value.split('/').pop()).replace(/_/g, ' ')}` : null,
-    cat: r.cat?.value ?? null,
+    // Commons 분류는 P373, 없으면 Commons 사이트 링크(Category:…)에서 얻는다.
+    cat: r.cat?.value ?? (r.siteName?.value.startsWith('Category:') ? r.siteName.value.slice('Category:'.length) : null),
   }))
   writeFileSync(cache, JSON.stringify(items, null, 1))
   return items
