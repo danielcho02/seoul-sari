@@ -1,69 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { useReducedMotion } from '../hooks/useMotion'
-import { guCredit, guPhotoUrl, guWithPhotos, usedCredits, type MediaCredit } from '../media/media'
+import { guWithPhotos, photoUrl } from '../media/media'
 
-const SIZE = { hero: [1200, 750], thumb: [240, 150] } as const
-
-interface GuPhotoProps {
-  sgg5: string
-  variant: keyof typeof SIZE
-  // 테스트에서 받은 파일이 있는 경우를 흉내 낸다.
-  credit?: MediaCredit
-}
-
-// 구 대표 사진. 파일이 없거나 불러오지 못하면 같은 비율의 회색 자리를 둔다. 내용 정보가 아니라 alt는 비운다.
-export function GuPhoto({ sgg5, variant, credit }: GuPhotoProps) {
-  const entry = credit ?? guCredit(sgg5)
+// 그 동의 사진(960×600). 받은 사진이 있는 동에서만 그린다. 불러오지 못하면 아무것도 그리지 않아 밑의 실루엣이 보인다.
+// 내용 정보가 아니라 alt는 비운다.
+export function DongPhoto({ admCd10 }: { admCd10: string }) {
   const [failed, setFailed] = useState(false)
-  if (!entry?.downloaded || failed) return <span className={`media media-${variant} media-ph`} aria-hidden="true" />
-  const [w, h] = SIZE[variant]
+  if (failed) return null
   return (
     <img
-      className={`media media-${variant}`}
-      src={guPhotoUrl(sgg5, variant)}
-      width={w}
-      height={h}
+      className="media media-hero"
+      src={photoUrl('dong', admCd10)}
+      width={960}
+      height={600}
       alt=""
       aria-hidden="true"
       loading="lazy"
       decoding="async"
       onError={() => setFailed(true)}
     />
-  )
-}
-
-// 작가·라이선스·원본 링크·손질 내역. 상세 사진 설명과 사진 출처 목록이 같이 쓴다.
-export function Credit({ credit }: { credit: MediaCredit }) {
-  return (
-    <>
-      {credit.author} ·{' '}
-      {credit.license_url ? (
-        <a href={credit.license_url} target="_blank" rel="noopener noreferrer">
-          {credit.license}
-        </a>
-      ) : (
-        credit.license
-      )}{' '}
-      ·{' '}
-      <a href={credit.source_page ?? undefined} target="_blank" rel="noopener noreferrer">
-        원본
-      </a>
-      {credit.edited && <> · {credit.edited}</>}
-    </>
-  )
-}
-
-export function PhotoCredits() {
-  const credits = usedCredits()
-  if (!credits.length) return <p>구 대표 사진은 준비 중입니다.</p>
-  return (
-    <ul className="credits" aria-label="사진 출처">
-      {credits.map(([sgg5, c]) => (
-        <li key={sgg5}>
-          {c.label}: <Credit credit={c} />
-        </li>
-      ))}
-    </ul>
   )
 }
 
@@ -113,7 +68,7 @@ export function GuSlideshow({ photos = guWithPhotos() }: { photos?: { sgg5: stri
         <img
           key={photos[i].sgg5}
           className={i === index ? 'slide is-on' : 'slide'}
-          src={guPhotoUrl(photos[i].sgg5, 'hero')}
+          src={photoUrl('gu', photos[i].sgg5)}
           alt=""
           width={1200}
           height={750}

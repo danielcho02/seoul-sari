@@ -99,14 +99,23 @@ describe('shell and input screen', () => {
     expect(screen.getByRole('button', { name: /건물 추천/ })).toBeDisabled()
   })
 
-  it('keeps legal copy in one footer line, photo credits in a disclosure and opens the data guide', async () => {
+  it('keeps legal copy in one footer line, one link to the photo credits page and opens the data guide', async () => {
     const { user } = setup(undefined, { isSample: false })
     expect(screen.queryByRole('note', { name: '예시 데이터' })).not.toBeInTheDocument()
     const footer = screen.getByRole('contentinfo')
     expect(within(footer).getByText('과거 실거래 기반 추정 시세(관리비 별도)')).toBeInTheDocument()
     expect(within(footer).getByText('통근시간은 지하철 기준')).toBeInTheDocument()
-    expect(within(footer).getByText('사진 출처').closest('details')).not.toHaveAttribute('open')
-    expect(within(footer).getByRole('list', { name: '사진 출처' })).toHaveTextContent('관악구: H. Y. Shin 000 · CC0 · 원본')
+    // 사진 450장 가까이의 출처는 별도 페이지(credits.html)에 둔다. 바닥글에는 링크 하나만.
+    // 새 탭으로 열린다는 것은 화면 읽기 프로그램에만 알린다(보이는 글은 "사진 출처" 하나).
+    const creditsLink = within(footer).getByRole('link', { name: '사진 출처 (새 탭에서 열림)' })
+    expect(creditsLink).toHaveTextContent(/^사진 출처 \(새 탭에서 열림\)$/)
+    expect(creditsLink.querySelector('.sr-only')).toHaveTextContent('(새 탭에서 열림)')
+    expect(creditsLink).toHaveAttribute('href', '/credits.html')
+    // 새 탭으로 연다. 같은 탭이면 검색 결과(메모리에만 있음)를 잃는다.
+    expect(creditsLink).toHaveAttribute('target', '_blank')
+    expect(creditsLink).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(footer.querySelector('details')).toBeNull()
+    expect(within(footer).queryByRole('list')).not.toBeInTheDocument()
     expect(within(footer).getByRole('status')).toHaveTextContent(/API/)
 
     const opener = within(footer).getByRole('button', { name: '데이터 안내' })
@@ -119,7 +128,13 @@ describe('shell and input screen', () => {
     expect(guide).toHaveTextContent('공공누리 제1유형')
     expect(guide).toHaveTextContent('서울 열린데이터광장 전월세가 정보')
     expect(guide).toHaveTextContent('치안')
-    expect(guide).toHaveTextContent('16:10으로 자르고 WebP로 바꿨습니다')
+    // 이미 16:10인 원본은 자르지 않는다(R1-15).
+    expect(guide).toHaveTextContent('필요하면 16:10으로 자르고 WebP로 바꿨습니다')
+    // 상세 사진은 그 동의 사진이다(구 사진으로 대신하지 않는다). 목록 대신 출처 페이지 링크.
+    expect(guide).not.toHaveTextContent('구를 대표하는')
+    expect(within(guide).getByRole('link', { name: '사진 출처 (새 탭에서 열림)' })).toHaveAttribute('href', '/credits.html')
+    expect(within(guide).getByRole('link', { name: '사진 출처 (새 탭에서 열림)' })).toHaveAttribute('target', '_blank')
+    expect(within(guide).queryByRole('list')).not.toBeInTheDocument()
     // 번들에 넣어 배포하는 글꼴(OFL-1.1)의 저작권·라이선스 고지.
     expect(guide).toHaveTextContent('Pretendard — Copyright (c) 2021 Kil Hyung-jin, with Reserved Font Name Pretendard.')
     expect(within(guide).getByRole('link', { name: 'SIL Open Font License 1.1' })).toHaveAttribute('href', 'https://openfontlicense.org')
@@ -197,7 +212,7 @@ describe('results (personas on the mock API)', () => {
     expect(status()).toHaveTextContent('후보 12곳 중 10곳')
   })
 
-  it('opens the detail: gu photo with credit, four numbers, factors, data quality, collapsed 근거 and building slot', async () => {
+  it('opens the detail: silhouette without a dong photo, four numbers, factors, data quality, collapsed 근거 and building slot', async () => {
     const { user } = setup()
     await search(user, P1)
     await railItems()
@@ -205,8 +220,11 @@ describe('results (personas on the mock API)', () => {
 
     const detail = screen.getByRole('region', { name: '관악구 청룡동 상세' })
     expect(within(detail).getByRole('heading', { name: /청룡동/ })).toHaveFocus()
-    // 사용자 결정(2026-11-06): 사진 밑 문구는 두지 않는다. 저작자·라이선스는 화면 아래 "사진 출처" 목록에 있다.
+    // 사용자 결정(2026-11-06): 사진 밑 문구는 두지 않는다. 저작자·라이선스는 사진 출처 페이지에 있다.
     expect(detail.querySelector('figcaption')).toBeNull()
+    // 관악구 사진은 있지만 청룡동 사진은 없다. 구 사진으로 대신하지 않고 실루엣만 둔다.
+    expect(detail.querySelector('.detail-media img')).toBeNull()
+    expect(detail.querySelector('.detail-media .silhouette')).not.toBeNull()
     expect(detail).toHaveTextContent('월세52만')
     expect(detail).toHaveTextContent('보증금1,000만')
     expect(detail).toHaveTextContent('통근12분')
@@ -227,17 +245,15 @@ describe('results (personas on the mock API)', () => {
     expect(await within(buildings).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
   })
 
-  it('shows no text under a CC BY-SA photo and keeps its full credit in the 사진 출처 list (사용자 결정)', async () => {
+  it('shows no text under the detail photo; credits live on the 사진 출처 page (사용자 결정)', async () => {
     const { user } = setup()
     await search(user, P3)
     await user.click((await railItems())[0])
     const detail = screen.getByRole('region', { name: /상세$/ })
-    const gu = detail.getAttribute('aria-label')!.split(' ')[0]
-    // 광화문역 결과는 종로구·중구(CC BY-SA 4.0). 사진 밑은 비우고, 저작자·라이선스·원본·손질 내역은 화면 아래 목록에 둔다.
+    // 사진 밑은 비우고, 저작자·라이선스·원본·손질 내역은 출처 페이지(credits.html)에 둔다.
     expect(detail.querySelector('figcaption')).toBeNull()
-    const credits = within(screen.getByRole('contentinfo')).getByRole('list', { name: '사진 출처' })
-    const entry = within(credits).getAllByRole('listitem').find((li) => li.textContent?.startsWith(`${gu}:`))!
-    expect(entry).toHaveTextContent(/CC BY-SA 4\.0 · 원본 · 16:10 가운데 맞춤 자르기, WebP 변환/)
+    expect(detail).not.toHaveTextContent(/CC BY|원본/)
+    expect(within(screen.getByRole('contentinfo')).getByRole('link', { name: '사진 출처 (새 탭에서 열림)' })).toHaveAttribute('href', '/credits.html')
   })
 
   it('shows the subway route of the chosen dong as a strip and on the map, ending at the destination pin', async () => {

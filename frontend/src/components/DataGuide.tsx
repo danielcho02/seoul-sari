@@ -1,5 +1,5 @@
 import type { AreaMeta } from '../api/types'
-import { PhotoCredits } from './Media'
+import { CREDITS_PAGE } from '../media/media'
 
 // public/data/adm_dong_20260701.geojson의 attribution과 같아야 한다(App.test가 확인).
 export const GEO_ATTRIBUTION =
@@ -57,8 +57,10 @@ export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; i
       <div>
         <dt>사진</dt>
         <dd>
-          동이 아닌 구를 대표하는 사진입니다. 공개 라이선스 사진을 16:10으로 자르고 WebP로 바꿨습니다.
-          <PhotoCredits />
+          공개 라이선스 사진을 필요하면 16:10으로 자르고 WebP로 바꿨습니다.{' '}
+          <a href={CREDITS_PAGE} target="_blank" rel="noopener noreferrer">
+            사진 출처 <span className="sr-only">(새 탭에서 열림)</span>
+          </a>
         </dd>
       </div>
       <div>

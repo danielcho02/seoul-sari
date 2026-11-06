@@ -197,6 +197,7 @@ h3 {
   background: none;
   color: var(--accent);
   font-size: 14px;
+  text-decoration: none;
 }
 
 .text-button:hover {
@@ -2108,16 +2109,6 @@ img.media {
   text-wrap: pretty;
 }
 
-.credits {
-  margin: 8px 0 0;
-  padding-left: 16px;
-  font-size: 13px;
-}
-
-.credits a {
-  color: var(--accent);
-}
-
 /* ── 바닥글: 한 줄 ───────────────────────── */
 .foot {
   display: flex;
@@ -2139,41 +2130,6 @@ img.media {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.foot summary {
-  display: inline-flex;
-  align-items: center;
-  min-height: 40px;
-  cursor: pointer;
-  font-weight: 600;
-}
-
-/* inline-flex로 바꾸면 기본 펼침 표시가 사라지므로 다른 접기 버튼과 같은 꺾쇠를 단다. */
-.foot summary::-webkit-details-marker {
-  display: none;
-}
-
-.foot summary::after {
-  content: '';
-  width: 5px;
-  height: 5px;
-  margin-left: 6px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(45deg) translateY(-2px);
-  transition: transform var(--motion-fast) var(--ease-out);
-}
-
-.foot details[open] summary::after {
-  transform: rotate(225deg) translateY(-1px);
-}
-
-.foot details[open] {
-  flex-basis: 100%;
-  order: 5;
-  max-height: 160px;
-  overflow-y: auto;
 }
 
 .foot .text-button {
