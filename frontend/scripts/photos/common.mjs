@@ -14,6 +14,20 @@ export const TIMEOUT_MS = 60_000
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// collect가 파일 정보(라이선스·저작자·크기·판·좌표)를 묻는 매개변수(시험: review-r4.test.mjs).
+// colimit 기본값은 10이라 50개를 물으면 앞 10개만 좌표가 온다. 파일마다 대표 좌표 하나라 max(500)면 50개가 다 온다.
+export const fileInfoQuery = (titles) => ({
+  action: 'query',
+  titles: titles.join('|'),
+  // 이름이 바뀐 파일(넘겨주기)은 새 이름으로 받고, 처음 물은 제목으로 출처를 이어 둔다.
+  redirects: '1',
+  prop: 'imageinfo|info|coordinates',
+  colimit: 'max',
+  iiprop: 'url|size|mime|sha1|extmetadata',
+  iiurlwidth: '480',
+  iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution|Credit|Restrictions|DateTimeOriginal',
+})
+
 // 내려받은 파일·후보는 저장소 밖에만 둔다(실수로 커밋하지 않게).
 export function outsideRepo(dir) {
   if (!dir) throw new Error('작업 폴더(--out)를 주세요. 저장소 밖이어야 합니다.')

@@ -3,7 +3,7 @@
 // 제외: NC, ND, GFDL 단독, 공공누리 2~4유형, 알 수 없음.
 // licenceVerdict는 후보를 거르는 1차 판정(Commons extmetadata). pageVerdict는 적기 직전에 파일 페이지 위키텍스트까지 본다.
 
-const NC = /\bnc\b|non[-\s]?commercial|비영리|상업적?\s*이용\s*금지/i
+const NC = /\bnc\b|non[-\s]?commercial|no[-\s]?commercial|not\s+for\s+commercial|비영리|상업적?\s*이용\s*금지/i
 const ND = /\bnd\b|no[-\s]?deriv|변경\s*금지/i
 const KOGL = /kogl|공공누리/i
 // "KOGL Type 1, 2"처럼 유형을 늘어놓은 경우도 모두 센다.

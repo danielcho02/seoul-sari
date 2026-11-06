@@ -2,7 +2,8 @@
 // 1) public/media/{gu,dong}의 파일마다 downloaded 항목이 있고, 항목마다 파일(사진·작은 사진)이 있다.
 // 2) 받은 항목은 저작자·라이선스(허용 목록, 주소가 이름과 맞음)·원본·손질 내역·확인 날짜(실제 날짜, 미래 아님)가 있다.
 //    라이선스 주소는 https, 저작자에 빈칸 없음, Commons가 아닌 출처는 작품 제목(subject), 사진 파일 sha1(구·동 모두).
-//    동은 행정동 코드·이름·판(Commons만)·확인한 이도. 같은 파일을 두 항목이 가리키지 않는다.
+//    동은 행정동 코드·이름·판(Commons만)·확인한 이도. 같은 파일을 두 항목이 가리키지 않고, 한 Commons 원본을 두 동이 쓰지 않는다.
+//    Commons 주소는 https://commons.wikimedia.org/wiki/File:<이름> 꼴만 받는다.
 // 3) 파일 크기(픽셀)가 정한 크기이고, 파일 sha1이 항목과 같다.
 import { licenceUrlOf, licenceVerdict } from './photos/license.mjs'
 import { authorPlaceholder } from './photos/safe.mjs'
@@ -10,6 +11,9 @@ import { authorPlaceholder } from './photos/safe.mjs'
 export const SIZES = { gu: { hero: [1200, 750], thumb: [240, 150] }, dong: { hero: [960, 600], thumb: [240, 150] } }
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const SHA1 = /^[0-9a-f]{40}$/
+// commons.m(모바일)·/w/index.php 주소도 Commons로 본다. 받는 꼴은 /wiki/File:<이름> 하나뿐이다(R4-03).
+const COMMONS_ANY = /^https?:\/\/commons(\.m)?\.wikimedia\.org\//i
+const COMMONS_FILE = /^https:\/\/commons\.wikimedia\.org\/wiki\/File:([^?#]+)/
 
 function realDate(s) {
   const d = new Date(`${s}T00:00:00Z`)
@@ -25,6 +29,7 @@ export function checkCredits({ slots, dongNames, files, today }) {
   const problems = []
   const expected = new Map() // 'gu/11110.webp' → { slot, size, sha1(동만) }
   const seen = new Map()
+  const originals = new Map() // 동 사진의 Commons 원본(파일 이름·sha1) → 슬롯
 
   for (const [slot, c] of Object.entries(slots)) {
     const [kind] = slot.split('/')
@@ -44,7 +49,8 @@ export function checkCredits({ slots, dongNames, files, today }) {
     // 출처 페이지가 href로 쓴다. https만 받는다.
     need(!c.license_url || /^https:\/\//.test(c.license_url), `라이선스 주소는 https여야 함: ${c.license_url}`)
     // Commons가 아닌 출처(공공누리 등)는 파일 이름에서 작품 제목을 얻을 수 없으니 subject가 있어야 한다.
-    need(/^https:\/\/commons\.wikimedia\.org\//.test(c.source_page ?? '') || c.subject, '작품 제목(subject) 없음(Commons가 아닌 출처)')
+    need(COMMONS_ANY.test(c.source_page ?? '') || c.subject, '작품 제목(subject) 없음(Commons가 아닌 출처)')
+    need(!COMMONS_ANY.test(c.source_page ?? '') || COMMONS_FILE.test(c.source_page), `Commons 원본 주소는 https://commons.wikimedia.org/wiki/File:<이름> 꼴이어야 함: ${c.source_page}`)
     // 사진 파일의 sha1: 출처를 적은 그 파일이 저장소에 있는지(다른 사진으로 바뀌면 걸린다). 구·동 모두.
     need(SHA1.test(c.webp_sha1 ?? '') && SHA1.test(c.thumb_sha1 ?? ''), '사진 파일 sha1(webp_sha1·thumb_sha1) 없음')
     const expectUrl = licenceUrlOf(c.license ?? '')
@@ -57,11 +63,11 @@ export function checkCredits({ slots, dongNames, files, today }) {
       need(dongNames.has(code), '행정동 경계 파일에 없는 코드')
       need(!dongNames.has(code) || c.label === dongNames.get(code), `이름이 경계 파일(${dongNames.get(code)})과 다름`)
       // 판 번호는 Commons에만 있다. 공공누리(기관 누리집) 사진은 원본 주소와 확인 날짜로 남긴다.
-      need(!/^https:\/\/commons\.wikimedia\.org\//.test(c.source_page ?? '') || c.revision_id, '원본 판(revision_id) 없음')
+      need(!COMMONS_ANY.test(c.source_page ?? '') || c.revision_id, '원본 판(revision_id) 없음')
       need(c.reviewer, '확인한 이(reviewer) 없음')
       // Commons 동 항목: 원본 페이지·파일 주소(file_url)·작품 제목이 같은 파일 이름을 가리켜야 한다.
       // 원본 sha1(file_sha1)은 원본 파일이 저장소에 없어 대조할 수 없으므로 형식만 본다(대조는 apply가 받을 때 한다).
-      const commonsFile = c.source_page?.match(/^https:\/\/commons\.wikimedia\.org\/wiki\/File:([^?#]+)/)?.[1]
+      const commonsFile = c.source_page?.match(COMMONS_FILE)?.[1]
       if (commonsFile) {
         let name = commonsFile
         try {
@@ -79,6 +85,11 @@ export function checkCredits({ slots, dongNames, files, today }) {
           // 깨진 %는 그대로 비교한다
         }
         need(urlName.replace(/_/g, ' ') === name.replace(/_/g, ' '), `file_url의 파일(${urlName})이 원본 페이지의 파일(${name})과 다름`)
+        // 한 원본을 두 동의 사진으로 쓰지 않는다(파일 이름이나 원본 sha1이 겹치면 실패).
+        const keys = [`파일 ${name.replace(/_/g, ' ')}`, SHA1.test(c.file_sha1 ?? '') && `sha1 ${c.file_sha1}`].filter(Boolean)
+        const dup = keys.map((k) => originals.get(k)).find(Boolean)
+        need(!dup, `${dup}와 같은 원본을 씀`)
+        for (const k of keys) originals.set(k, slot)
       }
     }
     expected.set(`${kind}/${code}.webp`, { slot, size: SIZES[kind].hero, sha1: c.webp_sha1 })
