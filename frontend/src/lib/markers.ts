@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import type { BuildingPin } from './buildings'
 import type { Area } from '../api/types'
 import type { LabelBox } from './geo'
-import { layoutPins, pillBox, spacedBox, stackDots, type PinPoint } from './pins'
+import { dotBox, layoutPins, overlaps, pillBox, spacedBox, stackDots, type PinPoint } from './pins'
 
 // 지도 위 HTML 표지(동 핀·건물 핀)의 배치. SeoulMap이 화면 자리를 계산해 넘기고, MapPins가 그린다.
 
@@ -33,25 +33,31 @@ export interface MarkerLayout {
   extra: Map<string, number>
   // 보이는 표지가 덮는 화면 자리(px). 그 밑의 역 이름표는 뺀다.
   covers: LabelBox[]
+  // 목적지 이름 알약을 그릴지. 점(정확한 자리)은 늘 그리고, 이름은 다른 표지에 가리면 뺀다.
+  destLabel: boolean
 }
 
-// 목적지 알약·동 핀·건물 핀을 겹치지 않게 놓는다: 동 알약은 건물 핀을 덮지 않고(덮으면 점으로 접힘),
-// 점끼리 겹치면 순위가 낮은 점을 숨기고 먼저 자리 잡은 점에 센다(묶음).
+// 동 핀·건물 핀·목적지를 놓는다. 건물 핀은 정확한 자리라 움직이지 않는다. 동 알약은 선택(pinned) > 1위 > 나머지 순서로
+// 자리를 잡고 건물 핀과 목적지 점을 덮지 않는다(덮으면 점으로 접힘). 점끼리 겹치면 순위가 낮은 점을 숨기고 먼저 자리 잡은 표지에 센다.
+// 목적지 이름은 역 이름표처럼 가장 낮은 순위다(브라우저 QA F1·F3: 목적지 알약이 1위를 접고 건물 핀에 깔렸다).
 export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[], dest: PinPoint | null, pinned: Set<string>): MarkerLayout {
-  if (dongPins.some((p) => p.at.x === undefined)) return { pills: null, hidden: new Set(), extra: new Map(), covers: [] }
+  if (dongPins.some((p) => p.at.x === undefined)) return { pills: null, hidden: new Set(), extra: new Map(), covers: [], destLabel: true }
   const half = BUILDING_PIN_PX / 2
-  const obstacles = buildings.map(({ pin, at }) => ({ id: pin.id, x: (at.x ?? 0) - half, y: (at.y ?? 0) - half, w: BUILDING_PIN_PX, h: BUILDING_PIN_PX }))
-  const points: PinPoint[] = [
-    ...(dest ? [dest] : []),
-    ...dongPins.map((p) => ({ id: p.area.adm_cd10, x: p.at.x ?? 0, y: p.at.y ?? 0, label: p.label })),
+  const obstacles = [
+    ...buildings.map(({ pin, at }) => ({ id: pin.id, x: (at.x ?? 0) - half, y: (at.y ?? 0) - half, w: BUILDING_PIN_PX, h: BUILDING_PIN_PX })),
+    ...(dest ? [dotBox(dest)] : []),
   ]
-  const dongIds = new Set(dongPins.map((p) => p.area.adm_cd10))
+  const points: PinPoint[] = dongPins.map((p) => ({ id: p.area.adm_cd10, x: p.at.x ?? 0, y: p.at.y ?? 0, label: p.label }))
+  const dongIds = new Set(points.map((p) => p.id))
+  const lead = [...dongPins].sort((a, b) => a.area.rank - b.area.rank)[0]?.area.adm_cd10
   // 묶음이 생기면 동 알약에 "+n"이 붙는다. n은 동 핀 수보다 작으니 그 자릿수만큼 처음부터 자리를 잡아 두면 넓어져도 겹치지 않는다.
-  const roomy = points.map((p) => (dongIds.has(p.id) ? { ...p, label: `${p.label} +${dongPins.length}` } : p))
-  const pills = layoutPins(roomy, pinned, obstacles)
+  const roomy = points.map((p) => ({ ...p, label: `${p.label} +${dongPins.length}` }))
+  const pills = layoutPins(roomy, pinned, obstacles, lead)
   const { hidden, extra } = stackDots(roomy, pills, obstacles, dongIds)
   const drawn = points.map((p) => (pills.has(p.id) && extra.get(p.id) ? { ...p, label: `${p.label} +${extra.get(p.id)}` } : p))
-  const covers = [...drawn.filter((p) => !hidden.has(p.id)).map((p) => (pills.has(p.id) ? pillBox(p) : spacedBox(p))), ...obstacles]
-  return { pills, hidden, extra, covers }
+  const markers = [...drawn.filter((p) => !hidden.has(p.id)).map((p) => (pills.has(p.id) ? pillBox(p) : spacedBox(p))), ...obstacles]
+  const name = dest && pillBox(dest)
+  const destLabel = !!name && !markers.some((m) => overlaps(m, name))
+  return { pills, hidden, extra, covers: destLabel && name ? [...markers, name] : markers, destLabel }
 }
 
