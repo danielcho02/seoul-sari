@@ -3,6 +3,7 @@
 // 찾는 순서(plan): ① Wikidata 동 항목의 대표 이미지(P18) ② 그 항목의 Commons 분류(P373)
 //   ③ Commons 좌표 검색(원으로 묻고 동 경계 안만) ④ 공공누리 제1유형 — 동 단위로 찾을 수 있는 공식 검색 API를 찾지 못해(2026-11-06) 사람이
 //   원본 페이지에서 유형을 확인해 <out>/manual.json에 적는다: { "<adm_cd10>": [{ source_page, author, license, license_url, title }] }
+//   (credits.json에 적을 때 작품 제목은 subject 칸에 둔다. check:credits가 Commons가 아닌 출처에 요구한다.)
 // ⑤ 사람이 Commons 검색 등으로 찾은 파일: <out>/extra.json { "<adm_cd10>": ["File:…"] }. 위치는 사람이 확인한 것만 넣는다
 //   (같은 라이선스·크기 거르기를 거친다).
 // Wikidata에는 한국행정구역분류 속성(P14697)이 있지만 서울 동 항목(742개, 2026-11-06 조사)에는 거의 쓰이지 않았고,
