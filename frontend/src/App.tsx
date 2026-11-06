@@ -5,7 +5,6 @@ import ConditionForm from './components/ConditionForm'
 import DataGuide from './components/DataGuide'
 import HealthStatus from './components/HealthStatus'
 import InputScreen from './components/InputScreen'
-import { PhotoCredits } from './components/Media'
 import Sheet from './components/Sheet'
 import type { MapDestination } from './components/SeoulMap'
 import Stage, { type ResultView } from './components/Stage'
@@ -355,10 +354,9 @@ export default function App({ client = mockClient }: Props) {
           {!client.isSample && <><span>과거 실거래 기반 추정 시세(관리비 별도)</span> · </>}
           <span>통근시간은 지하철 기준</span>
         </p>
-        <details className="photo-credits">
-          <summary>사진 출처</summary>
-          <PhotoCredits />
-        </details>
+        <a className="text-button" href={`${import.meta.env.BASE_URL}credits.html`}>
+          사진 출처
+        </a>
         <button type="button" className="text-button" onClick={() => setSheet('guide')}>
           데이터 안내
         </button>
