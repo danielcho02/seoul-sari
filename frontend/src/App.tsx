@@ -74,6 +74,13 @@ export default function App({ client = mockClient }: Props) {
     return step === 'results' || step === 'detail'
   })
   const [sheet, setSheet] = useState<'conditions' | 'guide' | null>(null)
+  // 상세 사진의 "출처"로 데이터 안내를 열면 그 구 사진 항목에 초점을 준다(결정 D4).
+  const [creditFocus, setCreditFocus] = useState<string | null>(null)
+  const creditEntry = useRef<HTMLLIElement>(null)
+  const openGuide = (sgg5: string | null = null) => {
+    setCreditFocus(sgg5)
+    setSheet('guide')
+  }
   const [view, setView] = useState<ResultView>('list')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [railHover, setRailHover] = useState<string | null>(null)
@@ -304,7 +311,8 @@ export default function App({ client = mockClient }: Props) {
           errorRef={errorMessage}
           onBack={backToInput}
           onEditConditions={() => setSheet('conditions')}
-          onOpenGuide={() => setSheet('guide')}
+          onOpenGuide={() => openGuide()}
+          onShowCredit={openGuide}
           onView={setView}
           onSort={setSort}
           onSelect={select}
@@ -344,7 +352,7 @@ export default function App({ client = mockClient }: Props) {
           <summary>사진 출처</summary>
           <PhotoCredits />
         </details>
-        <button type="button" className="text-button" onClick={() => setSheet('guide')}>
+        <button type="button" className="text-button" onClick={() => openGuide()}>
           데이터 안내
         </button>
         <HealthStatus />
@@ -364,8 +372,18 @@ export default function App({ client = mockClient }: Props) {
         </Sheet>
       )}
       {sheet === 'guide' && (
-        <Sheet title="데이터 안내" onClose={() => setSheet(null)} className="sheet-wide" returnFocus={heading}>
-          <DataGuide meta={state.status === 'success' ? state.meta : null} isSample={client.isSample} />
+        <Sheet
+          title="데이터 안내"
+          onClose={() => setSheet(null)}
+          className="sheet-wide"
+          returnFocus={heading}
+          initialFocus={creditFocus ? creditEntry : undefined}
+        >
+          <DataGuide
+            meta={state.status === 'success' ? state.meta : null}
+            isSample={client.isSample}
+            creditFocus={creditFocus ? { sgg5: creditFocus, ref: creditEntry } : undefined}
+          />
         </Sheet>
       )}
     </div>

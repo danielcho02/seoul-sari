@@ -7,10 +7,10 @@ import { AMENITY_LABELS, dongName, FALLBACK_LABELS, guName, isFarFromStation } f
 import type { FocusLevel } from '../lib/mapFocus'
 import { prefersReducedMotion } from '../lib/motion'
 import { FACTOR_LABELS, FACTORS } from '../lib/weights'
-import { guCredit, hasGuPhoto, sggOf } from '../media/media'
+import { guCredit, hasGuPhoto, needsCredit, sggOf } from '../media/media'
 import BuildingList from './BuildingList'
 import { Icon, Num } from './Icon'
-import { Credit, GuPhoto } from './Media'
+import { GuPhoto } from './Media'
 import RouteStrip from './RouteStrip'
 import Silhouette from './Silhouette'
 
@@ -22,6 +22,8 @@ interface Props {
   onPreview: (level: FocusLevel | null) => void
   onLock: (level: FocusLevel) => void
   onClose: () => void
+  // 사진 밑 "출처": 데이터 안내를 그 구 사진 항목에 초점을 두고 연다.
+  onShowCredit: (sgg5: string) => void
   buildings: BuildingsState
   selectedBuildingId: string | null
   onSelectBuilding: (buildingId: string) => void
@@ -35,7 +37,7 @@ const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: 
 
 // 선택한 동의 상세. 데스크톱은 지도 오른쪽에 뜨는 패널, 모바일은 아래 시트(CSS).
 // 위치 줄(서울·구·동·역)에 올리거나 초점을 주면 지도가 그 범위로 움직이고, 누르면 그 범위에 고정한다.
-export default function DetailPanel({ area: a, meta, isSample, level, onPreview, onLock, onClose, ...b }: Props) {
+export default function DetailPanel({ area: a, meta, isSample, level, onPreview, onLock, onClose, onShowCredit, ...b }: Props) {
   const root = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   // 위치 줄에서 Esc는 서울 전체로(이미 서울이면 닫기), 그 밖에서는 패널을 닫는다.
@@ -68,7 +70,16 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
         </span>
         {hasGuPhoto(sgg) && credit && (
           <figcaption>
-            {guName(a.name)} 대표 사진 · <Credit credit={credit} />
+            {guName(a.name)} 대표 사진
+            {needsCredit(credit) && (
+              <>
+                {' · '}
+                {credit.author && `${credit.author} · `}
+                <button type="button" className="credit-link" aria-label={`${guName(a.name)} 사진 출처`} onClick={() => onShowCredit(sgg)}>
+                  출처
+                </button>
+              </>
+            )}
           </figcaption>
         )}
       </figure>

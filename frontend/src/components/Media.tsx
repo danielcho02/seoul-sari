@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useReducedMotion } from '../hooks/useMotion'
 import { guCredit, guPhotoUrl, guWithPhotos, usedCredits, type MediaCredit } from '../media/media'
 
@@ -53,16 +53,20 @@ export function Credit({ credit }: { credit: MediaCredit }) {
   )
 }
 
-export function PhotoCredits() {
+// focus: 상세 사진의 "출처"로 열었을 때 초점을 받을 항목(그 구)과 그 항목을 가리킬 ref.
+export function PhotoCredits({ focus }: { focus?: { sgg5: string; ref: RefObject<HTMLLIElement | null> } }) {
   const credits = usedCredits()
   if (!credits.length) return <p>구 대표 사진은 준비 중입니다.</p>
   return (
     <ul className="credits" aria-label="사진 출처">
-      {credits.map(([sgg5, c]) => (
-        <li key={sgg5}>
-          {c.label}: <Credit credit={c} />
-        </li>
-      ))}
+      {credits.map(([sgg5, c]) => {
+        const target = focus?.sgg5 === sgg5
+        return (
+          <li key={sgg5} ref={target ? focus.ref : undefined} tabIndex={target ? -1 : undefined}>
+            {c.label}: <Credit credit={c} />
+          </li>
+        )
+      })}
     </ul>
   )
 }
