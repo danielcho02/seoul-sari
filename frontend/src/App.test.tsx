@@ -277,6 +277,16 @@ describe('results (personas on the mock API)', () => {
     await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 640))
     Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
   })
+
+  it('keeps the list when Escape on the location line returns to the whole city (santa round 3)', async () => {
+    const { user } = setup()
+    await search(user, P1)
+    await user.click((await railItems())[0])
+    within(screen.getByRole('group', { name: '지도 범위' })).getByRole('button', { name: '관악구' }).focus()
+    await user.keyboard('{Escape}')
+    expect(within(screen.getByRole('group', { name: '지도 범위' })).getByRole('button', { name: /서울특별시/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(stage()).toHaveClass('view-list')
+  })
 })
 
 describe('results interaction', () => {
