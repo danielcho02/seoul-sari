@@ -1,5 +1,5 @@
 {
-  "note": "사진 출처 기록(사진 출처 페이지 credits.html이 이 파일을 그린다). slots[\"gu/<4자리>\"]는 첫 화면 슬라이드쇼의 구 사진, slots[\"dong/<adm_cd10>\"]는 상세 화면의 동 사진. downloaded가 true인 항목만 파일(public/media/<gu|dong>/<코드>.webp와 -thumb.webp)이 있고 페이지에 나온다. 구 사진 24장: 2026-10-19 Wikimedia Commons에서 받아 1200×750·240×150 WebP로 변환. 그중 23장은 2026-11-06 원본 페이지를 다시 확인했고, 강서구(gu/1150)는 사용자 결정 대기라 라이선스와 확인 날짜(2026-10-19)를 그대로 두고, 저작자 표기만 원본 페이지가 정한 형식으로 고쳤다. 구로구 구 사진과 영상은 쓰지 않는다. 파일과 기록의 일치는 npm run check:credits가 검사한다.",
+  "note": "사진 출처 기록(사진 출처 페이지 credits.html이 이 파일을 그린다). slots[\"gu/<4자리>\"]는 첫 화면 슬라이드쇼의 구 사진, slots[\"dong/<adm_cd10>\"]는 상세 화면의 동 사진. downloaded가 true인 항목만 파일(public/media/<gu|dong>/<코드>.webp와 -thumb.webp)이 있고 페이지에 나온다. 구 사진 24장: 2026-10-19 Wikimedia Commons에서 받아 1200×750·240×150 WebP로 변환. 그중 23장은 2026-11-06 원본 페이지를 다시 확인했다. 강서구(gu/1150)는 Korea.net 사진을 쓰지 않기로 해(사용자 결정 D1) 2026-11-06 방화대교 사진(Commons, CC BY-SA 3.0)으로 바꿨다. 구로구 구 사진과 영상은 쓰지 않는다. 파일과 기록의 일치는 npm run check:credits가 검사한다.",
   "slots": {
     "gu/1111": {
       "label": "종로구",
@@ -379,26 +379,25 @@
     "gu/1150": {
       "label": "강서구",
       "downloaded": true,
-      "source_page": "https://commons.wikimedia.org/wiki/File:Seoul_botanic_park_03.jpg",
-      "file_url": "https://upload.wikimedia.org/wikipedia/commons/6/68/Seoul_botanic_park_03.jpg",
-      "thumb_url_1280": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/68/Seoul_botanic_park_03.jpg/1280px-Seoul_botanic_park_03.jpg",
-      "author": "Korea.net / Korean Culture and Information Service (Kim Sunjoo)",
-      "license": "CC BY-SA 2.0",
-      "license_url": "https://creativecommons.org/licenses/by-sa/2.0",
-      "expected_size_kb": 147,
-      "subject": "Seoul Botanic Park in Magok",
-      "why": "Description states Seoul Botanic Park, Gangseo-gu (korea.net official photographer)",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Banghwa_Bridge.jpg",
+      "file_url": "https://upload.wikimedia.org/wikipedia/commons/0/02/Banghwa_Bridge.jpg",
+      "author": "Glabb",
+      "license": "CC BY-SA 3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+      "subject": "Banghwa Bridge over the Han River",
+      "why": "Banghwa Bridge lands in Gangseo-gu (Banghwa-dong); replaces the Korea.net photo (user decision D1, 2026-11-06)",
       "sgg_cd5": "11500",
       "file": "/media/gu/11500.webp",
       "thumb": "/media/gu/11500-thumb.webp",
       "width": 1200,
       "height": 750,
-      "bytes": 221342,
-      "thumb_bytes": 10962,
+      "bytes": 85124,
+      "thumb_bytes": 4896,
       "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
-      "checked_at": "2026-10-19",
-      "webp_sha1": "ca5f4104ba3e82b78ccd99689dcd94b01fa83996",
-      "thumb_sha1": "dbe2a7973292748efe4849324ab123777b55ccad"
+      "checked_at": "2026-11-06",
+      "revision_id": "816436026",
+      "webp_sha1": "294b4e72cb47cad8882201a0d5415f55fb8a79f2",
+      "thumb_sha1": "b267805043cb3556a97673d06acd3a0ddc021e54"
     },
     "gu/1153": {
       "label": "구로구",

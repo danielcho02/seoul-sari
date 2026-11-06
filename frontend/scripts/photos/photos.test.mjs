@@ -173,7 +173,7 @@ describe('pageVerdict (적기 직전 원본 페이지 다시 읽기)', () => {
       expect(pageVerdict({ meta: meta('Public domain'), wikitext: tag }).ok).toBe(false)
   })
 
-  it('blocks the Korea.net licence until the user decides (its description restricts use, gu/1150)', () => {
+  it('blocks the Korea.net licence (its description restricts use; user decision D1 drops these photos)', () => {
     const v = pageVerdict({ meta: meta('CC BY-SA 2.0'), wikitext: '=={{int:license-header}}==\n\n{{Korea.net}}\n' })
     expect(v.ok).toBe(false)
     expect(v.reason).toContain('Korea.net')
