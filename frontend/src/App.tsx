@@ -329,12 +329,13 @@ export default function App({ client = mockClient }: Props) {
           }}
           onCloseDetail={closeDetail}
           onPreviewLevel={setPreview}
-          onLockLevel={(lv) => {
+          onLockLevel={(lv, pressed) => {
             setRefocusKey((n) => n + 1)
             setLevel(lv)
             setPreview(null)
-            // 좁은 화면의 목록 보기에는 지도가 없다. 단계를 고르면 지도로 넘어가 그 단계를 보여 준다(브라우저 QA F2).
-            if (!isWide()) showView('map')
+            // 좁은 화면의 목록 보기에는 지도가 없다. 단계를 누르면 지도로 넘어가 그 단계를 보여 준다(브라우저 QA F2).
+            // Esc로 서울 전체로 돌아갈 때는 보기를 바꾸지 않는다.
+            if (pressed && !isWide()) showView('map')
           }}
           onRetry={() => {
             // 다시 시도 버튼은 오류 줄과 함께 사라진다. 초점을 결과 제목에 맡겨 둔다.
