@@ -76,7 +76,8 @@ export function pageVerdict({ meta = {}, wikitext = '', pick = {} }) {
   const licences = licenceTemplates(wikitext)
   if (NC.test(licences.join(' '))) return no('원본 페이지에 NC 틀')
   if (ND.test(licences.join(' '))) return no('원본 페이지에 ND 틀')
-  if (/\{\{\s*PD-US/i.test(wikitext)) return no('PD-US(미국에서만 퍼블릭 도메인)')
+  // PD-US, PD-US-…, PD-USGov…만. PD-user(작성자 본인의 퍼블릭 도메인 공개)는 여기에 들지 않는다.
+  if (/\{\{\s*PD-US(?:Gov|[-|}\s])/i.test(wikitext)) return no('PD-US(미국에서만 퍼블릭 도메인)')
   // 건물·조각 같은 찍힌 대상이 퍼블릭 도메인이어도 사진 자체의 라이선스는 따로 있다. 그때 LicenseShortName은 대상 쪽을 보여 준다.
   const subjectLicensed = /Licensed-FoP|\{\{\s*PD-structure|\{\{\s*FoP-/i.test(wikitext)
   let shortName = meta.LicenseShortName ?? ''

@@ -126,8 +126,11 @@ describe('pageVerdict (적기 직전 원본 페이지 다시 읽기)', () => {
     expect(pageVerdict({ meta: meta('CC BY 2.0'), wikitext: '{{cc-by-2.0}}{{cc-by-nc-2.0}}' }).ok).toBe(false)
   })
 
-  it('rejects US-only public domain', () => {
+  it('rejects US-only public domain, but not a user’s own PD release (PD-user-w, gu/1147)', () => {
     expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-US-not renewed}}' }).ok).toBe(false)
+    expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-US}}' }).ok).toBe(false)
+    expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-USGov-Military}}' }).ok).toBe(false)
+    expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-user-w|en|English Wikipedia|Bcody80}}' }).ok).toBe(true)
   })
 
   it('needs a passed Flickr review (or a person’s note) for files that came from Flickr', () => {
