@@ -70,6 +70,11 @@ describe('placeMarkers priority (QA F1·F3)', () => {
     expect(layout.pills?.has('d1')).toBe(false)
   })
 
+  it('folds the first pin rather than cover a building pin when nothing is selected (santa round 3)', () => {
+    const layout = placeMarkers([spot(1, 48, 100, 100), spot(2, 47, 400, 400)], [building('b1', 100, 70)], null, new Set())
+    expect(layout.pills?.has('d1')).toBe(false)
+  })
+
   it('keeps rank 1 a pill over the destination dot while another dong is selected', () => {
     const layout = placeMarkers([spot(1, 48, 104, 104), spot(2, 47, 400, 400)], [], dest, new Set(['d2']))
     expect(layout.pills?.has('d1')).toBe(true)
