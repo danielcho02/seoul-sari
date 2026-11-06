@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { circleFor, inside } from './geo.mjs'
 import { flickrReviewed, licenceVerdict, pageVerdict, templatesOf } from './license.mjs'
-import { allowedDownload, escapeHtml } from './safe.mjs'
+import { allowedDownload, authorOf, escapeHtml, plainText } from './safe.mjs'
 
 // 2026-11-06에 읽은 실제 Commons 파일 페이지의 라이선스 부분(gu/1159 동작구, gu/1165 서초구, gu/1117 용산구).
 const DONGJAK = '=={{int:license-header}}==\n{{Licensed-FoP|{{PD-structure|KOR}}|{{self|cc-by-sa-3.0}}}}\n'
@@ -64,6 +64,12 @@ describe('licenceVerdict (plan: 허용 CC0·PD·CC BY·CC BY-SA·공공누리 1�
     expect(licenceVerdict({ shortName: 'Fair use', license: 'cc-by-4.0' }).ok).toBe(false)
   })
 
+  it('catches NC written with a space or in Korean, and US-only PD as a short name', () => {
+    expect(licenceVerdict({ shortName: 'CC BY 2.0', usageTerms: 'Attribution Non Commercial' }).ok).toBe(false)
+    expect(licenceVerdict({ shortName: 'CC BY 2.0', usageTerms: '상업적 이용 금지' }).ok).toBe(false)
+    expect(licenceVerdict({ shortName: 'PD-US' }).ok).toBe(false)
+  })
+
   it('rejects KOGL when more than one type is named, and names the reason without typos', () => {
     expect(licenceVerdict({ shortName: 'KOGL Type 1', usageTerms: 'KOGL Type 4' }).ok).toBe(false)
     expect(licenceVerdict({ shortName: '공공누리' }).reason).toBe('공공누리 유형 불명')
@@ -78,6 +84,7 @@ describe('templatesOf / flickrReviewed (Commons 파일 페이지)', () => {
   it.each([
     ['FlickreviewR passed', NAMSAN],
     ['FlickreviewR pass-change', '{{FlickreviewR|status=pass-change|reviewlicense=cc-by-2.0|reviewer=FlickreviewR 2}}'],
+    ['FlickreviewR passed_changed', '{{FlickreviewR|status=passed_changed|reviewlicense=cc-by-2.0|reviewer=FlickreviewR 2}}'],
     ['flickrreview with reviewer and date', '{{flickrreview|Glabb|2012-12-16}}'],
     ['LicenseReview with reviewer and date', '{{LicenseReview|https://flickr.com/x|Glabb|2012-12-16}}'],
     ['Flickr upload bot with a reviewer', BANPO],
@@ -126,7 +133,35 @@ describe('pageVerdict (적기 직전 원본 페이지 다시 읽기)', () => {
     expect(pageVerdict({ meta: meta('CC BY 2.0'), wikitext: '{{cc-by-2.0}}{{cc-by-nc-2.0}}' }).ok).toBe(false)
   })
 
+  it('blocks the Korea.net licence until the user decides (its description restricts use, gu/1150)', () => {
+    const v = pageVerdict({ meta: meta('CC BY-SA 2.0'), wikitext: '=={{int:license-header}}==\n\n{{Korea.net}}\n' })
+    expect(v.ok).toBe(false)
+    expect(v.reason).toContain('Korea.net')
+  })
+
+  it('treats short Flickr links, [[Flickr]] and Flickr review templates as Flickr imports', () => {
+    for (const text of ['|source=https://flic.kr/p/abc\n{{cc-by-2.0}}', '|Source=[[Flickr]]\n{{cc-by-2.0}}', '{{cc-by-2.0}}{{flickrreview}}'])
+      expect(pageVerdict({ meta: meta('CC BY 2.0'), wikitext: text }).ok).toBe(false)
+  })
+
+  it('does not take a Flickr review whose reviewed licence differs from the licence now on the page', () => {
+    const text = '|source=https://flickr.com/x\n{{cc-by-sa-2.0}}{{FlickreviewR|status=passed_changed|reviewlicense=cc-by-2.0}}'
+    expect(pageVerdict({ meta: meta('CC BY-SA 2.0'), wikitext: text }).ok).toBe(false)
+  })
+
+  it('lists freedom-of-panorama warnings as notes for the review sheet, without blocking', () => {
+    const v = pageVerdict({ meta: meta('CC BY-SA 4.0'), wikitext: '{{self|cc-by-sa-4.0}}\n{{NoFoP-South Korea}}' })
+    expect(v.ok).toBe(true)
+    expect(v.notes).toEqual(['{{NoFoP-South Korea}}'])
+  })
+
+  it('keeps the jurisdiction in ported CC licence links', () => {
+    expect(pageVerdict({ meta: meta('CC BY-SA 3.0 de'), wikitext: '{{cc-by-sa-3.0-de}}' }).licenceUrl).toBe('https://creativecommons.org/licenses/by-sa/3.0/de')
+  })
+
   it('rejects US-only public domain, but not a user’s own PD release (PD-user-w, gu/1147)', () => {
+    expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-Art|PD-US-expired}}' }).ok).toBe(false)
+    expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-1996}}' }).ok).toBe(false)
     expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-US-not renewed}}' }).ok).toBe(false)
     expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-US}}' }).ok).toBe(false)
     expect(pageVerdict({ meta: meta('Public domain'), wikitext: '{{PD-USGov-Military}}' }).ok).toBe(false)
@@ -151,6 +186,14 @@ describe('safe (내려받기 주소, 검수표 글자)', () => {
     expect(allowedDownload('https://upload.wikimedia.org.evil.example/a.jpg')).toBe(false)
     expect(allowedDownload('https://example.org/a.jpg')).toBe(false)
     expect(allowedDownload('not a url')).toBe(false)
+  })
+
+  it('uses the attribution the licensor asked for before the Artist field', () => {
+    expect(authorOf({ Artist: '<a href="x">korea.net</a>', Attribution: 'Korea.net / Korean Culture and Information Service (Kim Sunjoo)' })).toBe(
+      'Korea.net / Korean Culture and Information Service (Kim Sunjoo)',
+    )
+    expect(authorOf({ Artist: '<a href="//commons.wikimedia.org/wiki/User:Glabb">Glabb</a>' })).toBe('Glabb')
+    expect(plainText('a &amp; b<br>c')).toBe('a & bc')
   })
 
   it('escapes every HTML-significant character', () => {
