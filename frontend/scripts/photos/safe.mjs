@@ -17,8 +17,10 @@ export const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => `&#
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' }
 export const plainText = (html) =>
   (html ?? '')
-    .replace(/<[^>]*>/g, '')
+    // 태그가 있던 자리는 빈칸으로 둔다(<br>·</span><span> 사이 낱말이 붙지 않게). 숫자 엔티티(&#91; &#x41;)도 푼다.
+    .replace(/<[^>]*>/g, ' ')
     .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (m) => ENTITIES[m])
+    .replace(/&#(x[0-9a-f]+|\d+);/gi, (_, n) => String.fromCodePoint(n[0].toLowerCase() === 'x' ? parseInt(n.slice(1), 16) : Number(n)))
     .replace(/\s+/g, ' ')
     .trim()
 
