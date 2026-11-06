@@ -19,18 +19,21 @@
   --map-base: #e9ebee;
   --map-border: #ffffff;
   --gu-line: #9aa1ad;
-  /* 점수 5단계: 무채색(슬레이트) 한 색조, 밝음→어두움 = 낮음→높음. 노선 색과 겹치지 않는다.
-     dataviz validate_palette.js --ordinal --surface #e9ebee 통과(가장 밝은 단계 2.07:1). */
-  --scale-0: #9aa6b6;
-  --scale-1: #818d9f;
-  --scale-2: #697586;
-  --scale-3: #535f6f;
-  --scale-4: #3d4858;
+  /* 점수 3단계(그 검색 결과 안의 3분위): 남보라(색조 252°) 한 색조, 밝음→어두움 = 낮음→높음. 점수 없는 동(회색)과 색조로도 갈린다.
+     결정 D5: 청록 강조색·노선색이 아닌 색조. 노선색이 없는 219°(신림선)~282°(5호선) 사이라 모든 노선색과 25° 넘게 떨어진다.
+     이웃 단계 대비 1.91·1.91:1(전 회색 5단계는 1.36~1.39:1). dataviz validate_palette.js --ordinal --mode light --surface #e9ebee 통과(가장 밝은 단계 3.17:1). */
+  --scale-0: #8873de;
+  --scale-1: #5739d0;
+  --scale-2: #2d1b74;
+  /* 동 실루엣(목록·상세 그림)은 점수와 상관없는 회색. */
+  --silhouette: #697586;
   /* 경로: 탑승 구간 테두리(1px), 도보 점선 */
   --route-casing: rgb(17 24 39 / 0.35);
   --walk: #4b5563;
 
-  --radius-control: 12px;
+  /* 반경(결정 D6): 컨트롤 8px, 작은 꼬리표·지도 이름 알약 6px, 패널 16px. 완전한 원은 진짜 원(점·건물 핀·막대 끝)만. */
+  --radius-control: 8px;
+  --radius-tag: 6px;
   --radius-panel: 16px;
   --shadow-float: 0 1px 2px rgb(17 24 39 / 0.08), 0 8px 24px rgb(17 24 39 / 0.12);
   /* 움직임 토큰(lib/motion.ts의 MOTION과 같은 값). 날값을 쓰지 않는다. */
@@ -72,12 +75,12 @@
     --map-base: #2a2e34;
     --map-border: #0e1116;
     --gu-line: #4b5361;
-    /* 어두운 화면은 따로 고른 단계: 어두움→밝음 = 낮음→높음(--ordinal --surface #2a2e34 통과, 2.27:1). */
-    --scale-0: #5a6472;
-    --scale-1: #747e8c;
-    --scale-2: #8f99a7;
-    --scale-3: #acb5c3;
-    --scale-4: #cad2dd;
+    /* 어두운 화면은 같은 남보라에서 따로 고른 단계: 어두움→밝음 = 낮음→높음
+       (--ordinal --mode dark --surface #2a2e34 통과, 가장 어두운 단계 2.21:1, 이웃 1.92·1.89:1). */
+    --scale-0: #6346d8;
+    --scale-1: #9581e4;
+    --scale-2: #cac0f2;
+    --silhouette: #8f99a7;
     /* 1호선(#0052A4)은 어두운 바탕에서 3:1이 안 돼 밝은 테두리를 쓴다. */
     --route-casing: rgb(255 255 255 / 0.55);
     --walk: #d1d5db;

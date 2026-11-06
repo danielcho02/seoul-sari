@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Area } from '../api/types'
-import { NEUTRAL_FILL, scoreFill } from '../lib/format'
+import { NEUTRAL_FILL, SCORE_FILLS, scoreFill, scoreSteps } from '../lib/format'
 import AreaMap from './AreaMap'
 
 const kakao = vi.hoisted(() => ({ key: 'js-key', load: vi.fn() }))
@@ -93,7 +93,7 @@ describe('AreaMap', () => {
     render(<AreaMap {...PROPS} />)
 
     // 폴리곤을 그린 뒤 다음 렌더에서 점수 색을 입힌다.
-    await waitFor(() => expect(polygons[0]?.options.fillColor).toBe(scoreFill(82.4)))
+    await waitFor(() => expect(polygons[0]?.options.fillColor).toBe(scoreFill(82.4, scoreSteps([82.4]))))
     expect(polygons).toHaveLength(3)
     expect(fetch).toHaveBeenCalledWith('/data/adm_dong_20260701.geojson', expect.anything())
     expect(polygons[1].options.fillColor).toBe(NEUTRAL_FILL)
@@ -133,9 +133,9 @@ describe('AreaMap', () => {
     expect(await screen.findByText('지도를 불러오지 못했습니다. 아래 목록은 그대로 쓸 수 있습니다.')).toBeInTheDocument()
   })
 
-  it('maps scores to darker fills as they rise', () => {
-    expect(scoreFill(10)).not.toBe(scoreFill(90))
-    expect(scoreFill(0)).toBe(scoreFill(19.9))
-    expect(scoreFill(100)).toBe(scoreFill(80))
+  it('maps the three steps of one search to three darker fills (결정 D5)', () => {
+    const steps = scoreSteps([10, 50, 90])
+    expect(SCORE_FILLS).toHaveLength(3)
+    expect([10, 50, 90].map((s) => scoreFill(s, steps))).toEqual([...SCORE_FILLS])
   })
 })

@@ -205,7 +205,8 @@ describe('results (personas on the mock API)', () => {
 
     const detail = screen.getByRole('region', { name: '관악구 청룡동 상세' })
     expect(within(detail).getByRole('heading', { name: /청룡동/ })).toHaveFocus()
-    expect(detail).toHaveTextContent('관악구 대표 사진 · H. Y. Shin 000 · CC0 · 원본')
+    // 사용자 결정(2026-11-06): 사진 밑 문구는 두지 않는다. 저작자·라이선스는 화면 아래 "사진 출처" 목록에 있다.
+    expect(detail.querySelector('figcaption')).toBeNull()
     expect(detail).toHaveTextContent('월세52만')
     expect(detail).toHaveTextContent('보증금1,000만')
     expect(detail).toHaveTextContent('통근12분')
@@ -224,6 +225,19 @@ describe('results (personas on the mock API)', () => {
     const buildings = within(detail).getByRole('region', { name: '건물 후보' })
     expect(buildings).not.toHaveTextContent('준비 중')
     expect(await within(buildings).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
+  })
+
+  it('shows no text under a CC BY-SA photo and keeps its full credit in the 사진 출처 list (사용자 결정)', async () => {
+    const { user } = setup()
+    await search(user, P3)
+    await user.click((await railItems())[0])
+    const detail = screen.getByRole('region', { name: /상세$/ })
+    const gu = detail.getAttribute('aria-label')!.split(' ')[0]
+    // 광화문역 결과는 종로구·중구(CC BY-SA 4.0). 사진 밑은 비우고, 저작자·라이선스·원본·손질 내역은 화면 아래 목록에 둔다.
+    expect(detail.querySelector('figcaption')).toBeNull()
+    const credits = within(screen.getByRole('contentinfo')).getByRole('list', { name: '사진 출처' })
+    const entry = within(credits).getAllByRole('listitem').find((li) => li.textContent?.startsWith(`${gu}:`))!
+    expect(entry).toHaveTextContent(/CC BY-SA 4\.0 · 원본 · 16:10 가운데 맞춤 자르기, WebP 변환/)
   })
 
   it('shows the subway route of the chosen dong as a strip and on the map, ending at the destination pin', async () => {
