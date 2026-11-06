@@ -1,5 +1,5 @@
 {
-  "note": "후보 목록(2026-10-19, Wikimedia Commons API로 라이선스·작성자 확인). 파일은 아직 받지 않았다. 사람이 사진 속 인물 여부와 라이선스를 확인하고 public/media/<slot>-<너비>.<avif|webp|jpg>로 받은 뒤 downloaded를 true로 바꾼다. 영상은 720p webm·mp4로 다시 인코딩한다. | 2026-10-19: 24장 받아 검토·변환(WebP 1200×750, 썸네일 240×150). 구로구는 제외. 영상은 쓰지 않음.",
+  "note": "사진 출처 기록(사진 출처 페이지 credits.html이 이 파일을 그린다). slots[\"gu/<4자리>\"]는 첫 화면 슬라이드쇼의 구 사진, slots[\"dong/<adm_cd10>\"]는 상세 화면의 동 사진. downloaded가 true인 항목만 파일(public/media/<gu|dong>/<코드>.webp와 -thumb.webp)이 있고 페이지에 나온다. 구 사진 24장: 2026-10-19 Wikimedia Commons에서 받아 1200×750·240×150 WebP로 변환. 그중 23장은 2026-11-06 원본 페이지를 다시 확인했고, 강서구(gu/1150)는 사용자 결정 대기라 라이선스와 확인 날짜(2026-10-19)를 그대로 두고, 저작자 표기만 원본 페이지가 정한 형식으로 고쳤다. 구로구 구 사진과 영상은 쓰지 않는다. 파일과 기록의 일치는 npm run check:credits가 검사한다.",
   "slots": {
     "gu/1111": {
       "label": "종로구",
@@ -20,7 +20,11 @@
       "height": 750,
       "bytes": 155314,
       "thumb_bytes": 6558,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1118633900",
+      "webp_sha1": "5a1ae88d04f931404162d0622f547cb75a183e00",
+      "thumb_sha1": "02de04118091ac68d4392cb55a621b8bad2097bd"
     },
     "gu/1114": {
       "label": "중구",
@@ -41,7 +45,11 @@
       "height": 750,
       "bytes": 161978,
       "thumb_bytes": 6692,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1121917648",
+      "webp_sha1": "393d1a151fe31db87453facc65bf4054bf278bfd",
+      "thumb_sha1": "29a599e5d865d788f3c45cee4c333005dc964334"
     },
     "gu/1117": {
       "label": "용산구",
@@ -62,7 +70,11 @@
       "height": 750,
       "bytes": 102952,
       "thumb_bytes": 4534,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "896243015",
+      "webp_sha1": "6faad5744ef6f58c2456b7ee87ffaa2b77572927",
+      "thumb_sha1": "1d9fdb1f8d0b13197f0b6a8fb9ee68295ff0e4b5"
     },
     "gu/1120": {
       "label": "성동구",
@@ -83,7 +95,11 @@
       "height": 750,
       "bytes": 166666,
       "thumb_bytes": 8458,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1250497351",
+      "webp_sha1": "be385b39b1592a16d6fcb8edac50d634c9b49237",
+      "thumb_sha1": "ce10fc6e0ddeab06d53c8d390a70ed3e4b6f5bef"
     },
     "gu/1121": {
       "label": "광진구",
@@ -104,7 +120,11 @@
       "height": 750,
       "bytes": 122852,
       "thumb_bytes": 5008,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1001047970",
+      "webp_sha1": "cffec8840a5673d47e96197b6ec5cc0b4e0c2ac0",
+      "thumb_sha1": "b7ea50d8b77e02e2511ff6eea710fba25d96855c"
     },
     "gu/1123": {
       "label": "동대문구",
@@ -125,7 +145,11 @@
       "height": 750,
       "bytes": 158520,
       "thumb_bytes": 6022,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1167216795",
+      "webp_sha1": "e907d189e1f3682aa5b232682df8ae8e187e8872",
+      "thumb_sha1": "6c41e7be8ac8beb13688ea7d23d8fe92b20db1dd"
     },
     "gu/1126": {
       "label": "중랑구",
@@ -146,7 +170,11 @@
       "height": 750,
       "bytes": 176278,
       "thumb_bytes": 5430,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1154391902",
+      "webp_sha1": "35bb156bd16c3b376cfac3a6e125743c2ca8d489",
+      "thumb_sha1": "382fe1a35478405440fe36dcdcc87881efca1186"
     },
     "gu/1129": {
       "label": "성북구",
@@ -167,7 +195,11 @@
       "height": 750,
       "bytes": 132552,
       "thumb_bytes": 4208,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1026554818",
+      "webp_sha1": "01800e42e49b38d8d86d86bf172e56894523fb50",
+      "thumb_sha1": "577e63502ad9dc99ce5b8b3768ac1e7e873ebb63"
     },
     "gu/1130": {
       "label": "강북구",
@@ -177,7 +209,7 @@
       "thumb_url_1280": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/56/Insubong_Peak_of_Bukhansan_in_spring_in_Korea.jpg/1280px-Insubong_Peak_of_Bukhansan_in_spring_in_Korea.jpg",
       "author": "Jo Hanshin",
       "license": "CC0",
-      "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
       "expected_size_kb": 164,
       "subject": "Insubong peak of Bukhansan in spring",
       "why": "Insubong rises above Ui-dong, Gangbuk-gu; Bukhansan backdrop is characteristic of the gu",
@@ -188,7 +220,11 @@
       "height": 750,
       "bytes": 87184,
       "thumb_bytes": 3302,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "992699453",
+      "webp_sha1": "6e2ec4a6a02de107e7bf26e6f614e58e5e2f3414",
+      "thumb_sha1": "fd263c7cbf26973226a442ee015e74be8c37606e"
     },
     "gu/1132": {
       "label": "도봉구",
@@ -209,7 +245,11 @@
       "height": 750,
       "bytes": 212000,
       "thumb_bytes": 10208,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1153640766",
+      "webp_sha1": "1d9cf84c1fef3c8d7a347705b2d925f8de26048f",
+      "thumb_sha1": "ff29fc813f159c8028a82753db20fc55175c34ba"
     },
     "gu/1135": {
       "label": "노원구",
@@ -230,7 +270,11 @@
       "height": 750,
       "bytes": 174826,
       "thumb_bytes": 7256,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "861496946",
+      "webp_sha1": "f2e2fd92dd34e54ba68e2da37f60370748ef3886",
+      "thumb_sha1": "1317b1fbfca4a40f247fc2c8e9dd5531922b667f"
     },
     "gu/1138": {
       "label": "은평구",
@@ -251,7 +295,11 @@
       "height": 750,
       "bytes": 208290,
       "thumb_bytes": 9264,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1234550407",
+      "webp_sha1": "09c10e6e7d522a75d2d773cc0ef5e74aca6349a3",
+      "thumb_sha1": "2463a89f9349970658772c919ef3ff816d2ce744"
     },
     "gu/1141": {
       "label": "서대문구",
@@ -272,7 +320,11 @@
       "height": 750,
       "bytes": 176374,
       "thumb_bytes": 5636,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1177642732",
+      "webp_sha1": "37815f4eb08f61213c66036a268d3dcc6fcd002e",
+      "thumb_sha1": "da804610fcda165144592a1378ce9c89102dd661"
     },
     "gu/1144": {
       "label": "마포구",
@@ -293,7 +345,11 @@
       "height": 750,
       "bytes": 172234,
       "thumb_bytes": 9152,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1287484195",
+      "webp_sha1": "5ebcf9c2784217d0d64a31cb5b156ef202c74d0a",
+      "thumb_sha1": "b781994578f9ca2313d06eb6f527515b4a0a769b"
     },
     "gu/1147": {
       "label": "양천구",
@@ -314,7 +370,11 @@
       "height": 750,
       "bytes": 101944,
       "thumb_bytes": 5178,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1068518660",
+      "webp_sha1": "c739a6fa541216663ae790094568c4f23f8c86f0",
+      "thumb_sha1": "f22fe3d64018272ff54802394d2bec906540b960"
     },
     "gu/1150": {
       "label": "강서구",
@@ -322,7 +382,7 @@
       "source_page": "https://commons.wikimedia.org/wiki/File:Seoul_botanic_park_03.jpg",
       "file_url": "https://upload.wikimedia.org/wikipedia/commons/6/68/Seoul_botanic_park_03.jpg",
       "thumb_url_1280": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/68/Seoul_botanic_park_03.jpg/1280px-Seoul_botanic_park_03.jpg",
-      "author": "korea.net",
+      "author": "Korea.net / Korean Culture and Information Service (Kim Sunjoo)",
       "license": "CC BY-SA 2.0",
       "license_url": "https://creativecommons.org/licenses/by-sa/2.0",
       "expected_size_kb": 147,
@@ -335,7 +395,10 @@
       "height": 750,
       "bytes": 221342,
       "thumb_bytes": 10962,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-10-19",
+      "webp_sha1": "ca5f4104ba3e82b78ccd99689dcd94b01fa83996",
+      "thumb_sha1": "dbe2a7973292748efe4849324ab123777b55ccad"
     },
     "gu/1153": {
       "label": "구로구",
@@ -370,7 +433,11 @@
       "height": 750,
       "bytes": 119058,
       "thumb_bytes": 5424,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1161664642",
+      "webp_sha1": "73e3bbd39f9d490bb5f3a9c09280b9d02ed150d7",
+      "thumb_sha1": "8c4f49d4951bcc761a74fc5eb694489f9731a7c1"
     },
     "gu/1156": {
       "label": "영등포구",
@@ -391,7 +458,11 @@
       "height": 750,
       "bytes": 134920,
       "thumb_bytes": 3880,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1182875185",
+      "webp_sha1": "d5d5c2b8c9691d641c530d911abe695807c451ad",
+      "thumb_sha1": "48ea0c588e04043f4a30bc75a28b5a36af609f6e"
     },
     "gu/1159": {
       "label": "동작구",
@@ -400,8 +471,8 @@
       "file_url": "https://upload.wikimedia.org/wikipedia/commons/c/c6/Dongjak_Bridge1.jpg",
       "thumb_url_1280": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c6/Dongjak_Bridge1.jpg/1280px-Dongjak_Bridge1.jpg",
       "author": "Glabb",
-      "license": "Public domain",
-      "license_url": null,
+      "license": "CC BY-SA 3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
       "expected_size_kb": 138,
       "subject": "Dongjak Bridge over the Han River",
       "why": "Dongjak Bridge lands in Dongjak-gu and shares its name",
@@ -412,7 +483,11 @@
       "height": 750,
       "bytes": 171942,
       "thumb_bytes": 7204,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "908581690",
+      "webp_sha1": "6bbb2e8d0a277d4463a8caf40bb7aa2b3991071f",
+      "thumb_sha1": "2c729a42ac8a8921223c690abb3958ae80217259"
     },
     "gu/1162": {
       "label": "관악구",
@@ -422,7 +497,7 @@
       "thumb_url_1280": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/42/Seoul_National_University_20171026_164458.jpg/1280px-Seoul_National_University_20171026_164458.jpg",
       "author": "H. Y. Shin 000",
       "license": "CC0",
-      "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
       "expected_size_kb": 184,
       "subject": "Seoul National University entrance (2017)",
       "why": "SNU main gate is the defining landmark of Gwanak-gu",
@@ -433,7 +508,11 @@
       "height": 750,
       "bytes": 95032,
       "thumb_bytes": 4928,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1209804945",
+      "webp_sha1": "18b51b6d7d1a5770a67ea77fdcf121a0f5d5f378",
+      "thumb_sha1": "d597beea1936976369a4e2902f5fa175ae98a33e"
     },
     "gu/1165": {
       "label": "서초구",
@@ -442,8 +521,8 @@
       "file_url": "https://upload.wikimedia.org/wikipedia/commons/7/73/Han_River%2C_Banpo_Bridge_%2836%29.jpg",
       "thumb_url_1280": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/73/Han_River%2C_Banpo_Bridge_%2836%29.jpg/1280px-Han_River%2C_Banpo_Bridge_%2836%29.jpg",
       "author": "Bryan Dorrough",
-      "license": "Public domain",
-      "license_url": null,
+      "license": "CC BY 2.0",
+      "license_url": "https://creativecommons.org/licenses/by/2.0",
       "expected_size_kb": 164,
       "subject": "Banpo Bridge on the Han River",
       "why": "Banpo Bridge and Banpo Hangang Park lie on the Seocho-gu riverside",
@@ -454,7 +533,12 @@
       "height": 750,
       "bytes": 46444,
       "thumb_bytes": 4106,
-      "edited": "하단 22% 잘라냄(인물 제거)"
+      "edited": "아래 약 22~23%·양옆 약 8~9% 잘라 16:10, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1153527841",
+      "webp_sha1": "0284670f97cea3245daa921be9516e6793c1354b",
+      "thumb_sha1": "d3481fadeb97d93f1c29e90defeb29eb2ada9d9f",
+      "work_title": "Han River (36)"
     },
     "gu/1168": {
       "label": "강남구",
@@ -475,7 +559,11 @@
       "height": 750,
       "bytes": 174940,
       "thumb_bytes": 10538,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1267214043",
+      "webp_sha1": "f904c785bc913d2c6fd4a377f5f6a90cc7eb0b08",
+      "thumb_sha1": "cab9aee8370a765ca047fe71553b88a1e92486d6"
     },
     "gu/1171": {
       "label": "송파구",
@@ -496,7 +584,11 @@
       "height": 750,
       "bytes": 92982,
       "thumb_bytes": 4018,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1098133320",
+      "webp_sha1": "f0ebe0fb4a171d3ecaacfb1dd7015b0d4021253a",
+      "thumb_sha1": "320ef814a87ebe3f8929f5884cc84b6f2c4bd880"
     },
     "gu/1174": {
       "label": "강동구",
@@ -517,7 +609,11 @@
       "height": 750,
       "bytes": 191580,
       "thumb_bytes": 8214,
-      "edited": "16:10 가운데 맞춤 자르기, WebP 변환"
+      "edited": "16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환",
+      "checked_at": "2026-11-06",
+      "revision_id": "1052806346",
+      "webp_sha1": "5f0ceb6101ba282345d4848e135cc64f32738829",
+      "thumb_sha1": "9d10369d9a1cffa3d91e0b1e44bb14c801c6c971"
     },
     "video/seoul-loop": {
       "label": "서울 영상",

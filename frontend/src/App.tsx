@@ -5,7 +5,6 @@ import ConditionForm from './components/ConditionForm'
 import DataGuide from './components/DataGuide'
 import HealthStatus from './components/HealthStatus'
 import InputScreen from './components/InputScreen'
-import { PhotoCredits } from './components/Media'
 import Sheet from './components/Sheet'
 import type { MapDestination } from './components/SeoulMap'
 import Stage, { type ResultView } from './components/Stage'
@@ -26,6 +25,7 @@ import {
 import { focusOf, isWide, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
 import { sortAreas, type SortKey } from './lib/rank'
+import { CREDITS_PAGE } from './media/media'
 import { suggestRelaxations, type Suggestion } from './lib/relax'
 
 // 화면 전환은 URL이 아니라 메모리 상태다. 브라우저 뒤로 가기만 history 상태로 받는데,
@@ -355,10 +355,10 @@ export default function App({ client = mockClient }: Props) {
           {!client.isSample && <><span>과거 실거래 기반 추정 시세(관리비 별도)</span> · </>}
           <span>통근시간은 지하철 기준</span>
         </p>
-        <details className="photo-credits">
-          <summary>사진 출처</summary>
-          <PhotoCredits />
-        </details>
+        {/* 새 탭: 같은 탭으로 가면 메모리에만 있는 검색 결과를 잃는다. */}
+        <a className="text-button" href={CREDITS_PAGE} target="_blank" rel="noopener noreferrer">
+          사진 출처 <span className="sr-only">(새 탭에서 열림)</span>
+        </a>
         <button type="button" className="text-button" onClick={() => setSheet('guide')}>
           데이터 안내
         </button>

@@ -1,8 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GuPhoto, GuSlideshow } from './Media'
+import { DongPhoto, GuSlideshow } from './Media'
 
-const READY = { label: '관악구', downloaded: true, source_page: 'https://example.org', author: 'a', license: 'CC BY 4.0', license_url: null }
 const PHOTOS = [{ sgg5: '11620' }, { sgg5: '11650' }, { sgg5: '11680' }, { sgg5: '11710' }]
 
 afterEach(() => {
@@ -10,31 +9,23 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('GuPhoto', () => {
-  it('keeps a same-ratio gray slot when the gu has no photo (구로구 is excluded)', () => {
-    const { container } = render(<GuPhoto sgg5="11530" variant="thumb" />)
-    expect(container.querySelector('.media-ph')).toHaveAttribute('aria-hidden', 'true')
-    expect(container.querySelector('img')).toBeNull()
-  })
-
-  it('loads the webp with explicit size, and falls back to gray if it fails', () => {
-    const { container } = render(<GuPhoto sgg5="11620" variant="hero" credit={READY} />)
+describe('DongPhoto', () => {
+  it('loads the dong webp (960×600) lazily with an empty alt', () => {
+    const { container } = render(<DongPhoto admCd10="1162058500" />)
     const img = container.querySelector('img')!
-    expect(img).toHaveAttribute('src', '/media/gu/11620.webp')
-    expect(img).toHaveAttribute('width', '1200')
-    expect(img).toHaveAttribute('height', '750')
+    expect(img).toHaveAttribute('src', '/media/dong/1162058500.webp')
+    expect(img).toHaveAttribute('width', '960')
+    expect(img).toHaveAttribute('height', '600')
     expect(img).toHaveAttribute('loading', 'lazy')
+    expect(img).toHaveAttribute('decoding', 'async')
     expect(img).toHaveAttribute('alt', '')
     expect(img).toHaveAttribute('aria-hidden', 'true')
-    expect(img).toHaveAttribute('decoding', 'async')
-    fireEvent.error(img)
-    expect(container.querySelector('img')).toBeNull()
-    expect(container.querySelector('.media-ph')).not.toBeNull()
   })
 
-  it('uses the 240×150 thumbnail file for list items', () => {
-    const { container } = render(<GuPhoto sgg5="11620" variant="thumb" credit={READY} />)
-    expect(container.querySelector('img')).toHaveAttribute('src', '/media/gu/11620-thumb.webp')
+  it('removes itself when the file fails, so the silhouette under it stays visible', () => {
+    const { container } = render(<DongPhoto admCd10="1162058500" />)
+    fireEvent.error(container.querySelector('img')!)
+    expect(container).toBeEmptyDOMElement()
   })
 })
 
