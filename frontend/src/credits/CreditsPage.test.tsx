@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import creditsRaw from '../media/credits.json?raw'
 import CreditsPage from './CreditsPage'
-import type { MediaCredit } from './credits'
+import { workTitle, type MediaCredit } from './credits'
 
 const SLOTS = (JSON.parse(creditsRaw) as { slots: Record<string, MediaCredit> }).slots
 const DOWNLOADED = Object.entries(SLOTS).filter(([slot, c]) => c.downloaded && /^(gu|dong)\//.test(slot))
@@ -24,6 +24,19 @@ const DONG: Record<string, MediaCredit> = {
 }
 
 const items = () => screen.getAllByRole('listitem')
+
+describe('workTitle', () => {
+  it('reads the Commons file name from the source page, decoded', () => {
+    expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://commons.wikimedia.org/wiki/File:%EB%82%99%EC%84%B1%EB%8C%80_3%EC%B8%B5_%EC%84%9D%ED%83%91.jpg' })).toBe(
+      '낙성대 3층 석탑.jpg',
+    )
+  })
+
+  it('falls back to the recorded subject, then to 원본, for other sources', () => {
+    expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://www.example.go.kr/photo/1', subject: '종로 골목' })).toBe('종로 골목')
+    expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://www.example.go.kr/photo/1' })).toBe('원본')
+  })
+})
 
 describe('CreditsPage (사진 출처 페이지)', () => {
   it('has a Korean h1 and a link back to the app', () => {
@@ -50,7 +63,8 @@ describe('CreditsPage (사진 출처 페이지)', () => {
       expect(li).toHaveTextContent(c.author!)
       if (c.license_url) expect(within(li).getByRole('link', { name: c.license! })).toHaveAttribute('href', c.license_url)
       else expect(li).toHaveTextContent(c.license!)
-      expect(within(li).getByRole('link', { name: '원본' })).toHaveAttribute('href', c.source_page)
+      // 작품 제목(원본 파일 이름)이 원본으로 가는 링크다(CC BY 2.0·3.0은 제목을 적도록 한다).
+      expect(within(li).getByRole('link', { name: workTitle(c) })).toHaveAttribute('href', c.source_page)
       expect(li).toHaveTextContent(c.edited!)
       expect(li).toHaveTextContent(`확인 ${c.checked_at}`)
     }
