@@ -31,7 +31,9 @@
   --route-casing: rgb(17 24 39 / 0.35);
   --walk: #4b5563;
 
-  --radius-control: 12px;
+  /* 반경(결정 D6): 컨트롤 8px, 작은 꼬리표·지도 이름 알약 6px, 패널 16px. 완전한 원은 진짜 원(점·건물 핀·막대 끝)만. */
+  --radius-control: 8px;
+  --radius-tag: 6px;
   --radius-panel: 16px;
   --shadow-float: 0 1px 2px rgb(17 24 39 / 0.08), 0 8px 24px rgb(17 24 39 / 0.12);
   /* 움직임 토큰(lib/motion.ts의 MOTION과 같은 값). 날값을 쓰지 않는다. */
