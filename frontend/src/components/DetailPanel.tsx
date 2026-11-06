@@ -20,7 +20,8 @@ interface Props {
   isSample: boolean
   level: FocusLevel
   onPreview: (level: FocusLevel | null) => void
-  onLock: (level: FocusLevel) => void
+  // pressed: 위치 줄 단추를 눌렀다(Esc로 서울 전체로 돌아갈 때는 없음)
+  onLock: (level: FocusLevel, pressed?: boolean) => void
   onClose: () => void
   buildings: BuildingsState
   selectedBuildingId: string | null
@@ -82,7 +83,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
             onPointerLeave={() => onPreview(null)}
             onFocus={() => onPreview(lv)}
             onBlur={() => onPreview(null)}
-            onClick={() => onLock(lv)}
+            onClick={() => onLock(lv, true)}
           >
             <span className="where-tag" aria-hidden="true">
               {LEVEL_TAGS[lv]}
