@@ -50,6 +50,8 @@ def convert(src: Path, dest_dir: Path, adm: str, focus: tuple[float, float]) -> 
 
 
 def main() -> None:
+    # Windows 콘솔(cp949)은 줄표 등 일부 글자를 못 써서 멈춘다.
+    sys.stdout.reconfigure(encoding="utf-8")
     out, picks_path, dest_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     dest_dir.mkdir(parents=True, exist_ok=True)
     picks = json.loads(picks_path.read_text(encoding="utf-8"))

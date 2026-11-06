@@ -52,6 +52,8 @@ def sheet(out: Path, adm: str) -> None:
 
 
 def main() -> None:
+    # Windows 콘솔(cp949)은 일부 글자를 못 써서 멈춘다.
+    sys.stdout.reconfigure(encoding="utf-8")
     out = Path(sys.argv[1])
     adms = sys.argv[2:] or sorted(p.name for p in (out / "thumbs").iterdir())
     for adm in adms:
