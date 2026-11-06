@@ -74,7 +74,7 @@ h3 {
   margin: 0 auto 0 0;
   padding: 2px 10px;
   border: 1px solid var(--control);
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   font-size: 12px;
   font-weight: 600;
   line-height: 18px;
@@ -92,7 +92,7 @@ h3 {
   display: inline-flex;
   gap: 2px;
   padding: 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--bg);
 }
 
@@ -103,7 +103,7 @@ h3 {
   min-height: 40px;
   padding: 0 14px;
   border: 0;
-  border-radius: 999px;
+  border-radius: calc(var(--radius-control) - 4px);
   background: none;
   font-size: 13px;
   font-weight: 600;
@@ -183,7 +183,7 @@ h3 {
   min-height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--surface);
 }
 
@@ -209,7 +209,7 @@ h3 {
   align-items: center;
   min-height: 22px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   background: var(--bg);
   font-size: 12px;
   font-weight: 600;
@@ -388,7 +388,7 @@ fieldset {
   min-height: 44px;
   padding: 0 16px;
   border: 1px solid var(--control);
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   font-size: 14px;
   cursor: pointer;
   transition-property: background-color, border-color;
@@ -698,7 +698,7 @@ fieldset {
   min-height: 40px;
   padding: 0 16px 0 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   box-shadow: var(--shadow-float);
   font-size: 14px;
@@ -720,7 +720,7 @@ fieldset {
   margin-left: auto;
   min-height: 40px;
   padding: 0 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   box-shadow: var(--shadow-float);
 }
@@ -768,7 +768,7 @@ fieldset {
   min-height: 40px;
   padding: 0 32px 0 14px;
   font-size: 13px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   border-color: transparent;
   box-shadow: var(--shadow-float);
 }
@@ -1016,7 +1016,7 @@ fieldset {
   min-height: 28px;
   padding: 0 10px;
   border: 1.5px solid var(--ink);
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   background: var(--surface);
   box-shadow: var(--shadow-float);
   font-size: 12px;
@@ -1076,7 +1076,7 @@ fieldset {
   min-height: 28px;
   padding: 0 10px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   background: var(--surface);
   box-shadow: var(--shadow-float);
   font-size: 12px;
@@ -1091,6 +1091,8 @@ fieldset {
 
 /* 겹쳐서 접힌 핀: 작은 점(누르면 펼친다). 보이는 크기는 14px, 누르는 자리는 아래 ::after로 24px(점 간격 pins.ts DOT_SPACING과 같아 이웃 점과 겹치지 않는다). */
 .pin.is-dot {
+  /* 접힌 점·묶음 점은 원이다(.pin 알약 반경을 덮어쓴다). */
+  border-radius: 50%;
   width: 14px;
   min-height: 14px;
   height: 14px;
@@ -1135,7 +1137,7 @@ fieldset {
   min-height: 40px;
   padding: 0 14px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   box-shadow: var(--shadow-float);
   font-size: 13px;
@@ -1644,7 +1646,7 @@ fieldset {
   min-height: 44px;
   padding: 0 16px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   box-shadow: var(--shadow-float);
   font-size: 14px;
@@ -1829,7 +1831,7 @@ img.media {
   min-height: 40px;
   padding: 0 8px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: none;
   font-size: 13px;
   color: var(--muted);
@@ -1862,7 +1864,7 @@ img.media {
   left: 50%;
   bottom: calc(100% - 2px);
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   background: var(--ink);
   color: var(--on-ink);
   font-size: 12px;
