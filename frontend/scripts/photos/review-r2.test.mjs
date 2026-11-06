@@ -81,7 +81,7 @@ describe('R2-10 변경 표시와 apply가 만드는 항목', () => {
       title: 'File:낙성대 3층 석탑.jpg',
       page: {
         descriptionurl: 'https://commons.wikimedia.org/wiki/File:%EB%82%99%EC%84%B1%EB%8C%80_3%EC%B8%B5_%EC%84%9D%ED%83%91.jpg',
-        url: 'https://upload.wikimedia.org/wikipedia/commons/2/23/x.jpg?utm_source=commons.wikimedia.org',
+        url: 'https://upload.wikimedia.org/wikipedia/commons/2/23/%EB%82%99%EC%84%B1%EB%8C%80_3%EC%B8%B5_%EC%84%9D%ED%83%91.jpg?utm_source=commons.wikimedia.org',
       },
       verdict: pageVerdict({ meta: meta('CC0', { LicenseUrl: 'http://creativecommons.org/publicdomain/zero/1.0/deed.en' }), wikitext: '{{self|cc-zero}}' }),
       author: 'Obldo1',
@@ -92,7 +92,7 @@ describe('R2-10 변경 표시와 apply가 만드는 항목', () => {
       reviewer: 'claude 시각 확인',
       pick: {},
     })
-    expect(entry.file_url).toBe('https://upload.wikimedia.org/wikipedia/commons/2/23/x.jpg')
+    expect(entry.file_url).toBe('https://upload.wikimedia.org/wikipedia/commons/2/23/%EB%82%99%EC%84%B1%EB%8C%80_3%EC%B8%B5_%EC%84%9D%ED%83%91.jpg')
     const problems = checkCredits({
       slots: { [`dong/${adm}`]: entry },
       dongNames: new Map([[adm, '관악구 낙성대동']]),
