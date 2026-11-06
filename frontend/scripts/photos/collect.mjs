@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { arg, commons, dongs, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
 import { circleFor, inside } from './geo.mjs'
 import { licenceVerdict } from './license.mjs'
+import { authorOf } from './safe.mjs'
 
 const out = outsideRepo(arg('out'))
 const guList = (arg('gu') ?? '').split(',').filter(Boolean)
@@ -77,7 +78,7 @@ async function fileInfo(titles) {
       prop: 'imageinfo|info',
       iiprop: 'url|size|mime|sha1|extmetadata',
       iiurlwidth: '480',
-      iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Credit|Restrictions|DateTimeOriginal',
+      iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution|Credit|Restrictions|DateTimeOriginal',
     })
     pages.push(...(res.query?.pages ?? []))
     await sleep(150)
@@ -105,7 +106,7 @@ function toCandidate(page, sources) {
       sha1: ii.sha1,
       license: meta.LicenseShortName,
       license_url: meta.LicenseUrl || null,
-      author: plainText(meta.Artist),
+      author: authorOf(meta),
       credit: plainText(meta.Credit),
       restrictions: meta.Restrictions || null,
       date: plainText(meta.DateTimeOriginal) || null,
