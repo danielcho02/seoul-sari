@@ -11,6 +11,7 @@
     "test": "vitest run",
     "coverage": "vitest run --coverage",
     "check:bundle": "node scripts/check-bundle.mjs",
+    "check:credits": "node scripts/check-credits.mjs",
     "gen:api": "node scripts/gen-api.mjs"
   },
   "dependencies": {
