@@ -203,7 +203,7 @@ describe('results (personas on the mock API)', () => {
     expect(status()).toHaveTextContent('후보 12곳 중 10곳')
   })
 
-  it('opens the detail: gu photo with credit, four numbers, factors, data quality, collapsed 근거 and building slot', async () => {
+  it('opens the detail: silhouette without a dong photo, four numbers, factors, data quality, collapsed 근거 and building slot', async () => {
     const { user } = setup()
     await search(user, P1)
     await railItems()
@@ -211,8 +211,11 @@ describe('results (personas on the mock API)', () => {
 
     const detail = screen.getByRole('region', { name: '관악구 청룡동 상세' })
     expect(within(detail).getByRole('heading', { name: /청룡동/ })).toHaveFocus()
-    // 사용자 결정(2026-11-06): 사진 밑 문구는 두지 않는다. 저작자·라이선스는 화면 아래 "사진 출처" 목록에 있다.
+    // 사용자 결정(2026-11-06): 사진 밑 문구는 두지 않는다. 저작자·라이선스는 사진 출처 페이지에 있다.
     expect(detail.querySelector('figcaption')).toBeNull()
+    // 관악구 사진은 있지만 청룡동 사진은 없다. 구 사진으로 대신하지 않고 실루엣만 둔다.
+    expect(detail.querySelector('.detail-media img')).toBeNull()
+    expect(detail.querySelector('.detail-media .silhouette')).not.toBeNull()
     expect(detail).toHaveTextContent('월세52만')
     expect(detail).toHaveTextContent('보증금1,000만')
     expect(detail).toHaveTextContent('통근12분')
