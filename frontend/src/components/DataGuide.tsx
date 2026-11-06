@@ -11,7 +11,7 @@ export const SUBWAY_ATTRIBUTION =
 
 // 데이터 안내 모달의 내용. 결과 머리줄과 바닥글에서 연다.
 // 예시 데이터(isSample)일 때는 시세·통근 원자료 출처를 들지 않는다. 지어낸 숫자에 실제 출처를 붙이지 않기 위해서다.
-export default function DataGuide({ meta, isSample, creditFocus }: { meta: AreaMeta | null; isSample: boolean; creditFocus?: Parameters<typeof PhotoCredits>[0]['focus'] }) {
+export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; isSample: boolean }) {
   return (
     <dl className="guide">
       <div>
@@ -58,7 +58,7 @@ export default function DataGuide({ meta, isSample, creditFocus }: { meta: AreaM
         <dt>사진</dt>
         <dd>
           동이 아닌 구를 대표하는 사진입니다. 공개 라이선스 사진을 16:10으로 자르고 WebP로 바꿨습니다.
-          <PhotoCredits focus={creditFocus} />
+          <PhotoCredits />
         </dd>
       </div>
       <div>

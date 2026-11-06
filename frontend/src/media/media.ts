@@ -31,9 +31,6 @@ export const guCredit = (sgg5: string): MediaCredit | undefined => BY_SGG.get(sg
 
 export const hasGuPhoto = (sgg5: string) => !!guCredit(sgg5)?.downloaded
 
-// CC0·퍼블릭 도메인은 저작자를 밝힐 의무가 없다. 나머지(CC BY·BY-SA)는 사진 밑에 저작자를 두고, 라이선스·원본·손질 내역은 사진 출처 목록에 둔다.
-export const needsCredit = (c: MediaCredit) => c.license !== 'CC0' && c.license !== 'Public domain'
-
 export const guPhotoUrl = (sgg5: string, variant: 'hero' | 'thumb') =>
   `${import.meta.env.BASE_URL}media/gu/${sgg5}${variant === 'thumb' ? '-thumb' : ''}.webp`
 
