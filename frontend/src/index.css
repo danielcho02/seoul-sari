@@ -19,13 +19,14 @@
   --map-base: #e9ebee;
   --map-border: #ffffff;
   --gu-line: #9aa1ad;
-  /* 점수 5단계: 무채색(슬레이트) 한 색조, 밝음→어두움 = 낮음→높음. 노선 색과 겹치지 않는다.
-     dataviz validate_palette.js --ordinal --surface #e9ebee 통과(가장 밝은 단계 2.07:1). */
-  --scale-0: #9aa6b6;
-  --scale-1: #818d9f;
-  --scale-2: #697586;
-  --scale-3: #535f6f;
-  --scale-4: #3d4858;
+  /* 점수 3단계(그 검색 결과 안의 3분위): 파랑 한 색조, 밝음→어두움 = 낮음→높음. 점수 없는 동(회색)과 색조로도 갈린다.
+     노선은 얇고 흐리게 깔려 면 색과 헷갈리지 않는다. 이웃 단계 대비 1.81·1.84:1(전 회색 5단계는 1.36~1.39:1).
+     dataviz validate_palette.js --ordinal --mode light --surface #e9ebee 통과(가장 밝은 단계 2.50:1). */
+  --scale-0: #5598e7;
+  --scale-1: #256abf;
+  --scale-2: #104281;
+  /* 동 실루엣(목록·상세 그림)은 점수와 상관없는 회색. */
+  --silhouette: #697586;
   /* 경로: 탑승 구간 테두리(1px), 도보 점선 */
   --route-casing: rgb(17 24 39 / 0.35);
   --walk: #4b5563;
@@ -72,12 +73,12 @@
     --map-base: #2a2e34;
     --map-border: #0e1116;
     --gu-line: #4b5361;
-    /* 어두운 화면은 따로 고른 단계: 어두움→밝음 = 낮음→높음(--ordinal --surface #2a2e34 통과, 2.27:1). */
-    --scale-0: #5a6472;
-    --scale-1: #747e8c;
-    --scale-2: #8f99a7;
-    --scale-3: #acb5c3;
-    --scale-4: #cad2dd;
+    /* 어두운 화면은 같은 파랑에서 따로 고른 단계: 어두움→밝음 = 낮음→높음
+       (--ordinal --mode dark --surface #2a2e34 통과, 가장 어두운 단계 2.53:1, 이웃 1.81·1.94:1). */
+    --scale-0: #256abf;
+    --scale-1: #5598e7;
+    --scale-2: #b7d3f6;
+    --silhouette: #8f99a7;
     /* 1호선(#0052A4)은 어두운 바탕에서 3:1이 안 돼 밝은 테두리를 쓴다. */
     --route-casing: rgb(255 255 255 / 0.55);
     --walk: #d1d5db;

@@ -19,10 +19,38 @@ export const AMENITY_LABELS: Record<string, string> = {
 // D4=A: 가장 가까운 역이 1km 넘게 먼 동에 버스 안내를 붙인다(API의 far_from_station).
 export const isFarFromStation = (area: Area) => area.nearest_station.far_from_station
 
-// 점수 0~100을 다섯 단계로 나눈다(지도 색과 순위 배지가 같은 단계를 쓴다).
-export const scoreBucket = (score: number) => Math.max(0, Math.min(4, Math.floor(score / 20)))
+// 점수 색은 그 검색 결과 안에서 3단계(아래·가운데·위 3분의 1)다. 결과는 점수가 몰려 있어 0~100 절대 구간으로는
+// 단계 차이가 보이지 않았다(브라우저 QA U2, 결정 D5). 그래서 같은 색이 다른 검색에서는 다른 점수대일 수 있고, 범례에 그 검색의 범위를 적는다.
+export interface ScoreSteps {
+  // 가운데 단계와 위 단계가 시작하는 점수
+  cuts: [number, number]
+  // 단계별 [가장 낮은 점수, 가장 높은 점수]. 그 단계에 결과가 없으면 null.
+  ranges: ([number, number] | null)[]
+}
+
+export function scoreSteps(scores: number[]): ScoreSteps {
+  const sorted = [...scores].sort((a, b) => a - b)
+  const n = sorted.length
+  if (!n) return { cuts: [Infinity, Infinity], ranges: [null, null, null] }
+  const cuts: [number, number] = [sorted[Math.floor(n / 3)], sorted[Math.floor((2 * n) / 3)]]
+  const ranges: ([number, number] | null)[] = [null, null, null]
+  for (const s of sorted) {
+    const i = scoreStep(s, { cuts, ranges })
+    const r = ranges[i]
+    ranges[i] = r ? [r[0], s] : [s, s]
+  }
+  return { cuts, ranges }
+}
+
+export const scoreStep = (score: number, { cuts }: ScoreSteps) => (score >= cuts[1] ? 2 : score >= cuts[0] ? 1 : 0)
+
+// 범례 글자: 정수 점수 범위. 양 끝이 같은 정수면 하나만.
+export function stepLabel([lo, hi]: [number, number]) {
+  const [a, b] = [Math.round(lo), Math.round(hi)]
+  return a === b ? `${a}` : `${a}–${b}`
+}
 
 // 지도 색은 카카오 SDK에 문자열로 넘겨야 해서 CSS 변수 대신 상수로 둔다(index.css --scale-*의 밝은 화면 값과 같다).
 export const NEUTRAL_FILL = '#c3c8d0'
-export const SCORE_FILLS = ['#9aa6b6', '#818d9f', '#697586', '#535f6f', '#3d4858'] as const
-export const scoreFill = (score: number) => SCORE_FILLS[scoreBucket(score)]
+export const SCORE_FILLS = ['#5598e7', '#256abf', '#104281'] as const
+export const scoreFill = (score: number, steps: ScoreSteps) => SCORE_FILLS[scoreStep(score, steps)]
