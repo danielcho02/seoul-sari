@@ -235,7 +235,8 @@ describe('safe (내려받기 주소, 검수표 글자)', () => {
     expect(authorPlaceholder(real)).toBe(true)
     expect(authorPlaceholder('Korea.net / Korean Culture and Information Service (Kim Sunjoo)')).toBe(false)
     expect(authorOf({ Artist: '<a href="//commons.wikimedia.org/wiki/User:Glabb">Glabb</a>' })).toBe('Glabb')
-    expect(plainText('a &amp; b<br>c')).toBe('a & bc')
+    // 태그 자리는 빈칸(R3-09).
+    expect(plainText('a &amp; b<br>c')).toBe('a & b c')
   })
 
   it('escapes every HTML-significant character', () => {

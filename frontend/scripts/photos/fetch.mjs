@@ -9,7 +9,8 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ADM, arg, outsideRepo, sleep, TIMEOUT_MS, UA } from './common.mjs'
+import { ADM, arg, commons, outsideRepo, sleep, TIMEOUT_MS, UA } from './common.mjs'
+import { originalsAction } from './provenance.mjs'
 import { allowedDownload } from './safe.mjs'
 
 const TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/tiff': 'tif' }
@@ -71,20 +72,28 @@ if (mode === 'thumbs') {
     if (!pick) continue
     const recordPath = join(rawDir, `${adm}.json`)
     const record = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, 'utf8')) : null
-    if (record?.title === pick.title) continue
-    for (const f of readdirSync(rawDir).filter((f) => f.startsWith(`${adm}.`))) rmSync(join(rawDir, f))
     const c = candidatesOf(out, adm).find((x) => x.title === pick.title)
     if (!c) throw new Error(`${adm}: 후보 목록에 없는 파일 ${pick.title}`)
-    if (c.sources.includes('manual')) {
+    const removeOld = () => readdirSync(rawDir).filter((f) => f.startsWith(`${adm}.`)).forEach((f) => rmSync(join(rawDir, f)))
+    // 공공누리 후보는 Commons 파일이 아니므로 Commons에 묻기 전에 가른다.
+    const action = originalsAction({ candidate: c, record, pickTitle: pick.title })
+    if (action === 'skip') continue
+    if (action === 'manual') {
+      removeOld()
       console.error(`${adm}: 공공누리 후보는 받지 않음 — 원본 페이지에서 사람이 받아 raw/${adm}.<확장자>와 raw/${adm}.json을 둘 것`)
       continue
     }
-    if (!c.sha1) throw new Error(`${adm}: 후보에 sha1이 없음(collect.mjs --force로 다시 모을 것)`)
-    const { ext, buf } = await download(c.file_url, LIMIT.originals)
+    // 지금 Commons에 있는 파일의 sha1과 주소를 묻는다(후보 목록을 모은 뒤 같은 이름으로 다시 올라왔을 수 있다).
+    const live = (await commons({ action: 'query', titles: c.title, prop: 'imageinfo', iiprop: 'url|sha1' })).query.pages[0]?.imageinfo?.[0]
+    if (!live) throw new Error(`${adm}: Commons에서 파일 정보를 받지 못함(${c.title})`)
+    // 같은 파일이고 지금 sha1도 같으면 다시 받지 않는다.
+    if (record?.title === pick.title && record.sha1 === live.sha1) continue
+    removeOld()
+    const { ext, buf } = await download(live.url.split('?')[0], LIMIT.originals)
     const sha1 = createHash('sha1').update(buf).digest('hex')
-    if (sha1 !== c.sha1) throw new Error(`${adm}: 받은 파일의 sha1이 Commons와 다름(${pick.title})`)
+    if (sha1 !== live.sha1) throw new Error(`${adm}: 받은 파일의 sha1이 Commons와 다름(${pick.title})`)
     writeFileSync(join(rawDir, `${adm}.${ext}`), buf)
-    writeFileSync(recordPath, JSON.stringify({ title: c.title, file_url: c.file_url, sha1 }, null, 1))
+    writeFileSync(recordPath, JSON.stringify({ title: c.title, file_url: live.url.split('?')[0], sha1 }, null, 1))
     console.log(`${adm}: ${c.title} (${Math.round(buf.length / 1024)}KB)`)
     await sleep(300)
   }

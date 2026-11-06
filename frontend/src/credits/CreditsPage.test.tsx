@@ -36,6 +36,14 @@ describe('workTitle', () => {
     expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://www.example.go.kr/photo/1', subject: '종로 골목' })).toBe('종로 골목')
     expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://www.example.go.kr/photo/1' })).toBe('원본')
   })
+
+  it('uses the title the licensor gave (work_title, e.g. the Flickr title) before the Commons file name (R3-10)', () => {
+    expect(workTitle({ ...DONG['dong/1162058500'], work_title: 'Han River (36)' })).toBe('Han River (36)')
+  })
+
+  it('keeps the raw file name when the address has a broken % escape, instead of breaking the page (R1-16)', () => {
+    expect(workTitle({ ...DONG['dong/1162058500'], source_page: 'https://commons.wikimedia.org/wiki/File:100%_bad.jpg' })).toBe('100% bad.jpg')
+  })
 })
 
 describe('CreditsPage (사진 출처 페이지)', () => {
@@ -62,10 +70,11 @@ describe('CreditsPage (사진 출처 페이지)', () => {
       const thumb = slot.startsWith('gu/') ? `/media/gu/${c.sgg_cd5}-thumb.webp` : `/media/dong/${c.adm_cd10}-thumb.webp`
       expect(li.querySelector('img')).toHaveAttribute('src', thumb)
       expect(li).toHaveTextContent(c.author!)
-      if (c.license_url) expect(within(li).getByRole('link', { name: c.license! })).toHaveAttribute('href', c.license_url)
+      // 새 탭으로 열린다는 것은 화면 읽기 프로그램에만 알린다(R1-14).
+      if (c.license_url) expect(within(li).getByRole('link', { name: `${c.license} (새 탭에서 열림)` })).toHaveAttribute('href', c.license_url)
       else expect(li).toHaveTextContent(c.license!)
       // 작품 제목(원본 파일 이름)이 원본으로 가는 링크다(CC BY 2.0·3.0은 제목을 적도록 한다).
-      expect(within(li).getByRole('link', { name: workTitle(c) })).toHaveAttribute('href', c.source_page)
+      expect(within(li).getByRole('link', { name: `${workTitle(c)} (새 탭에서 열림)` })).toHaveAttribute('href', c.source_page)
       expect(li).toHaveTextContent(c.edited!)
       expect(li).toHaveTextContent(`확인 ${c.checked_at}`)
     }

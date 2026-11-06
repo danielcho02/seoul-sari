@@ -9,14 +9,14 @@ export function Credit({ credit: c }: { credit: MediaCredit }) {
       {c.author} ·{' '}
       {c.license_url ? (
         <a href={c.license_url} target="_blank" rel="noopener noreferrer">
-          {c.license}
+          {c.license} <span className="sr-only">(새 탭에서 열림)</span>
         </a>
       ) : (
         c.license
       )}{' '}
       ·{' '}
       <a href={c.source_page ?? undefined} target="_blank" rel="noopener noreferrer">
-        {workTitle(c)}
+        {workTitle(c)} <span className="sr-only">(새 탭에서 열림)</span>
       </a>
       {c.edited && <> · {c.edited}</>}
     </>
