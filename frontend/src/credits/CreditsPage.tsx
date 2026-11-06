@@ -1,5 +1,7 @@
 import { creditGroups, SLOTS, type MediaCredit, type Slots } from './credits'
 
+const HOME = import.meta.env.BASE_URL
+
 // 저작자 · 라이선스(링크) · 원본(링크) · 손질 내역.
 export function Credit({ credit: c }: { credit: MediaCredit }) {
   return (
@@ -25,7 +27,7 @@ export function Credit({ credit: c }: { credit: MediaCredit }) {
 export default function CreditsPage({ slots = SLOTS }: { slots?: Slots }) {
   return (
     <main className="credits-page">
-      <a className="credits-back" href={import.meta.env.BASE_URL}>
+      <a className="credits-back" href={HOME}>
         <span aria-hidden="true">←</span> 서울살이로 돌아가기
       </a>
       <h1>사진 출처</h1>

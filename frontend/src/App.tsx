@@ -25,6 +25,7 @@ import {
 import { focusOf, isWide, type FocusLevel, type MapFocus } from './lib/mapFocus'
 import { priorityLabel } from './lib/presets'
 import { sortAreas, type SortKey } from './lib/rank'
+import { CREDITS_PAGE } from './media/media'
 import { suggestRelaxations, type Suggestion } from './lib/relax'
 
 // 화면 전환은 URL이 아니라 메모리 상태다. 브라우저 뒤로 가기만 history 상태로 받는데,
@@ -354,7 +355,7 @@ export default function App({ client = mockClient }: Props) {
           {!client.isSample && <><span>과거 실거래 기반 추정 시세(관리비 별도)</span> · </>}
           <span>통근시간은 지하철 기준</span>
         </p>
-        <a className="text-button" href={`${import.meta.env.BASE_URL}credits.html`}>
+        <a className="text-button" href={CREDITS_PAGE}>
           사진 출처
         </a>
         <button type="button" className="text-button" onClick={() => setSheet('guide')}>
