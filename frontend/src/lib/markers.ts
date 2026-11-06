@@ -50,8 +50,9 @@ export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[],
   // 묶음이 생기면 동 알약에 "+n"이 붙는다. n은 동 핀 수보다 작으니 그 자릿수만큼 처음부터 자리를 잡아 두면 넓어져도 겹치지 않는다.
   const roomy = points.map((p) => ({ ...p, label: `${p.label} +${dongPins.length}` }))
   // 1위는 목적지 점을 덮어도 알약으로 남지만 건물 핀은 덮지 않는다(건물 핀과 겹쳐도 되는 것은 고른 동 알약뿐, #64 Q4).
+  // "+n"이 붙어 넓어질 자리까지 잰다(그려진 알약이 건물 핀을 덮지 않게). 덮으면 늘 알약인 맨 앞 핀이 없다(null).
   const top = roomy.find((p) => p.id === [...dongPins].sort((a, b) => a.area.rank - b.area.rank)[0]?.area.adm_cd10)
-  const lead = top && !buildingBoxes.some((b) => overlaps(b, pillBox(top))) ? top.id : undefined
+  const lead = top && !buildingBoxes.some((b) => overlaps(b, pillBox(top))) ? top.id : null
   const pills = layoutPins(roomy, pinned, obstacles, lead)
   const { hidden, extra } = stackDots(roomy, pills, obstacles, dongIds)
   const drawn = points.map((p) => (pills.has(p.id) && extra.get(p.id) ? { ...p, label: `${p.label} +${extra.get(p.id)}` } : p))

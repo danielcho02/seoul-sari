@@ -51,7 +51,7 @@ interface Props {
   onClearZoom: () => void
   onCloseDetail: () => void
   onPreviewLevel: (level: FocusLevel | null) => void
-  onLockLevel: (level: FocusLevel) => void
+  onLockLevel: (level: FocusLevel, pressed?: boolean) => void
   onRetry: () => void
   onApply: (suggestion: Suggestion) => void
   // 동 상세의 건물 후보(결과 동 전체를 한 요청으로 받은 상태)
