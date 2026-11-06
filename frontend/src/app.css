@@ -862,14 +862,6 @@ fieldset {
   fill: var(--scale-2);
 }
 
-.s3 {
-  fill: var(--scale-3);
-}
-
-.s4 {
-  fill: var(--scale-4);
-}
-
 .dong-focus {
   stroke: var(--text);
   stroke-width: 1;
@@ -1185,10 +1177,18 @@ fieldset {
 
 .ramp {
   display: flex;
-  gap: 2px;
+  gap: 8px;
 }
 
-.ramp span {
+/* 단계마다 색 칸과 그 검색의 점수 범위(결정 D5). */
+.ramp-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ramp-step > span {
   width: 16px;
   height: 8px;
   border-radius: 2px;
@@ -1204,14 +1204,6 @@ fieldset {
 
 .ramp .s2 {
   background: var(--scale-2);
-}
-
-.ramp .s3 {
-  background: var(--scale-3);
-}
-
-.ramp .s4 {
-  background: var(--scale-4);
 }
 
 .legend-route {
@@ -1722,7 +1714,7 @@ img.media {
 }
 
 .silhouette path {
-  fill: var(--scale-2);
+  fill: var(--silhouette);
   stroke: var(--surface);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;

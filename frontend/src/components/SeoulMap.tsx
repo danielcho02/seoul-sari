@@ -4,7 +4,7 @@ import { useDongMap } from '../hooks/useDongMap'
 import { useMapCamera } from '../hooks/useMapCamera'
 import { useReducedMotion } from '../hooks/useMotion'
 import { useSubway } from '../hooks/useSubway'
-import { scoreBucket } from '../lib/format'
+import { scoreStep, scoreSteps, stepLabel, type ScoreSteps } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
 import { fitToSafeArea, focusBox, focusCodes, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
 import type { BuildingPin } from '../lib/buildings'
@@ -114,6 +114,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   const unit = size.w && size.h ? quantize(1 / Math.min(size.w / vb[2], size.h / vb[3])) : 1
   const city = vb[2] >= map.width * CITY_ZOOM
   const scores = useMemo(() => new Map(areas.map((a) => [a.adm_cd10, a.score])), [areas])
+  const steps = useMemo(() => scoreSteps(areas.map((a) => a.score)), [areas])
   const bright = focusCodes(map, target)
   const highlight = [...new Set([...bright, selectedId, hoveredId])].filter((c): c is string => !!c && map.byCode.has(c))
   // 덮이는 가장자리 밖·화면 밖 핀은 빼고, 겹치는 핀은 순위가 낮은 쪽을 점으로 접는다.
@@ -189,13 +190,13 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         )}
         {/* 다각형은 마우스 보조 수단이다. 키보드는 아래 핀 버튼으로 같은 일을 한다. */}
         <g className="dongs" onClick={handleClick} onPointerOver={handleOver} onPointerLeave={() => onHover(null)}>
-          <DongLayer shapes={map.shapes} scores={scores} />
+          <DongLayer shapes={map.shapes} scores={scores} steps={steps} />
         </g>
         <g className="dong-focus-layer" aria-hidden="true">
           {highlight.map((code) => {
             const s = map.byCode.get(code)!
             const score = scores.get(code)
-            const tone = score === undefined ? '' : ` s${scoreBucket(score)}`
+            const tone = score === undefined ? '' : ` s${scoreStep(score, steps)}`
             return <path key={code} className={`dong-focus${tone}${code === selectedId ? ' is-selected' : ''}`} d={s.d} />
           })}
         </g>
@@ -274,15 +275,23 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
               </li>
             </ul>
           )}
-          <p className="legend-score">
-            <span>점수 낮음</span>
-            <span className="ramp" aria-hidden="true">
-              {[0, 1, 2, 3, 4].map((i) => (
-                <span key={i} className={`s${i}`} />
-              ))}
-            </span>
-            <span>높음</span>
-          </p>
+          {steps.ranges.some(Boolean) && (
+            // 이 검색 결과 안의 3단계와 각 단계의 점수 범위(결정 D5: 같은 색이 검색마다 다른 점수대일 수 있다).
+            <p className="legend-score">
+              <span>점수</span>
+              <span className="ramp">
+                {steps.ranges.map(
+                  (r, i) =>
+                    r && (
+                      <span key={i} className="ramp-step">
+                        <span className={`s${i}`} aria-hidden="true" />
+                        {stepLabel(r)}
+                      </span>
+                    ),
+                )}
+              </span>
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -290,13 +299,13 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
 }
 
 // 427개 경로는 결과가 바뀔 때만 다시 그린다(hover·확대 때는 그대로).
-const DongLayer = memo(function DongLayer({ shapes, scores }: { shapes: DongShape[]; scores: Map<string, number> }) {
+const DongLayer = memo(function DongLayer({ shapes, scores, steps }: { shapes: DongShape[]; scores: Map<string, number>; steps: ScoreSteps }) {
   return shapes.map((s) => {
     const score = scores.get(s.code)
     return (
       <path
         key={s.code}
-        className={score === undefined ? 'dong' : `dong s${scoreBucket(score)}`}
+        className={score === undefined ? 'dong' : `dong s${scoreStep(score, steps)}`}
         d={s.d}
         data-code={s.code}
         data-score={score}

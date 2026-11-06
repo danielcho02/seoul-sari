@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DongFeature } from '../lib/geo'
-import { NEUTRAL_FILL, SCORE_FILLS, scoreFill } from '../lib/format'
+import { NEUTRAL_FILL, SCORE_FILLS, scoreFill, scoreSteps, stepLabel, type ScoreSteps } from '../lib/format'
 import { useBuildingOverlays, type DrawnMap } from '../hooks/useBuildingOverlays'
 import { kakaoJsKey, loadKakao, type KakaoMap, type KakaoPolygon, type KakaoSdk } from '../lib/kakao'
 import SeoulMap, { type MapProps } from './SeoulMap'
@@ -62,7 +62,7 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, select
       <div ref={container} className="map-canvas" />
       {status === 'loading' && <p className="map-note">지도를 불러오는 중…</p>}
       {status === 'failed' && <p className="map-note">지도를 불러오지 못했습니다. 아래 목록은 그대로 쓸 수 있습니다.</p>}
-      <ScoreLegend />
+      <ScoreLegend steps={scoreSteps(areas.map((a) => a.score))} />
     </section>
   )
 }
@@ -70,12 +70,13 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, select
 // 추천 동은 점수 색, 고른 동은 굵은 테두리로 칠한다.
 function paintDongs(polygons: Map<string, KakaoPolygon[]>, areas: Props['areas'], selectedId: string | null) {
   const scores = new Map(areas.map((a) => [a.adm_cd10, a.score]))
+  const steps = scoreSteps(areas.map((a) => a.score))
   for (const [cd, parts] of polygons) {
     const score = scores.get(cd)
     const selected = cd === selectedId
     for (const p of parts)
       p.setOptions({
-        fillColor: score === undefined ? NEUTRAL_FILL : scoreFill(score),
+        fillColor: score === undefined ? NEUTRAL_FILL : scoreFill(score, steps),
         fillOpacity: score === undefined ? 0.25 : 0.75,
         strokeColor: selected ? '#1d1b16' : '#8a8273',
         strokeWeight: selected ? 3 : 1,
@@ -114,15 +115,19 @@ function drawDongs(
   return map
 }
 
-function ScoreLegend() {
+// 이 검색 결과 안의 3단계와 각 단계의 점수 범위(SVG 지도 범례와 같은 단계, 결정 D5).
+function ScoreLegend({ steps }: { steps: ScoreSteps }) {
   return (
     <ul className="legend" aria-label="점수 색 구분">
-      {SCORE_FILLS.map((color, i) => (
-        <li key={color}>
-          <span className="swatch" style={{ background: color }} aria-hidden="true" />
-          {i * 20}~{i === 4 ? 100 : i * 20 + 19}점
-        </li>
-      ))}
+      {steps.ranges.map(
+        (r, i) =>
+          r && (
+            <li key={SCORE_FILLS[i]}>
+              <span className="swatch" style={{ background: SCORE_FILLS[i] }} aria-hidden="true" />
+              {stepLabel(r)}점
+            </li>
+          ),
+      )}
       <li>
         <span className="swatch" style={{ background: NEUTRAL_FILL }} aria-hidden="true" />
         추천 밖
