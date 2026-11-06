@@ -86,6 +86,10 @@ export function fitToSafeArea([x, y, w, h]: Box, size: { w: number; h: number },
   return [x - inset.left / s - (freeW / s - w) / 2, y - inset.top / s - (freeH / s - h) / 2, size.w / s, size.h / s]
 }
 
+// 넓은 화면(목록과 지도를 함께 보는 배치, app.css의 1024px 기준)인지. 좁은 화면은 목록·지도 중 하나만 보인다.
+const WIDE_QUERY = '(min-width: 1024px)'
+export const isWide = () => typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
+
 // 지도 위에 뜬 것들이 덮는 가장자리(px). 데스크톱: 위 요약 줄·제목·정렬(136), 아래 순위 띠와 범례(200), 열린 상세 패널(오른쪽 420).
 // 모바일: 지도 칸 안에는 위의 "전체 보기"와 아래 범례만 뜬다. 아래 가장자리는 범례(약 56px)까지 덮인 것으로 본다.
 // level을 주면 그 단계에 맞출 때 쓰는 여백이다: '서울' 단계는 도시 전체를 크게 보이는 것이 먼저라 위아래 막대 밑까지 쓴다

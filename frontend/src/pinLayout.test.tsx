@@ -121,6 +121,17 @@ describe('pin layout at a distance', () => {
   })
 })
 
+describe('the top pick on the first view (browser QA F1)', () => {
+  it('gives rank 1 its own pill even when it sits beside the destination', async () => {
+    // 브라우저 QA(1280×800, 지도 칸 1246×658): 목적지 알약이 먼저 자리를 잡아 1위 낙성대동이 다른 동의 "외 1곳"에 묶였다.
+    frameSize = { width: 1246, height: 658 }
+    const user = userEvent.setup()
+    await searchWide(user)
+    const top = within(screen.getByRole('list', { name: '지도 핀' })).getByRole('button', { name: /^1위 / })
+    expect(top).not.toHaveClass('is-dot')
+  })
+})
+
 describe('station labels under the pins (QA Q5)', () => {
   it('drops a station name that a pin covers and keeps the open ones', async () => {
     const user = userEvent.setup()
@@ -129,7 +140,11 @@ describe('station labels under the pins (QA Q5)', () => {
     await user.click(rail[0])
     await screen.findByRole('list', { name: '건물 후보 목록' })
     // 이 보기에서는 핀이 낙성대역 이름표를 덮는다. 덮는 자리를 지도에서 StationLabels로 넘기지 않으면 둘 다 보인다.
-    const labels = Array.from(document.querySelectorAll('.station-label'), (t) => t.textContent)
-    expect(labels).toEqual(['서울대입구'])
+    // 목적지 점은 알약만 피하고 역 이름표는 지우지 않는다(목적지 이름이 가려질 때도 그 역 이름은 남는다).
+    const labels = () => Array.from(document.querySelectorAll('.station-label'), (t) => t.textContent)
+    expect(labels()).toEqual(['서울대입구'])
+    // 역 단계로 더 가까이 가면 두 이름표 모두 빈 자리에 있어 남는다. 덮는 자리를 지도 좌표로 바꾸지 않으면(/ px) 하나가 빠진다.
+    await user.click(where(3))
+    expect(labels()).toEqual(['낙성대', '서울대입구'])
   })
 })

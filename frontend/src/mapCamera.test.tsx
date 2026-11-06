@@ -119,5 +119,7 @@ describe('map camera in the app', () => {
     await user.click(within(screen.getByRole('group', { name: '지도 범위' })).getByRole('button', { name: /서울특별시/ }))
     // 지도 전체 폭(지도 좌표 약 1000)이 화면 폭 1000px의 절반 넘게 그려진다.
     expect(1000 / viewBox()[2]).toBeGreaterThan(0.5)
+    // 넓은 화면은 목록과 지도를 함께 보므로 위치 줄이 보기를 바꾸지 않는다(브라우저 QA F2는 좁은 화면만).
+    expect(screen.getByRole('main')).toHaveClass('view-list')
   })
 })
