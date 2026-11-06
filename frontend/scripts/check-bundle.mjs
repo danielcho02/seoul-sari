@@ -50,8 +50,14 @@ for (const file of files(dist)) {
   for (const [name, value] of secrets) if (text.includes(Buffer.from(value, 'utf8').toString('latin1'))) problems.push(`${where}: ${name} 값`)
 }
 
+// 3) 앱(index.html)이 받는 JS에 사진 출처 전체(credits.json)가 섞이지 않았는지. 출처는 credits.html만 읽는다.
+// shortcut: index.html의 script·modulepreload만 본다. 앱에 동적 import 조각이 생기면 그 조각도 따라가야 한다.
+const appScripts = [...readFileSync(join(dist, 'index.html'), 'utf8').matchAll(/(?:src|href)="\/?([^"]+\.js)"/g)].map((m) => m[1])
+for (const script of appScripts)
+  if (readFileSync(join(dist, script), 'utf8').includes('source_page')) problems.push(`${script}: 앱 번들에 사진 출처 전체(credits.json)`)
+
 if (problems.length) {
-  console.error(`번들에서 비공개 값이 발견되었습니다:\n- ${problems.join('\n- ')}`)
+  console.error(`번들 검사 실패:\n- ${problems.join('\n- ')}`)
   process.exit(1)
 }
 const checked = new Set(secrets.map(([n]) => n)).size
