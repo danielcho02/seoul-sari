@@ -14,6 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path'
 import { ADM, arg, commons, CREDITS, DONG_DIR, dongs, outsideRepo, sleep } from './common.mjs'
 import { licenceTemplates, pageVerdict, templatesOf } from './license.mjs'
+import { creditEntry } from './entry.mjs'
 import { stagedProblem } from './provenance.mjs'
 import { authorOf, authorPlaceholder, seoulDate } from './safe.mjs'
 
@@ -32,26 +33,21 @@ async function reread(title) {
     action: 'query',
     titles: title,
     redirects: '1',
-    prop: 'imageinfo|revisions|templates',
+    prop: 'imageinfo|revisions|templates|categories',
     iiprop: 'url|sha1|extmetadata',
     iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution',
     rvprop: 'content|ids',
     rvslots: 'main',
     tlnamespace: '10',
     tllimit: 'max',
+    cllimit: 'max',
   })
   const page = res.query.pages[0]
   if (page.missing) return { problem: '파일이 지워졌음' }
   // 넘겨주기를 따라갔거나 제목이 다르면 이름이 바뀐 것이다. 새 이름으로 다시 모아 사람이 보게 한다.
   if (page.title !== title) return { problem: `파일 이름이 바뀜(${title} → ${page.title}) — 새 이름으로 다시 모을 것` }
   const meta = Object.fromEntries(Object.entries(page.imageinfo[0].extmetadata ?? {}).map(([k, v]) => [k, String(v.value ?? '')]))
-  return { page, meta, wikitext: page.revisions[0].slots.main.content, revid: page.revisions[0].revid, transcluded: (page.templates ?? []).map((t) => t.title) }
-}
-
-// 실제로 한 손질만 적는다: 원본이 이미 16:10이면 자르지 않았고, 자른 가로가 960이면 줄이지 않았다.
-function editsOf({ focus: [fx, fy], crop, source }) {
-  const cut = !source || crop[0] !== source[0] || crop[1] !== source[1]
-  return [cut && `16:10 ${fx === 0.5 && fy === 0.5 ? '가운데 맞춤 ' : ''}자르기`, crop[0] > 960 && '960×600 축소', 'WebP 변환'].filter(Boolean).join(', ')
+  return { page, meta, wikitext: page.revisions[0].slots.main.content, revid: page.revisions[0].revid, transcluded: (page.templates ?? []).map((t) => t.title), categories: (page.categories ?? []).map((t) => t.title) }
 }
 
 const credits = JSON.parse(readFileSync(CREDITS, 'utf8'))
@@ -73,8 +69,8 @@ async function applyOne(adm, pick) {
   if (before) return before
   const r = await reread(c.title)
   if (r.problem) return r.problem
-  const { page, meta, wikitext, revid, transcluded } = r
-  const verdict = pageVerdict({ meta, wikitext, pick, transcluded })
+  const { page, meta, wikitext, revid, transcluded, categories } = r
+  const verdict = pageVerdict({ meta, wikitext, pick, transcluded, categories })
   const shown = templatesOf(wikitext).filter((t) => REVIEW_TEMPLATE.test(t))
   writeFileSync(
     join(out, 'recheck', `${adm}.json`),
@@ -88,26 +84,20 @@ async function applyOne(adm, pick) {
 
   copyFileSync(staged.hero, join(DONG_DIR, `${adm}.webp`))
   copyFileSync(staged.thumb, join(DONG_DIR, `${adm}-thumb.webp`))
-  credits.slots[`dong/${adm}`] = {
-    label: NAMES.get(adm),
-    downloaded: true,
-    adm_cd10: adm,
-    source_page: page.imageinfo[0].descriptionurl,
-    // Commons가 붙이는 추적용 ?utm_… 꼬리는 뗀다.
-    file_url: page.imageinfo[0].url.split('?')[0],
-    file_sha1: converted.raw_sha1,
-    webp_sha1: sha1(join(DONG_DIR, `${adm}.webp`)),
-    thumb_sha1: sha1(join(DONG_DIR, `${adm}-thumb.webp`)),
+  credits.slots[`dong/${adm}`] = creditEntry({
+    adm,
+    name: NAMES.get(adm),
+    title: c.title,
+    page: page.imageinfo[0],
+    verdict,
     author,
-    license: verdict.licence,
-    license_url: verdict.licenceUrl,
-    subject: c.title.replace(/^File:/, ''),
-    edited: editsOf(converted),
-    revision_id: String(revid),
-    checked_at: date,
+    converted,
+    webp: { hero: sha1(join(DONG_DIR, `${adm}.webp`)), thumb: sha1(join(DONG_DIR, `${adm}-thumb.webp`)) },
+    revid,
+    date,
     reviewer,
-    ...(pick.flickr_checked ? { flickr_checked: pick.flickr_checked } : {}),
-  }
+    pick,
+  })
   saveCredits()
   return null
 }

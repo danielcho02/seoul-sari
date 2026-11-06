@@ -7,12 +7,18 @@ const NC = /\bnc\b|non[-\s]?commercial|비영리|상업적?\s*이용\s*금지/i
 const ND = /\bnd\b|no[-\s]?deriv|변경\s*금지/i
 const KOGL = /kogl|공공누리/i
 // "KOGL Type 1, 2"처럼 유형을 늘어놓은 경우도 모두 센다.
-const KOGL_TYPE_LISTS = [/(?:type|제)\s*((?:[1-4]\s*[,·/]?\s*)+)/gi, /([1-4])\s*유형/g]
+// 구분자는 , · / ; 를 받는다. 네 자리 연도(2021 등)는 유형으로 세지 않는다.
+const KOGL_TYPE_LISTS = [/(?:type|제)\s*((?:[1-4]\s*[,·/;]?\s*)+)/gi, /([1-4])\s*유형/g]
+const YEAR = /\b(?:19|20)\d{2}\b/g
 // 미국에서만 퍼블릭 도메인인 표시(PD-US…, PD-USGov…, PD-1996). PD-user(작성자 본인의 공개)는 들지 않는다.
 const US_ONLY = /^(?:PD-US(?:Gov|[-\s]|$)|PD-1996\b|PD-1923\b|PD-NASA\b|PD-ineligible-USonly\b|PD-Pre19\d\d\b|public domain in the us\b)/i
 // 찍힌 대상(건물·미술품)의 퍼블릭 도메인 표시. 사진 자체의 라이선스가 아니다.
 const SUBJECT_PD = /^(?:PD-structure|PD-Art|FoP)\b/i
-const US_ONLY_TEMPLATE = /(?:\{\{|\|)\s*PD-(?:US(?:Gov|[-|}\s])|1996\b|1923\b|NASA\b|ineligible-USonly\b|Pre19\d\d\b)/i
+const US_ONLY_TEMPLATE = /(?:\{\{|\|)\s*PD-(?:US(?:Gov|only\b|[-|}\s])|1996\b|1923\b|NASA\b|ineligible-USonly\b|Pre19\d\d\b)/i
+// 찍힌 대상 쪽 라이선스 틀(건물·미술품·표지판·로고·간단한 글자). 이 틀이 있으면 사진의 라이선스는 사람이 읽어 정한다.
+const SUBJECT_TEMPLATE = /Licensed-FoP|Licensed-PD-Art|Licensed-TOO|\{\{\s*(?:PD-structure|FoP-|PD-trivial|PD-textlogo|PD-text logo|PD-ineligible(?!-USonly))/i
+// 저작권 침해·분쟁·삭제 요청 분류.
+const BLOCKED_CATEGORY = /^Category:(?:Copyright violations|Items with disputed copyright information|Deletion requests|Candidates for speedy deletion|Unfree Flickr files)/i
 // 미국 PD 틀 옆에 다른 나라 PD 틀이 함께 있는지(이유 문구를 정확히 하려고).
 const OTHER_PD_TEMPLATE = /\{\{\s*PD-(?!US|1996|1923|NASA|ineligible|Pre19)[A-Za-z]/i
 // Korea.net(대한민국 정부 Flickr) 사진: 틀이 없어도 계정 주소나 설명란 공지로 알아본다.
@@ -20,7 +26,7 @@ const KOREA_NET =
   /\{\{\s*Korea\.net|flickr\.com\/(?:photos|people)\/(?:koreanet|42438955@N05)|official Republic of Korea photograph|official Flickr account of the Republic of Korea|대한민국정부 사진/i
 // 삭제 요청·출처 없음·허가 없음 틀(출처 불명으로 본다).
 // 별칭(SD, OTRS pending, No license)도 넣고, 넘겨주기로 풀린 실제 틀 이름(transcluded)에도 같은 규칙을 쓴다.
-const DELETION = /\{\{\s*(?:no source since|no permission since|no license since|no license|dw no source since|delete|speedydelete|speedy delete|sd|copyvio|nsd|npd|nld|permission pending|otrs pending)(?:\/[a-z-]+)?\s*[|}]/i
+const DELETION = /\{\{\s*(?:no source since|no permission since|no license since|no license|dw no source since|delete|speedydelete|speedy delete|sd|copyvio|nsd|npd|nld|permission pending|otrs pending|wrong license|disputed|unfree flickr file)(?:\/[a-z-]+)?\s*[|}]/i
 const FROM_FLICKR = /flickr\.com|flic\.kr|\[\[(?:w:|wikipedia:)?flickr|\{\{\s*(?:flickrreview|flickreviewr|licen[cs]e ?review|user:flickr upload bot)/i
 const FREE = [/^cc0\b/i, /^(public domain|pd\b|pd-)/i, /^cc[- ]by(-sa)?[- ]\d/i]
 
@@ -33,7 +39,8 @@ export function licenceVerdict({ shortName, license, usageTerms } = {}) {
   if (ND.test(all)) return { ok: false, reason: 'ND(변경 금지)' }
   const name = fields[0] ?? ''
   if (KOGL.test(all)) {
-    const types = new Set(KOGL_TYPE_LISTS.flatMap((re) => [...all.matchAll(re)].flatMap((m) => m[1].match(/[1-4]/g) ?? [])))
+    const noYears = all.replace(YEAR, '')
+    const types = new Set(KOGL_TYPE_LISTS.flatMap((re) => [...noYears.matchAll(re)].flatMap((m) => m[1].match(/[1-4]/g) ?? [])))
     if (types.size === 1 && types.has('1')) return { ok: true, licence: '공공누리 제1유형' }
     return { ok: false, reason: types.size ? `공공누리 ${[...types].join('·')}유형` : '공공누리 유형 불명' }
   }
@@ -94,10 +101,14 @@ export function licenceUrlOf(licence) {
 // pick: picks.json의 그 동 항목(license: 사람이 원본 페이지에서 읽은 사진 라이선스, flickr_checked: Flickr 원 라이선스 확인 내용).
 // 통과하면 notes에 사람이 볼 경고(파노라마의 자유 등)를 담는다.
 // transcluded: Commons API prop=templates가 돌려준 틀 이름(넘겨주기가 풀린 실제 틀, "Template:…").
-export function pageVerdict({ meta = {}, wikitext = '', pick = {}, transcluded = [] }) {
+// categories: Commons API prop=categories가 돌려준 분류 이름("Category:…").
+export function pageVerdict({ meta = {}, wikitext = '', pick = {}, transcluded = [], categories = [] }) {
   const no = (reason) => ({ ok: false, reason })
   // 파일 이름이 바뀌어 넘겨주기만 남은 페이지는 판정하지 않는다(대상 파일의 메타데이터만 보게 된다).
-  if (/^s*#REDIRECT/i.test(wikitext)) return no('넘겨주기 페이지(파일 이름이 바뀜) — 새 이름으로 다시 모을 것')
+  if (/^\s*#REDIRECT/i.test(wikitext)) return no('넘겨주기 페이지(파일 이름이 바뀜) — 새 이름으로 다시 모을 것')
+  // 저작권 침해·저작권 분쟁·삭제 요청 분류에 든 파일은 쓰지 않는다(틀 이름이 무엇이든 분류로 잡는다).
+  const blocked = categories.find((c) => BLOCKED_CATEGORY.test(c))
+  if (blocked) return no(`문제 분류에 들어 있음: ${blocked}`)
   // 위키텍스트 + 실제로 쓰인 틀 이름. 별칭·넘겨주기 틀도 규칙에 걸리게 한다.
   const text = `${wikitext}
 ${transcluded.map((t) => `{{${t.replace(/^Template:/i, '')}}}`).join('')}`
@@ -112,14 +123,16 @@ ${transcluded.map((t) => `{{${t.replace(/^Template:/i, '')}}}`).join('')}`
   if (KOREA_NET.test(text))
     return no('Korea.net(대한민국 정부 Flickr) 사진: 설명란의 보도·공익 목적 한정·변경 금지 공지와 함께 있음 — 사용자 결정 전에는 쓰지 않음')
   // 건물·조각 같은 찍힌 대상이 퍼블릭 도메인이어도 사진 자체의 라이선스는 따로 있다. 그때 LicenseShortName은 대상 쪽을 보여 준다.
-  const subjectLicensed = /Licensed-FoP|Licensed-PD-Art|\{\{\s*PD-structure|\{\{\s*FoP-/i.test(text)
+  // 표지판·로고·간단한 글자처럼 저작권이 없는 대상에도 PD 틀이 붙는다(PD-trivial, PD-textlogo, PD-ineligible, Licensed-TOO).
+  const subjectLicensed = SUBJECT_TEMPLATE.test(text)
+  // 페이지의 라이선스 틀 이름(또는 {{self|…}}·{{Licensed-…|…}}의 값).
+  const codes = licences.flatMap((t) => {
+    const { name, positional } = parts(t)
+    return name === 'self' || name.startsWith('licensed-') ? positional.map((p) => p.toLowerCase()) : [name]
+  })
   let shortName = meta.LicenseShortName ?? ''
   if (pick.license) {
-    // 사람이 적은 사진 라이선스는 라이선스 틀 이름(또는 {{self|…}}의 값)과 정확히 같아야 한다. 대상 쪽 PD는 받지 않는다.
-    const codes = licences.flatMap((t) => {
-      const { name, positional } = parts(t)
-      return name === 'self' || name.startsWith('licensed-') ? positional.map((p) => p.toLowerCase()) : [name]
-    })
+    // 사람이 적은 사진 라이선스는 라이선스 틀 이름과 정확히 같아야 한다. 대상 쪽 PD는 받지 않는다.
     const aliases = /^cc0/i.test(pick.license) ? ['cc0', 'cc-zero'] : [toCode(pick.license)]
     if (subjectLicensed && /^(public domain|pd)\b/i.test(pick.license)) return no('찍힌 대상의 퍼블릭 도메인을 사진 라이선스로 적을 수 없음')
     if (!aliases.some((a) => codes.includes(a))) return no(`원본 페이지에 ${pick.license} 틀이 없음`)
@@ -129,6 +142,9 @@ ${transcluded.map((t) => `{{${t.replace(/^Template:/i, '')}}}`).join('')}`
   }
   const v = pick.license ? licenceVerdict({ shortName }) : licenceVerdict({ shortName, license: meta.License, usageTerms: meta.UsageTerms })
   if (!v.ok) return v
+  // 퍼블릭 도메인으로 나왔는데 페이지에 표시가 필요한 라이선스 틀(CC BY 계열·공공누리)도 있으면, PD가 대상 쪽일 수 있다. 사람이 정한다.
+  if (!pick.license && /^(public domain|pd)\b/i.test(v.licence) && codes.some((c) => /^(cc-by|kogl)/.test(c)))
+    return no('퍼블릭 도메인으로 나오지만 페이지에 표시가 필요한 라이선스 틀도 있음 — 원본 페이지를 읽고 picks에 license를 적을 것')
   const fromFlickr = FROM_FLICKR.test(text)
   if (fromFlickr && !pick.flickr_checked) {
     if (!flickrReviewed(wikitext))
@@ -142,5 +158,7 @@ ${transcluded.map((t) => `{{${t.replace(/^Template:/i, '')}}}`).join('')}`
   }
   // 파노라마의 자유 경고(찍힌 건물·조각의 저작권)는 막지 않고 검수표에 보인다. 판단은 사람이 한다.
   const notes = templatesOf(wikitext).filter((t) => /^\{\{\s*NoFoP/i.test(t))
-  return { ok: true, licence: v.licence, licenceUrl: (!pick.license && meta.LicenseUrl) || licenceUrlOf(v.licence), flickr: fromFlickr, notes }
+  // 라이선스 주소는 이름에서 만든 https 주소를 먼저 쓴다. 만들 수 없을 때만 Commons 값을 https로 바꿔 쓴다.
+  const fallbackUrl = !pick.license && meta.LicenseUrl ? meta.LicenseUrl.replace(/^http:/i, 'https:') : null
+  return { ok: true, licence: v.licence, licenceUrl: licenceUrlOf(v.licence) ?? fallbackUrl, flickr: fromFlickr, notes }
 }
