@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { arg, commons, dongs, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
 import { circleFor, inside } from './geo.mjs'
 import { licenceVerdict } from './license.mjs'
-import { authorOf } from './safe.mjs'
+import { authorOf, fileTitle } from './safe.mjs'
 
 const out = outsideRepo(arg('out'))
 const guList = (arg('gu') ?? '').split(',').filter(Boolean)
@@ -33,7 +33,7 @@ const PRIORITY = { manual: 0, 'wikidata-p18': 1, 'commons-category': 2, 'commons
 async function wikidataDongs() {
   const cache = join(out, 'wikidata.json')
   if (existsSync(cache)) return JSON.parse(readFileSync(cache, 'utf8'))
-  const rows = await sparql(`SELECT ?item ?label ?guLabel ?coord ?image ?cat WHERE {
+  const rows = await sparql(`SELECT ?item ?label ?guLabel ?coord ?image ?cat ?siteName WHERE {
     ?item wdt:P31 wd:Q490329; wdt:P131 ?gu. ?gu wdt:P131 wd:Q8684.
     ?item rdfs:label ?label FILTER(LANG(?label) = "ko")
     ?gu rdfs:label ?guLabel FILTER(LANG(?guLabel) = "ko")
@@ -79,12 +79,17 @@ async function fileInfo(titles) {
     const res = await commons({
       action: 'query',
       titles: titles.slice(i, i + 50).join('|'),
+      // 이름이 바뀐 파일(넘겨주기)은 새 이름으로 받고, 처음 물은 제목으로 출처를 이어 둔다.
+      redirects: '1',
       prop: 'imageinfo|info',
       iiprop: 'url|size|mime|sha1|extmetadata',
       iiurlwidth: '480',
       iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution|Credit|Restrictions|DateTimeOriginal',
     })
-    pages.push(...(res.query?.pages ?? []))
+    const asked = new Map()
+    for (const n of res.query?.normalized ?? []) asked.set(n.to, n.from)
+    for (const r of res.query?.redirects ?? []) asked.set(r.to, asked.get(r.from) ?? r.from)
+    pages.push(...(res.query?.pages ?? []).map((p) => ({ ...p, asked: asked.get(p.title) ?? p.title })))
     await sleep(150)
   }
   return pages
@@ -143,12 +148,12 @@ for (const d of targets) {
   }
   const geo = await geoFiles(d.geometry)
   add(geo.titles, 'commons-geo')
-  add(extra[d.adm_cd10] ?? [], 'commons-search')
+  add((extra[d.adm_cd10] ?? []).map(fileTitle), 'commons-search')
 
   const rejected = {}
   const candidates = []
   for (const page of await fileInfo([...found.keys()])) {
-    const r = toCandidate(page, found.get(page.title) ?? [])
+    const r = toCandidate(page, found.get(page.asked) ?? [])
     if (r.candidate) candidates.push(r.candidate)
     else rejected[r.rejected] = (rejected[r.rejected] ?? 0) + 1
   }
