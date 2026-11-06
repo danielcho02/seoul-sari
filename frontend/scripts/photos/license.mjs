@@ -122,7 +122,7 @@ ${transcluded.map((t) => `{{${t.replace(/^Template:/i, '')}}}`).join('')}`
   // Korea.net(대한민국 정부 Flickr) 사진은 CC BY-SA 틀과 함께 설명란에 "보도·공익 목적 한정, 변경 금지" 공지가 붙는다(gu/1150).
   // 사용자가 정하기 전에는 쓰지 않는다.
   if (KOREA_NET.test(text))
-    return no('Korea.net(대한민국 정부 Flickr) 사진: 설명란의 보도·공익 목적 한정·변경 금지 공지와 함께 있음 — 사용자 결정 전에는 쓰지 않음')
+    return no('Korea.net(대한민국 정부 Flickr) 사진: 설명란의 보도·공익 목적 한정·변경 금지 공지와 함께 있음 — 쓰지 않음(사용자 결정 D1, 2026-11-06)')
   // 건물·조각 같은 찍힌 대상이 퍼블릭 도메인이어도 사진 자체의 라이선스는 따로 있다. 그때 LicenseShortName은 대상 쪽을 보여 준다.
   // 표지판·로고·간단한 글자처럼 저작권이 없는 대상에도 PD 틀이 붙는다(PD-trivial, PD-textlogo, PD-ineligible, Licensed-TOO).
   const subjectLicensed = SUBJECT_TEMPLATE.test(text)
