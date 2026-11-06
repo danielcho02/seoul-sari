@@ -71,10 +71,11 @@ if (mode === 'thumbs') {
     if (!pick) continue
     const recordPath = join(rawDir, `${adm}.json`)
     const record = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, 'utf8')) : null
-    if (record?.title === pick.title) continue
-    for (const f of readdirSync(rawDir).filter((f) => f.startsWith(`${adm}.`))) rmSync(join(rawDir, f))
     const c = candidatesOf(out, adm).find((x) => x.title === pick.title)
     if (!c) throw new Error(`${adm}: 후보 목록에 없는 파일 ${pick.title}`)
+    // 같은 파일이고 Commons의 sha1도 그대로면 다시 받지 않는다(같은 이름으로 다시 올라왔으면 sha1이 달라 다시 받는다).
+    if (record?.title === pick.title && (!c.sha1 || record.sha1 === c.sha1)) continue
+    for (const f of readdirSync(rawDir).filter((f) => f.startsWith(`${adm}.`))) rmSync(join(rawDir, f))
     if (c.sources.includes('manual')) {
       console.error(`${adm}: 공공누리 후보는 받지 않음 — 원본 페이지에서 사람이 받아 raw/${adm}.<확장자>와 raw/${adm}.json을 둘 것`)
       continue

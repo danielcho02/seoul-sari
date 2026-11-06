@@ -59,6 +59,19 @@ export function checkCredits({ slots, dongNames, files, today }) {
       // 판 번호는 Commons에만 있다. 공공누리(기관 누리집) 사진은 원본 주소와 확인 날짜로 남긴다.
       need(!/^https:\/\/commons\.wikimedia\.org\//.test(c.source_page ?? '') || c.revision_id, '원본 판(revision_id) 없음')
       need(c.reviewer, '확인한 이(reviewer) 없음')
+      // Commons 동 항목은 원본 페이지·파일 주소·원본 sha1·작품 제목이 같은 한 파일을 가리켜야 한다.
+      const commonsFile = c.source_page?.match(/^https:\/\/commons\.wikimedia\.org\/wiki\/File:([^?#]+)/)?.[1]
+      if (commonsFile) {
+        let name = commonsFile
+        try {
+          name = decodeURIComponent(commonsFile)
+        } catch {
+          // 깨진 %는 그대로 비교한다
+        }
+        need(SHA1.test(c.file_sha1 ?? ''), '원본 sha1(file_sha1) 없음')
+        need(/^https:\/\/upload\.wikimedia\.org\//.test(c.file_url ?? ''), `file_url이 Commons 원본 주소가 아님: ${c.file_url}`)
+        need(c.subject === name.replace(/_/g, ' '), `작품 제목(${c.subject})이 원본 페이지의 파일(${name.replace(/_/g, ' ')})과 다름`)
+      }
     }
     expected.set(`${kind}/${code}.webp`, { slot, size: SIZES[kind].hero, sha1: c.webp_sha1 })
     expected.set(`${kind}/${code}-thumb.webp`, { slot, size: SIZES[kind].thumb, sha1: c.thumb_sha1 })
