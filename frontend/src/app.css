@@ -345,7 +345,7 @@ h3 {
   padding: 6px 10px;
   text-align: left;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: none;
   cursor: pointer;
 }
