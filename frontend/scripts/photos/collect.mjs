@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, commons, dongs, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
-import { circleFor, inside } from './geo.mjs'
+import { circleFor, inside, locationOf } from './geo.mjs'
 import { licenceVerdict } from './license.mjs'
 import { authorOf, fileTitle } from './safe.mjs'
 
@@ -82,7 +82,7 @@ async function fileInfo(titles) {
       titles: titles.slice(i, i + 50).join('|'),
       // 이름이 바뀐 파일(넘겨주기)은 새 이름으로 받고, 처음 물은 제목으로 출처를 이어 둔다.
       redirects: '1',
-      prop: 'imageinfo|info',
+      prop: 'imageinfo|info|coordinates',
       iiprop: 'url|size|mime|sha1|extmetadata',
       iiurlwidth: '480',
       iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution|Credit|Restrictions|DateTimeOriginal',
@@ -154,8 +154,13 @@ for (const d of targets) {
   const rejected = {}
   const candidates = []
   for (const page of await fileInfo([...found.keys()])) {
-    const r = toCandidate(page, found.get(page.asked) ?? [])
-    if (r.candidate) candidates.push(r.candidate)
+    const sources = found.get(page.asked) ?? []
+    const r = toCandidate(page, sources)
+    // P18·분류·검색으로 온 파일도 좌표가 있으면 동 경계 안이어야 한다. 좌표가 없으면 '위치 미확인'으로 검수표에 보인다.
+    const c0 = page.coordinates?.[0]
+    const where = locationOf({ coords: c0 ? [c0.lon, c0.lat] : null, sources, geometry: d.geometry })
+    if (r.candidate && where === 'outside') rejected['동 경계 밖 좌표'] = (rejected['동 경계 밖 좌표'] ?? 0) + 1
+    else if (r.candidate) candidates.push({ ...r.candidate, location: where })
     else rejected[r.rejected] = (rejected[r.rejected] ?? 0) + 1
   }
   for (const m of manual[d.adm_cd10] ?? []) {

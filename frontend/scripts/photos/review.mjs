@@ -27,6 +27,7 @@ function picked(adm, pick) {
   const mismatch = c?.subject && `File:${c.subject}` !== pick.title
   const img = existsSync(file) ? `<img src="data:image/webp;base64,${readFileSync(file).toString('base64')}" width="480" height="300" alt="">` : '<p class="bad">변환한 파일 없음</p>'
   const recheck = readJson(join(out, 'recheck', `${adm}.json`))
+  const candidate = (readJson(join(out, 'candidates', `${adm}.json`))?.candidates ?? []).find((x) => x.title === pick.title)
   const others = (readJson(join(out, 'candidates', `${adm}.json`))?.candidates ?? [])
     .filter((x) => x.title !== pick.title && isHttps(x.source_page) && isHttps(x.thumb_url))
     .slice(0, 8)
@@ -34,6 +35,7 @@ function picked(adm, pick) {
   ${mismatch ? `<p class="bad">credits.json 항목(${esc(c.subject)})이 지금 고른 파일과 다름 — apply 전이거나 거절됨</p>` : ''}
   <div class="row">${img}<dl>
     <dt>파일</dt><dd>${link(c?.source_page, pick.title)}</dd>
+    ${candidate?.location === 'unverified' ? '<dt>위치</dt><dd class="bad">위치 미확인(파일 좌표 없음) — 그 동인지 사람이 확인</dd>' : ''}
     <dt>저작자</dt><dd>${esc(c?.author ?? '(credits.json에 아직 없음)')}</dd>
     <dt>라이선스</dt><dd>${link(c?.license_url, c?.license ?? '')}</dd>
     <dt>원본 페이지의 라이선스 틀</dt><dd>${esc(recheck?.templates?.join(' ') || '(다시 읽지 않음)')}</dd>
