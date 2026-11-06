@@ -121,6 +121,17 @@ describe('pin layout at a distance', () => {
   })
 })
 
+describe('the top pick on the first view (browser QA F1)', () => {
+  it('gives rank 1 its own pill even when it sits beside the destination', async () => {
+    // 브라우저 QA(1280×800, 지도 칸 1246×658): 목적지 알약이 먼저 자리를 잡아 1위 낙성대동이 다른 동의 "외 1곳"에 묶였다.
+    frameSize = { width: 1246, height: 658 }
+    const user = userEvent.setup()
+    await searchWide(user)
+    const top = within(screen.getByRole('list', { name: '지도 핀' })).getByRole('button', { name: /^1위 / })
+    expect(top).not.toHaveClass('is-dot')
+  })
+})
+
 describe('station labels under the pins (QA Q5)', () => {
   it('drops a station name that a pin covers and keeps the open ones', async () => {
     const user = userEvent.setup()

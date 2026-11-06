@@ -26,3 +26,41 @@ describe('placeMarkers', () => {
     expect(clashes).toEqual([])
   })
 })
+
+// 브라우저 QA F1·F3(결정 D1+D3): 건물 핀은 움직이지 않고, 알약은 선택 > 1위 > 나머지 순서로 자리를 잡는다.
+// 목적지는 점(정확한 자리)이고 이름은 역 이름표처럼 가려지면 뺀다.
+describe('placeMarkers priority (QA F1·F3)', () => {
+  const dest = { id: 'destination', x: 100, y: 100, label: '서울대입구역' }
+  const building = (id: string, x: number, y: number) => ({ pin: { id } as never, at: { x, y, style: {} } })
+
+  it('keeps the top-ranked dong a pill beside the destination and drops the destination name instead', () => {
+    const layout = placeMarkers([spot(1, 48, 104, 104), spot(2, 47, 400, 400)], [], dest, new Set())
+    expect(layout.pills?.has('d1')).toBe(true)
+    expect(layout.hidden.has('d1')).toBe(false)
+    expect(layout.destLabel).toBe(false)
+  })
+
+  it('shows the destination name when nothing covers it', () => {
+    const layout = placeMarkers([spot(1, 48, 400, 400)], [], dest, new Set())
+    expect(layout.destLabel).toBe(true)
+  })
+
+  it('drops the destination name rather than sit on a building pin, and leaves the building pin where it is', () => {
+    const layout = placeMarkers([spot(1, 48, 400, 400)], [building('b1', 100, 70)], dest, new Set())
+    expect(layout.destLabel).toBe(false)
+    expect(layout.covers).toContainEqual({ id: 'b1', x: 86, y: 56, w: 28, h: 28 })
+  })
+
+  it('keeps rank 1 a pill over a lower-ranked dot while another dong is selected', () => {
+    // 2위를 골라 두면 맨 앞 자리는 2위다. 1위 알약은 3위 점을 덮더라도 알약으로 남고, 3위 점이 1위에 묶인다.
+    const layout = placeMarkers([spot(1, 48, 100, 100), spot(2, 47, 400, 400), spot(3, 46, 100, 80)], [], null, new Set(['d2']))
+    expect(layout.pills?.has('d1')).toBe(true)
+    expect(layout.extra.get('d1')).toBe(1)
+  })
+
+  it('lets the selected pill win: rank 1 folds only where the selected pill covers it', () => {
+    const layout = placeMarkers([spot(1, 48, 100, 100), spot(2, 47, 104, 100)], [], null, new Set(['d2']))
+    expect(layout.pills?.has('d2')).toBe(true)
+    expect(layout.pills?.has('d1')).toBe(false)
+  })
+})
