@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { circleFor, inside } from './geo.mjs'
 import { flickrReviewed, licenceVerdict, pageVerdict, templatesOf } from './license.mjs'
-import { allowedDownload, authorOf, escapeHtml, plainText } from './safe.mjs'
+import { allowedDownload, authorOf, authorPlaceholder, escapeHtml, plainText } from './safe.mjs'
 
 // 2026-11-06에 읽은 실제 Commons 파일 페이지의 라이선스 부분(gu/1159 동작구, gu/1165 서초구, gu/1117 용산구).
 const DONGJAK = '=={{int:license-header}}==\n{{Licensed-FoP|{{PD-structure|KOR}}|{{self|cc-by-sa-3.0}}}}\n'
@@ -12,6 +12,13 @@ const BANPO =
 const NAMSAN =
   '=={{int:license-header}}==\n{{cc-by-sa-2.0}}\n{{FlickreviewR|status=passed|author=travel oriented|sourceurl=https://flickr.com/photos/99958070@N02/9595148285|reviewdate=2019-09-26 03:39:27|reviewlicense=cc-by-sa-2.0|reviewer=FlickreviewR 2}}'
 const meta = (LicenseShortName, extra = {}) => ({ LicenseShortName, ...extra })
+// 2026-11-06에 읽은 Korea.net(대한민국 정부) Flickr 사진 페이지 일부. {{Korea.net}} 틀이 없다.
+const BUKAK =
+  'Official Photographer : Jeon Han\nThis official Republic of Korea photograph is being made available only for publication by news organizations and/or for personal printing by the subject(s) of the photograph. The photograph may not be manipulated in any way.\n' +
+  '|source=https://www.flickr.com/photos/koreanet/51989517078/\n{{cc-by-sa-2.0}}{{FlickreviewR|status=passed|author=KOREA.NET - Official page of the Republic of Korea|sourceurl=https://flickr.com/photos/42438955@N05/51989517078|reviewlicense=cc-by-sa-2.0|reviewer=FlickreviewR 2}}'
+const PLUM =
+  "플리커 채널 'Republic of Korea'에 게재되는 대한민국정부 사진은 올바른 저작권 이름 (촬영자 / 상기 명기된 기관)으로 표기한 이후 보도 혹은 공익목적으로 사용하실 수 있습니다.\n" +
+  '| Source = [https://www.flickr.com/photos/koreanet/55130118258/ Plum blossoms]\n{{cc-by-sa-4.0}}\n{{FlickreviewR|status=passed|sourceurl=https://flickr.com/photos/42438955@N05/55130118258|reviewlicense=cc-by-sa-4.0|reviewer=FlickreviewR 2}}'
 
 describe('licenceVerdict (plan: 허용 CC0·PD·CC BY·CC BY-SA·공공누리 1유형)', () => {
   it.each([
@@ -70,7 +77,12 @@ describe('licenceVerdict (plan: 허용 CC0·PD·CC BY·CC BY-SA·공공누리 1�
     expect(licenceVerdict({ shortName: 'PD-US' }).ok).toBe(false)
   })
 
+  it('rejects a subject’s public-domain mark or other US-only PD given as the photo licence', () => {
+    for (const shortName of ['PD-structure', 'PD-Art', 'PD-1923', 'PD-NASA', 'PD-ineligible-USonly']) expect(licenceVerdict({ shortName }).ok).toBe(false)
+  })
+
   it('rejects KOGL when more than one type is named, and names the reason without typos', () => {
+    expect(licenceVerdict({ shortName: 'KOGL Type 1, 2' }).ok).toBe(false)
     expect(licenceVerdict({ shortName: 'KOGL Type 1', usageTerms: 'KOGL Type 4' }).ok).toBe(false)
     expect(licenceVerdict({ shortName: '공공누리' }).reason).toBe('공공누리 유형 불명')
   })
@@ -100,6 +112,8 @@ describe('templatesOf / flickrReviewed (Commons 파일 페이지)', () => {
     ['FlickreviewR failed', '{{FlickreviewR|status=fail|reviewlicense=cc-by-nc-2.0}}'],
     ['FlickreviewR passed on a non-free licence', '{{FlickreviewR|status=passed|reviewlicense=cc-by-nc-2.0}}'],
     ['Flickr upload bot without a reviewer', '{{User:Flickr upload bot/upload|date=2012}}'],
+    ['FlickreviewR status that Commons does not define (passed-changed)', '{{FlickreviewR|status=passed-changed|reviewlicense=cc-by-2.0}}'],
+    ['FlickreviewR status that Commons does not define (pass_change)', '{{FlickreviewR|status=pass_change|reviewlicense=cc-by-2.0}}'],
   ])('rejects %s', (_, text) => {
     expect(flickrReviewed(text)).toBe(false)
   })
@@ -131,6 +145,32 @@ describe('pageVerdict (적기 직전 원본 페이지 다시 읽기)', () => {
 
   it('rejects NC/ND licence templates even when the metadata says CC BY', () => {
     expect(pageVerdict({ meta: meta('CC BY 2.0'), wikitext: '{{cc-by-2.0}}{{cc-by-nc-2.0}}' }).ok).toBe(false)
+  })
+
+  it('blocks Korea.net (Republic of Korea government) Flickr photos without the Korea.net template too', () => {
+    for (const [text, licence] of [
+      [BUKAK, 'CC BY-SA 2.0'],
+      [PLUM, 'CC BY-SA 4.0'],
+    ]) {
+      const v = pageVerdict({ meta: meta(licence), wikitext: text })
+      expect(v.ok).toBe(false)
+      expect(v.reason).toContain('Korea.net')
+    }
+  })
+
+  it('takes a person’s photo licence only when it is exactly one of the licence templates, never the subject’s PD', () => {
+    for (const license of ['PD', 'PD-structure', 'Public domain', 'CC BY-SA 3'])
+      expect(pageVerdict({ meta: meta('Public domain'), wikitext: DONGJAK, pick: { license } }).ok).toBe(false)
+  })
+
+  it('rejects pages marked for deletion or missing source/permission (출처 불명)', () => {
+    for (const tag of ['{{No source since|month=November|day=1|year=2026}}', '{{No permission since|month=November}}', '{{delete|reason=copyvio}}', '{{Copyvio|1=x}}', '{{speedydelete|x}}', '{{Dw no source since|month=x}}'])
+      expect(pageVerdict({ meta: meta('CC BY-SA 4.0'), wikitext: `{{self|cc-by-sa-4.0}}\n${tag}` }).ok).toBe(false)
+  })
+
+  it('rejects other US-only PD templates', () => {
+    for (const tag of ['{{PD-1923}}', '{{PD-NASA}}', '{{PD-ineligible-USonly}}'])
+      expect(pageVerdict({ meta: meta('Public domain'), wikitext: tag }).ok).toBe(false)
   })
 
   it('blocks the Korea.net licence until the user decides (its description restricts use, gu/1150)', () => {
@@ -188,10 +228,12 @@ describe('safe (내려받기 주소, 검수표 글자)', () => {
     expect(allowedDownload('not a url')).toBe(false)
   })
 
-  it('uses the attribution the licensor asked for before the Artist field', () => {
-    expect(authorOf({ Artist: '<a href="x">korea.net</a>', Attribution: 'Korea.net / Korean Culture and Information Service (Kim Sunjoo)' })).toBe(
-      'Korea.net / Korean Culture and Information Service (Kim Sunjoo)',
-    )
+  it('uses the attribution the licensor asked for before the Artist field, and flags an unfilled placeholder', () => {
+    expect(authorOf({ Artist: '<a href="x">Kim</a>', Attribution: 'Kim Minsu / Seoul' })).toBe('Kim Minsu / Seoul')
+    // gu/1150의 실제 Attribution 칸: 틀이 적어 둔 빈칸(Photographer name)이 그대로 있다.
+    const real = authorOf({ Artist: 'korea.net', Attribution: 'Korea.net / Korean Culture and Information Service (Photographer name)' })
+    expect(authorPlaceholder(real)).toBe(true)
+    expect(authorPlaceholder('Korea.net / Korean Culture and Information Service (Kim Sunjoo)')).toBe(false)
     expect(authorOf({ Artist: '<a href="//commons.wikimedia.org/wiki/User:Glabb">Glabb</a>' })).toBe('Glabb')
     expect(plainText('a &amp; b<br>c')).toBe('a & bc')
   })
