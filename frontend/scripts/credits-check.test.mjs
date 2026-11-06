@@ -13,6 +13,8 @@ const GU = {
   license_url: 'https://creativecommons.org/licenses/by-sa/4.0',
   edited: '16:10 가운데 맞춤 자르기, 1200×750 축소, WebP 변환',
   checked_at: '2026-11-06',
+  webp_sha1: SHA('c'),
+  thumb_sha1: SHA('d'),
 }
 const DONG = {
   label: '관악구 낙성대동',
@@ -70,13 +72,32 @@ describe('checkCredits', () => {
     ['no revision for a Commons file', { revision_id: undefined }, 'revision_id'],
     ['a name that differs from the boundary file', { label: '관악구 낙성대' }, '경계 파일'],
     ['no photo hashes', { webp_sha1: undefined }, 'sha1'],
+    ['an unfilled author placeholder', { author: 'Korea.net (Photographer name)' }, '빈칸'],
+    ['a US-only PD short name', { license: 'PD-Pre1978', license_url: null }, '쓸 수 없는 라이선스'],
   ])('rejects %s', (_, change, message) => {
     expect(run({ ...OK, 'dong/1162058500': { ...DONG, ...change } })).toEqual(expect.arrayContaining([expect.stringContaining(message)]))
   })
 
   it('does not ask a KOGL (non-Commons) source for a revision id', () => {
-    const kogl = { ...DONG, source_page: 'https://www.seoul.go.kr/photo/1', license: '공공누리 제1유형', license_url: 'https://www.kogl.or.kr/info/licenseType1.do', revision_id: undefined }
+    const kogl = { ...DONG, source_page: 'https://www.seoul.go.kr/photo/1', license: '공공누리 제1유형', license_url: 'https://www.kogl.or.kr/info/licenseType1.do', revision_id: undefined, subject: '낙성대 공원' }
     expect(run({ ...OK, 'dong/1162058500': kogl })).toEqual([])
+  })
+
+  it('binds gu photos to their files by sha1 too (R1-07)', () => {
+    const files = FILES.map((f) => (f.path === 'gu/11110.webp' ? { ...f, sha1: SHA('e') } : f))
+    expect(run(OK, files)).toEqual([expect.stringContaining('sha1')])
+    expect(run({ ...OK, 'gu/1111': { ...GU, webp_sha1: undefined } })).toEqual(expect.arrayContaining([expect.stringContaining('sha1')]))
+  })
+
+  it('accepts only https licence links, also for public domain (R1-08)', () => {
+    const pd = { ...GU, license: 'Public domain', license_url: 'javascript:alert(1)' }
+    expect(run({ ...OK, 'gu/1111': pd })).toEqual([expect.stringContaining('https')])
+  })
+
+  it('asks a non-Commons source for its work title (R1-13)', () => {
+    const kogl = { ...DONG, source_page: 'https://www.seoul.go.kr/photo/1', license: '공공누리 제1유형', license_url: 'https://www.kogl.or.kr/info/licenseType1.do', revision_id: undefined }
+    expect(run({ ...OK, 'dong/1162058500': kogl })).toEqual([expect.stringContaining('작품 제목')])
+    expect(run({ ...OK, 'dong/1162058500': { ...kogl, subject: '낙성대 공원' } })).toEqual([])
   })
 
   it('rejects two entries pointing at the same file', () => {

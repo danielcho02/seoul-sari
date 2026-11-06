@@ -128,7 +128,8 @@ describe('shell and input screen', () => {
     expect(guide).toHaveTextContent('공공누리 제1유형')
     expect(guide).toHaveTextContent('서울 열린데이터광장 전월세가 정보')
     expect(guide).toHaveTextContent('치안')
-    expect(guide).toHaveTextContent('16:10으로 자르고 WebP로 바꿨습니다')
+    // 이미 16:10인 원본은 자르지 않는다(R1-15).
+    expect(guide).toHaveTextContent('필요하면 16:10으로 자르고 WebP로 바꿨습니다')
     // 상세 사진은 그 동의 사진이다(구 사진으로 대신하지 않는다). 목록 대신 출처 페이지 링크.
     expect(guide).not.toHaveTextContent('구를 대표하는')
     expect(within(guide).getByRole('link', { name: '사진 출처 (새 탭에서 열림)' })).toHaveAttribute('href', '/credits.html')
