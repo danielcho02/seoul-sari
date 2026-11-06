@@ -7,10 +7,10 @@ import { AMENITY_LABELS, dongName, FALLBACK_LABELS, guName, isFarFromStation } f
 import type { FocusLevel } from '../lib/mapFocus'
 import { prefersReducedMotion } from '../lib/motion'
 import { FACTOR_LABELS, FACTORS } from '../lib/weights'
-import { hasGuPhoto, sggOf } from '../media/media'
+import { hasDongPhoto } from '../media/media'
 import BuildingList from './BuildingList'
 import { Icon, Num } from './Icon'
-import { GuPhoto } from './Media'
+import { DongPhoto } from './Media'
 import RouteStrip from './RouteStrip'
 import Silhouette from './Silhouette'
 
@@ -45,8 +45,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
     initialFocus: heading,
     onEscape: (e) => ((e.target as HTMLElement).dataset.level && level !== 'seoul' ? onLock('seoul') : close()),
   })
-  const sgg = sggOf(a.adm_cd10)
-  const photo = usePhotoReveal(sgg, level === 'dong')
+  const photo = usePhotoReveal(a.adm_cd10, level === 'dong')
   // 가장 높은 항목 하나만 강조색으로 칠한다. 모르는 점수(null)는 고르지 않는다.
   const known = (k: (typeof FACTORS)[number]) => a.breakdown[k] ?? -1
   const topFactor = FACTORS.reduce((best, k) => (known(k) > known(best) ? k : best))
@@ -60,12 +59,15 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
   return (
     <section ref={root} className={closing ? 'detail is-closing' : 'detail'} aria-label={`${a.name} 상세`}>
-      {/* 동 실루엣에서 구 대표 사진으로 넘어간다. 사진 밑 글은 두지 않는다(저작자·라이선스는 바닥글 "사진 출처"와 데이터 안내에). */}
+      {/* 동 실루엣에서 그 동의 사진으로 넘어간다. 동 사진이 없으면 실루엣만 둔다(구 사진으로 대신하지 않는다).
+          사진 밑 글은 두지 않는다(저작자·라이선스는 사진 출처 페이지에). */}
       <figure className={photo ? 'detail-media show-photo' : 'detail-media'}>
         <Silhouette admCd10={a.adm_cd10} className="media media-hero hero-ph" />
-        <span className="photo-layer">
-          <GuPhoto sgg5={sgg} variant="hero" />
-        </span>
+        {hasDongPhoto(a.adm_cd10) && (
+          <span className="photo-layer">
+            <DongPhoto key={a.adm_cd10} admCd10={a.adm_cd10} />
+          </span>
+        )}
       </figure>
       <button type="button" className="icon-button detail-close" aria-label="닫기" onClick={close}>
         <Icon name="close" />
@@ -188,14 +190,14 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
   )
 }
 
-// 동 단계에 0.6초 머물면 실루엣에서 구 사진으로 바꾼다. 사진이 없으면 실루엣을 그대로 둔다.
-function usePhotoReveal(sgg5: string, atDong: boolean): boolean {
-  const hasPhoto = hasGuPhoto(sgg5)
+// 동 단계에 0.6초 머물면 실루엣에서 그 동의 사진으로 바꾼다. 동 사진이 없으면 실루엣을 그대로 둔다.
+function usePhotoReveal(admCd10: string, atDong: boolean): boolean {
+  const hasPhoto = hasDongPhoto(admCd10)
   const [shown, setShown] = useState(false)
   useEffect(() => {
     if (!hasPhoto || !atDong || prefersReducedMotion()) return
     const timer = setTimeout(() => setShown(true), PHOTO_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [hasPhoto, atDong, sgg5])
+  }, [hasPhoto, atDong, admCd10])
   return hasPhoto && (shown || prefersReducedMotion())
 }

@@ -12,3 +12,9 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv
 }
+
+// vite.config.ts의 photo-index: credits.json에서 받은 사진이 있는 구(5자리)·동(10자리) 코드.
+declare module 'virtual:photo-index' {
+  export const gu: string[]
+  export const dong: string[]
+}
