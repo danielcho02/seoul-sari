@@ -43,15 +43,15 @@ export interface MarkerLayout {
 export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[], dest: PinPoint | null, pinned: Set<string>): MarkerLayout {
   if (dongPins.some((p) => p.at.x === undefined)) return { pills: null, hidden: new Set(), extra: new Map(), covers: [], destLabel: true }
   const half = BUILDING_PIN_PX / 2
-  const obstacles = [
-    ...buildings.map(({ pin, at }) => ({ id: pin.id, x: (at.x ?? 0) - half, y: (at.y ?? 0) - half, w: BUILDING_PIN_PX, h: BUILDING_PIN_PX })),
-    ...(dest ? [dotBox(dest)] : []),
-  ]
+  const buildingBoxes = buildings.map(({ pin, at }) => ({ id: pin.id, x: (at.x ?? 0) - half, y: (at.y ?? 0) - half, w: BUILDING_PIN_PX, h: BUILDING_PIN_PX }))
+  const obstacles = [...buildingBoxes, ...(dest ? [dotBox(dest)] : [])]
   const points: PinPoint[] = dongPins.map((p) => ({ id: p.area.adm_cd10, x: p.at.x ?? 0, y: p.at.y ?? 0, label: p.label }))
   const dongIds = new Set(points.map((p) => p.id))
-  const lead = [...dongPins].sort((a, b) => a.area.rank - b.area.rank)[0]?.area.adm_cd10
   // 묶음이 생기면 동 알약에 "+n"이 붙는다. n은 동 핀 수보다 작으니 그 자릿수만큼 처음부터 자리를 잡아 두면 넓어져도 겹치지 않는다.
   const roomy = points.map((p) => ({ ...p, label: `${p.label} +${dongPins.length}` }))
+  // 1위는 목적지 점을 덮어도 알약으로 남지만 건물 핀은 덮지 않는다(건물 핀과 겹쳐도 되는 것은 고른 동 알약뿐, #64 Q4).
+  const top = roomy.find((p) => p.id === [...dongPins].sort((a, b) => a.area.rank - b.area.rank)[0]?.area.adm_cd10)
+  const lead = top && !buildingBoxes.some((b) => overlaps(b, pillBox(top))) ? top.id : undefined
   const pills = layoutPins(roomy, pinned, obstacles, lead)
   const { hidden, extra } = stackDots(roomy, pills, obstacles, dongIds)
   const drawn = points.map((p) => (pills.has(p.id) && extra.get(p.id) ? { ...p, label: `${p.label} +${extra.get(p.id)}` } : p))
