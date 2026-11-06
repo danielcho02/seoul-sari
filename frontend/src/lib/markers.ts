@@ -58,6 +58,8 @@ export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[],
   const markers = [...drawn.filter((p) => !hidden.has(p.id)).map((p) => (pills.has(p.id) ? pillBox(p) : spacedBox(p))), ...obstacles]
   const name = dest && pillBox(dest)
   const destLabel = !!name && !markers.some((m) => overlaps(m, name))
-  return { pills, hidden, extra, covers: destLabel && name ? [...markers, name] : markers, destLabel }
+  // 목적지 점은 알약만 피하게 한다. 역 이름표까지 지우면 목적지 이름이 가려질 때 그 역 이름도 사라진다.
+  const covers = markers.filter((m) => m.id !== dest?.id)
+  return { pills, hidden, extra, covers: destLabel && name ? [...covers, name] : covers, destLabel }
 }
 
