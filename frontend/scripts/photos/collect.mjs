@@ -12,7 +12,7 @@
 // --force로 다시 모으면 후보 순서가 바뀔 수 있어 그 동의 작은 사진·한 장 모음을 지운다(번호가 어긋나지 않게).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { arg, commons, dongs, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
+import { arg, commons, dongs, fileInfoQuery, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
 import { circleFor, inside, locationOf } from './geo.mjs'
 import { licenceVerdict } from './license.mjs'
 import { authorOf, fileTitle } from './safe.mjs'
@@ -77,16 +77,9 @@ async function geoFiles(geometry) {
 async function fileInfo(titles) {
   const pages = []
   for (let i = 0; i < titles.length; i += 50) {
-    const res = await commons({
-      action: 'query',
-      titles: titles.slice(i, i + 50).join('|'),
-      // 이름이 바뀐 파일(넘겨주기)은 새 이름으로 받고, 처음 물은 제목으로 출처를 이어 둔다.
-      redirects: '1',
-      prop: 'imageinfo|info|coordinates',
-      iiprop: 'url|size|mime|sha1|extmetadata',
-      iiurlwidth: '480',
-      iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution|Credit|Restrictions|DateTimeOriginal',
-    })
+    const res = await commons(fileInfoQuery(titles.slice(i, i + 50)))
+    // 한 번에 다 오지 않았으면(좌표·파일 정보가 잘림) 빠진 정보로 판정하지 않고 멈춘다.
+    if (res.continue) throw new Error(`파일 정보가 한 번에 다 오지 않음(continue: ${Object.keys(res.continue).join(',')})`)
     const asked = new Map()
     for (const n of res.query?.normalized ?? []) asked.set(n.to, n.from)
     for (const r of res.query?.redirects ?? []) asked.set(r.to, asked.get(r.from) ?? r.from)
