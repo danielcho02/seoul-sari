@@ -1,15 +1,19 @@
-// 고른 사진을 credits.json에 적는다. 적기 직전에 Commons 파일 페이지를 다시 읽어 위키텍스트의 라이선스 틀까지 판정한다
-// (license.mjs의 pageVerdict: NC·ND 틀, PD-US, 찍힌 대상과 사진의 라이선스가 따로 있는 경우, Flickr 검토 통과 여부).
+// 고른 사진을 저장소에 넣고 credits.json에 적는다. 적기 직전에 Commons 파일 페이지를 다시 읽어 위키텍스트의 라이선스 틀까지 판정한다
+// (license.mjs의 pageVerdict: NC·ND 틀, PD-US, Korea.net, 찍힌 대상과 사진의 라이선스가 따로 있는 경우, Flickr 검토 통과 여부).
 // usage: node scripts/photos/apply.mjs --out <dir> --picks <picks.json> --reviewer "claude 시각 확인" [--date 2026-11-07]
-// - 변환한 파일이 지금 고른 파일에서 나왔는지 확인한다: <out>/converted/<adm>.json의 title이 pick.title과 같고,
-//   그 sha1이 지금 Commons 파일의 sha1과 같아야 한다(다르면 원본이 바뀌었거나 다른 사진이다).
-// - 읽은 틀은 <out>/recheck/<adm>.json에 남긴다(검수표에 보인다).
+// - 변환 결과는 <out>/converted/에 있다(convert.py). 판정을 모두 통과한 동만 public/media/dong/으로 옮긴다.
+//   그래서 거절된 동은 저장소의 사진도 credits.json 항목도 바뀌지 않는다(예전 사진과 예전 출처가 그대로 짝을 이룬다).
+// - 옮기기 전에 확인한다: 변환 기록의 title = pick.title, 변환 기록의 원본 sha1 = 지금 Commons 파일의 sha1,
+//   변환 파일의 sha1 = 변환 기록. 옮긴 뒤 사진·작은 사진의 sha1을 항목에 적는다(check:credits가 파일과 대조).
+// - 읽은 틀과 경고(NoFoP 등)는 <out>/recheck/<adm>.json에 남긴다(검수표에 보인다).
 // - reviewer는 사실대로 적는다. 사람 확인 전에는 "claude 시각 확인"처럼 쓴다.
 // - 공공누리 사진은 이 스크립트로 적지 않는다. 사람이 원본 페이지에서 받고 credits.json 항목을 직접 쓴다(check:credits가 검사).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ADM, arg, commons, CREDITS, DONG_DIR, dongs, outsideRepo, plainText, sleep } from './common.mjs'
+import { ADM, arg, commons, CREDITS, DONG_DIR, dongs, outsideRepo, sleep } from './common.mjs'
 import { licenceTemplates, pageVerdict, templatesOf } from './license.mjs'
+import { authorOf } from './safe.mjs'
 
 const out = outsideRepo(arg('out'))
 const picks = JSON.parse(readFileSync(arg('picks'), 'utf8'))
@@ -18,8 +22,9 @@ const reviewer = arg('reviewer')
 const date = arg('date', new Date().toLocaleDateString('sv-SE'))
 if (!reviewer) throw new Error('--reviewer를 주세요(누가 확인했는지 사실대로).')
 const NAMES = new Map(dongs().map((d) => [d.adm_cd10, d.name]))
-const REVIEW_TEMPLATE = /^\{\{\s*(flickreviewr|flickrreview|licen[cs]e ?review|user:flickr upload bot|licensed-fop)/i
+const REVIEW_TEMPLATE = /^\{\{\s*(flickreviewr|flickrreview|licen[cs]e ?review|user:flickr upload bot|licensed-fop|nofop)/i
 const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null)
+const sha1 = (path) => createHash('sha1').update(readFileSync(path)).digest('hex')
 
 async function reread(title) {
   const res = await commons({
@@ -27,7 +32,7 @@ async function reread(title) {
     titles: title,
     prop: 'imageinfo|revisions',
     iiprop: 'url|sha1|extmetadata',
-    iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist',
+    iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution',
     rvprop: 'content|ids',
     rvslots: 'main',
   })
@@ -39,6 +44,7 @@ async function reread(title) {
 
 const credits = JSON.parse(readFileSync(CREDITS, 'utf8'))
 mkdirSync(join(out, 'recheck'), { recursive: true })
+mkdirSync(DONG_DIR, { recursive: true })
 let written = 0
 for (const [adm, pick] of Object.entries(picks)) {
   if (!ADM.test(adm)) throw new Error(`행정동 코드가 아님: ${adm}`)
@@ -53,9 +59,14 @@ for (const [adm, pick] of Object.entries(picks)) {
     skip('공공누리 후보 — 원본 페이지 확인 내용을 사람이 credits.json에 직접 적는다')
     continue
   }
+  const staged = { hero: join(out, 'converted', `${adm}.webp`), thumb: join(out, 'converted', `${adm}-thumb.webp`) }
   const converted = readJson(join(out, 'converted', `${adm}.json`))
-  if (!existsSync(join(DONG_DIR, `${adm}.webp`)) || converted?.title !== pick.title) {
-    skip(`변환한 파일이 고른 파일에서 나온 것이 아님(변환 기록: ${converted?.title ?? '없음'}) — fetch·convert 먼저`)
+  if (converted?.title !== pick.title || !existsSync(staged.hero) || !existsSync(staged.thumb)) {
+    skip(`변환 결과가 고른 파일에서 나온 것이 아님(변환 기록: ${converted?.title ?? '없음'}) — fetch·convert 먼저`)
+    continue
+  }
+  if (sha1(staged.hero) !== converted.hero_sha1 || sha1(staged.thumb) !== converted.thumb_sha1) {
+    skip('변환 파일이 변환 기록과 다름 — convert 다시')
     continue
   }
   const { page, meta, wikitext, revid } = await reread(c.title)
@@ -69,16 +80,18 @@ for (const [adm, pick] of Object.entries(picks)) {
     skip(verdict.reason)
     continue
   }
-  if (page.imageinfo[0].sha1 !== converted.sha1) {
+  if (page.imageinfo[0].sha1 !== converted.raw_sha1) {
     skip('Commons 파일이 받은 뒤 바뀌었음(sha1 다름) — 다시 받아 확인할 것')
     continue
   }
-  const author = plainText(meta.Artist)
+  const author = authorOf(meta)
   if (!author) {
     skip('저작자 표시가 비어 있음')
     continue
   }
-  const centred = !pick.focus || (pick.focus[0] === 0.5 && pick.focus[1] === 0.5)
+  copyFileSync(staged.hero, join(DONG_DIR, `${adm}.webp`))
+  copyFileSync(staged.thumb, join(DONG_DIR, `${adm}-thumb.webp`))
+  const [fx, fy] = converted.focus
   credits.slots[`dong/${adm}`] = {
     label: NAMES.get(adm),
     downloaded: true,
@@ -86,12 +99,15 @@ for (const [adm, pick] of Object.entries(picks)) {
     source_page: page.imageinfo[0].descriptionurl,
     // Commons가 붙이는 추적용 ?utm_… 꼬리는 뗀다.
     file_url: page.imageinfo[0].url.split('?')[0],
-    file_sha1: converted.sha1,
+    file_sha1: converted.raw_sha1,
+    webp_sha1: sha1(join(DONG_DIR, `${adm}.webp`)),
+    thumb_sha1: sha1(join(DONG_DIR, `${adm}-thumb.webp`)),
     author,
     license: verdict.licence,
     license_url: verdict.licenceUrl,
     subject: c.title.replace(/^File:/, ''),
-    edited: `16:10 ${centred ? '가운데 맞춤 ' : ''}자르기, 960×600 축소, WebP 변환`,
+    // 자른 크기가 960보다 크면 줄였다. 같으면 줄이지 않았으니 쓰지 않는다.
+    edited: `16:10 ${fx === 0.5 && fy === 0.5 ? '가운데 맞춤 ' : ''}자르기, ${converted.crop[0] > 960 ? '960×600 축소, ' : ''}WebP 변환`,
     revision_id: String(revid),
     checked_at: date,
     reviewer,

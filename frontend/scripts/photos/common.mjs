@@ -1,6 +1,6 @@
 // 사진 수집 도구가 같이 쓰는 것: Commons·Wikidata API, 저장소 밖 폴더 확인, 경계 파일.
 import { readFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const FRONTEND = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -19,7 +19,8 @@ export function outsideRepo(dir) {
   if (!dir) throw new Error('작업 폴더(--out)를 주세요. 저장소 밖이어야 합니다.')
   const abs = resolve(dir)
   const rel = relative(REPO, abs)
-  if (!rel.startsWith('..') && !isAbsolute(rel)) throw new Error(`작업 폴더가 저장소 안입니다: ${abs}`)
+  const outside = rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+  if (!outside) throw new Error(`작업 폴더가 저장소 안입니다: ${abs}`)
   return abs
 }
 
@@ -49,13 +50,8 @@ export async function sparql(query) {
   return (await res.json()).results.bindings
 }
 
-const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' }
-export const plainText = (html) =>
-  (html ?? '')
-    .replace(/<[^>]*>/g, '')
-    .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (m) => ENTITIES[m])
-    .replace(/\s+/g, ' ')
-    .trim()
+// 저작자 글자 처리는 순수 함수라 safe.mjs에 두고 시험한다.
+export { plainText } from './safe.mjs'
 
 // 같은 동 이름인지: 띄어쓰기·가운뎃점 표기 차이만 없앤다(추측해서 비슷한 이름을 맞추지 않는다).
 export const sameName = (a, b) => a.replace(/[\s·ㆍ‧.,]/g, '') === b.replace(/[\s·ㆍ‧.,]/g, '')

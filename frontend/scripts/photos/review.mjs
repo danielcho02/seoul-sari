@@ -21,7 +21,8 @@ const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : n
 
 function picked(adm, pick) {
   const c = slots[`dong/${adm}`]
-  const file = join(DONG_DIR, `${adm}.webp`)
+  // 저장소에 옮긴 사진이 있으면 그것을, 아직이면(apply 전) 작업 폴더의 변환 결과를 보인다.
+  const file = [join(DONG_DIR, `${adm}.webp`), join(out, 'converted', `${adm}.webp`)].find(existsSync) ?? ''
   const img = existsSync(file) ? `<img src="data:image/webp;base64,${readFileSync(file).toString('base64')}" width="480" height="300" alt="">` : '<p class="bad">변환한 파일 없음</p>'
   const recheck = readJson(join(out, 'recheck', `${adm}.json`))
   const others = (readJson(join(out, 'candidates', `${adm}.json`))?.candidates ?? [])
@@ -33,6 +34,8 @@ function picked(adm, pick) {
     <dt>저작자</dt><dd>${esc(c?.author ?? '(credits.json에 아직 없음)')}</dd>
     <dt>라이선스</dt><dd>${link(c?.license_url, c?.license ?? '')}</dd>
     <dt>원본 페이지의 라이선스 틀</dt><dd>${esc(recheck?.templates?.join(' ') || '(다시 읽지 않음)')}</dd>
+    <dt>판정</dt><dd${recheck?.verdict?.ok === false ? ' class="bad"' : ''}>${esc(recheck ? (recheck.verdict.ok ? '통과' : `거절: ${recheck.verdict.reason}`) : '(apply 전)')}</dd>
+    ${recheck?.verdict?.notes?.length ? `<dt>사람이 볼 경고</dt><dd class="bad">${esc(recheck.verdict.notes.join(' '))}</dd>` : ''}
     <dt>판 · 확인</dt><dd>${esc(c?.revision_id)} · ${esc(c?.checked_at)} · ${esc(c?.reviewer)}</dd>
     <dt>손질</dt><dd>${esc(c?.edited)}</dd>
     ${c?.flickr_checked ? `<dt>Flickr 원 라이선스</dt><dd>${esc(c.flickr_checked)}</dd>` : ''}
