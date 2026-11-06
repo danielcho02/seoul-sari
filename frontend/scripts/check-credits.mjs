@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkCredits, SIZES } from './credits-check.mjs'
+import { seoulDate } from './photos/safe.mjs'
 
 const frontend = join(dirname(fileURLToPath(import.meta.url)), '..')
 const media = join(frontend, 'public', 'media')
@@ -43,7 +44,8 @@ const files = Object.keys(SIZES).flatMap((kind) => {
   })
 })
 
-const problems = checkCredits({ slots, dongNames, files, today: new Date().toLocaleDateString('sv-SE') })
+// apply.mjs와 같은 서울 날짜로 비교한다(CI가 UTC여도 한국 시간 0~9시에 적은 항목이 '미래'가 되지 않게).
+const problems = checkCredits({ slots, dongNames, files, today: seoulDate() })
 if (problems.length) {
   console.error(`check:credits 실패 ${problems.length}건:\n- ${problems.join('\n- ')}`)
   process.exit(1)
