@@ -58,6 +58,13 @@ describe('placeMarkers priority (QA F1·F3)', () => {
     expect(layout.extra.get('d1')).toBe(1)
   })
 
+  it('keeps the destination dot out of the station-label covers (its station name stays when the destination name is hidden)', () => {
+    // 브라우저 재측정(375×812, 동 단계): 목적지 이름은 건물 핀에 가려 빠지고 같은 역 이름표는 목적지 점에 지워져 이름이 하나도 없었다.
+    const layout = placeMarkers([spot(1, 48, 400, 400)], [building('b1', 100, 70)], dest, new Set())
+    expect(layout.destLabel).toBe(false)
+    expect(layout.covers.some((c) => c.id === 'destination')).toBe(false)
+  })
+
   it('lets the selected pill win: rank 1 folds only where the selected pill covers it', () => {
     const layout = placeMarkers([spot(1, 48, 100, 100), spot(2, 47, 104, 100)], [], null, new Set(['d2']))
     expect(layout.pills?.has('d2')).toBe(true)
