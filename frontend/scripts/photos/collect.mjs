@@ -3,6 +3,8 @@
 // 찾는 순서(plan): ① Wikidata 동 항목의 대표 이미지(P18) ② 그 항목의 Commons 분류(P373)
 //   ③ Commons 좌표 검색(원으로 묻고 동 경계 안만) ④ 공공누리 제1유형 — 동 단위로 찾을 수 있는 공식 검색 API를 찾지 못해(2026-11-06) 사람이
 //   원본 페이지에서 유형을 확인해 <out>/manual.json에 적는다: { "<adm_cd10>": [{ source_page, author, license, license_url, title }] }
+// ⑤ 사람이 Commons 검색 등으로 찾은 파일: <out>/extra.json { "<adm_cd10>": ["File:…"] }. 위치는 사람이 확인한 것만 넣는다
+//   (같은 라이선스·크기 거르기를 거친다).
 // Wikidata에는 한국행정구역분류 속성(P14697)이 있지만 서울 동 항목(742개, 2026-11-06 조사)에는 거의 쓰이지 않았고,
 // 행정동 코드(adm_cd10)와 체계도 다르다. 그래서 구 이름·동 이름(표기 차이만 없앰)·좌표(P625가 동 경계 안)가
 // 모두 맞을 때만 그 항목으로 본다. 좌표가 없는 항목은 쓰지 않는다.
@@ -26,7 +28,7 @@ const RATIO = 16 / 10
 const MIN_CROP_WIDTH = 960
 const croppable = (w, h) => Math.min(w, h * RATIO) >= MIN_CROP_WIDTH
 const MAX_CATEGORY_FILES = 2000
-const PRIORITY = { manual: 0, 'wikidata-p18': 1, 'commons-category': 2, 'commons-geo': 3 }
+const PRIORITY = { manual: 0, 'wikidata-p18': 1, 'commons-category': 2, 'commons-geo': 3, 'commons-search': 4 }
 
 async function wikidataDongs() {
   const cache = join(out, 'wikidata.json')
@@ -119,7 +121,9 @@ function toCandidate(page, sources) {
   }
 }
 
-const manual = existsSync(join(out, 'manual.json')) ? JSON.parse(readFileSync(join(out, 'manual.json'), 'utf8')) : {}
+const readOptional = (name) => (existsSync(join(out, name)) ? JSON.parse(readFileSync(join(out, name), 'utf8')) : {})
+const manual = readOptional('manual.json')
+const extra = readOptional('extra.json')
 const wd = await wikidataDongs()
 const targets = dongs().filter((d) => guList.includes(d.adm_cd10.slice(0, 5)))
 
@@ -139,6 +143,7 @@ for (const d of targets) {
   }
   const geo = await geoFiles(d.geometry)
   add(geo.titles, 'commons-geo')
+  add(extra[d.adm_cd10] ?? [], 'commons-search')
 
   const rejected = {}
   const candidates = []
@@ -165,6 +170,7 @@ for (const d of targets) {
       geo_in_polygon: geo.titles.length,
       geo_capped: geo.capped,
       manual: (manual[d.adm_cd10] ?? []).length,
+      commons_search: (extra[d.adm_cd10] ?? []).length,
     },
     rejected,
     candidates,
