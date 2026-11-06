@@ -6,7 +6,7 @@ import { useReducedMotion } from '../hooks/useMotion'
 import { useSubway } from '../hooks/useSubway'
 import { scoreBucket } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
-import { fitToSafeArea, focusBox, focusCodes, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, isWide, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
 import type { BuildingPin } from '../lib/buildings'
 import { screenToMap } from '../lib/camera'
 import type { LabelBox } from '../lib/geo'
@@ -51,8 +51,6 @@ const ZOOM_STEP = 1.5
 // 건물 핀은 동·역 단계에서 이만큼(지도 폭, 지도 좌표) 가까이 볼 때만 찍는다(결정 3). 멀리서는 읽을 수 없고 동 핀을 가린다.
 const BUILDING_MAX_VIEW_W = 400
 const STACK_ZOOM = 2
-const WIDE_QUERY = '(min-width: 1024px)'
-const isWide = () => typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
 const DEST_ID = 'destination'
 const quantize = (n: number) => Math.exp(Math.round(Math.log(n) / 0.02) * 0.02)
 
