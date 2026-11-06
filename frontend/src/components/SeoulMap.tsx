@@ -6,7 +6,7 @@ import { useReducedMotion } from '../hooks/useMotion'
 import { useSubway } from '../hooks/useSubway'
 import { scoreBucket } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
-import { fitToSafeArea, focusBox, focusCodes, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, isWide, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
 import type { BuildingPin } from '../lib/buildings'
 import { screenToMap } from '../lib/camera'
 import type { LabelBox } from '../lib/geo'
@@ -51,8 +51,6 @@ const ZOOM_STEP = 1.5
 // 건물 핀은 동·역 단계에서 이만큼(지도 폭, 지도 좌표) 가까이 볼 때만 찍는다(결정 3). 멀리서는 읽을 수 없고 동 핀을 가린다.
 const BUILDING_MAX_VIEW_W = 400
 const STACK_ZOOM = 2
-const WIDE_QUERY = '(min-width: 1024px)'
-const isWide = () => typeof window.matchMedia === 'function' && window.matchMedia(WIDE_QUERY).matches
 const DEST_ID = 'destination'
 const quantize = (n: number) => Math.exp(Math.round(Math.log(n) / 0.02) * 0.02)
 
@@ -134,12 +132,12 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
         return at ? [{ pin, at }] : []
       })
     : []
-  // 목적지 알약은 늘 보이고, 결과 핀이 그 자리와 건물 핀을 피한다. 겹치는 점은 묶는다.
+  // 목적지 점은 늘 보이고 결과 알약이 그 점과 건물 핀을 피한다. 목적지 이름은 다른 표지에 가리면 뺀다. 겹치는 점은 묶는다.
   const destPoint = dest && destination ? { id: DEST_ID, x: dest.x ?? 0, y: dest.y ?? 0, label: destination.name } : null
   // 올려 둔 묶음 점은 알약으로 펼치지 않는다(펼치면 자리가 움직여 누를 수 없다). 고르거나 펼친 핀만 늘 알약.
-  const base = placeMarkers(pins, buildings, destPoint, new Set([DEST_ID, ...[selectedId, revealed].filter((c): c is string => !!c)]))
+  const base = placeMarkers(pins, buildings, destPoint, new Set([selectedId, revealed].filter((c): c is string => !!c)))
   const hoveredStack = !!hoveredId && !!base.extra.get(hoveredId) && !!base.pills && !base.pills.has(hoveredId)
-  const layout = hoveredStack ? base : placeMarkers(pins, buildings, destPoint, new Set([DEST_ID, ...pinned]))
+  const layout = hoveredStack ? base : placeMarkers(pins, buildings, destPoint, pinned)
   // 표지가 덮는 화면 자리를 지도 좌표로(그 밑의 역 이름표를 뺀다).
   const px = sized ? Math.min(size.w / vb[2], size.h / vb[3]) : 1
   const labelCovers: LabelBox[] = layout.covers.map((c) => {
@@ -214,7 +212,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
 
       {dest && destination && (
         <div className="dest" style={dest.style} aria-hidden="true">
-          <span className="dest-pill">{destination.name}</span>
+          {layout.destLabel && <span className="dest-pill">{destination.name}</span>}
         </div>
       )}
 

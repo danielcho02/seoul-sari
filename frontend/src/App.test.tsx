@@ -259,6 +259,34 @@ describe('results (personas on the mock API)', () => {
     await user.click(within(toggle).getByRole('button', { name: '지도' }))
     expect(stage()).toHaveClass('view-map')
   })
+
+  it('shows the map when a level on the location line is chosen from the list, and keeps the list scroll (browser QA F2)', async () => {
+    // 브라우저 QA(375×812): 목록 화면에서 위치 줄을 누르면 보이지 않는 지도만 움직였다(결정 D2: 지도 탭으로 바꾼다).
+    const scrollTo = vi.fn()
+    vi.stubGlobal('scrollTo', scrollTo)
+    const { user } = setup()
+    await search(user, P1)
+    Object.defineProperty(window, 'scrollY', { value: 640, configurable: true })
+    await user.click((await railItems())[0])
+    const level = within(screen.getByRole('group', { name: '지도 범위' })).getByRole('button', { name: '관악구' })
+    await user.click(level)
+    expect(stage()).toHaveClass('view-map')
+    expect(level).toHaveFocus()
+    await user.click(within(screen.getByRole('group', { name: '보기' })).getByRole('button', { name: '목록' }))
+    expect(stage()).toHaveClass('view-list')
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 640))
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+  })
+
+  it('keeps the list when Escape on the location line returns to the whole city (santa round 3)', async () => {
+    const { user } = setup()
+    await search(user, P1)
+    await user.click((await railItems())[0])
+    within(screen.getByRole('group', { name: '지도 범위' })).getByRole('button', { name: '관악구' }).focus()
+    await user.keyboard('{Escape}')
+    expect(within(screen.getByRole('group', { name: '지도 범위' })).getByRole('button', { name: /서울특별시/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(stage()).toHaveClass('view-list')
+  })
 })
 
 describe('results interaction', () => {
