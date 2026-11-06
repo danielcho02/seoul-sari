@@ -20,16 +20,28 @@ export interface MediaCredit {
   reviewer?: string
   // Commons가 아닌 출처(공공누리)의 작품 제목.
   subject?: string
+  // 라이선스 제공자가 붙인 제목(예: Flickr에서 옮긴 사진의 Flickr 제목). 있으면 이것을 작품 제목으로 보인다.
+  work_title?: string
 }
 
 export type Slots = Record<string, MediaCredit>
 
 export const SLOTS = (JSON.parse(creditsRaw) as { slots: Slots }).slots
 
-// 작품 제목: Commons면 원본 파일 이름, 아니면 적어 둔 subject, 그것도 없으면 "원본".
+// 작품 제목: 라이선스 제공자가 붙인 제목(work_title)이 있으면 그것, Commons면 원본 파일 이름, 아니면 subject, 없으면 "원본".
 export function workTitle(c: MediaCredit): string {
+  if (c.work_title) return c.work_title
   const file = c.source_page?.match(/^https:\/\/commons\.wikimedia\.org\/wiki\/File:([^?#]+)/)?.[1]
-  if (file) return decodeURIComponent(file).replace(/_/g, ' ')
+  if (file) {
+    // 주소의 %가 깨져 있어도 페이지 전체가 멈추지 않게 원문을 쓴다.
+    let name = file
+    try {
+      name = decodeURIComponent(file)
+    } catch {
+      // URIError: 그대로 둔다
+    }
+    return name.replace(/_/g, ' ')
+  }
   return c.subject ?? '원본'
 }
 

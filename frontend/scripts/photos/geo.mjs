@@ -38,6 +38,14 @@ const metres = (lat1, lng1, lat2, lng2) => {
 // Commons 좌표 검색은 원만 받는다(최대 10km). 경계 상자를 덮는 원을 묻고, 결과는 inside로 다시 거른다.
 const MAX_RADIUS_M = 10_000
 const MARGIN_M = 50
+// 후보 사진의 위치: 좌표 검색(commons-geo)으로 온 것은 이미 경계 안이다. Wikidata P18·분류·검색으로 온 것은
+// 파일 좌표가 있으면 경계 안/밖을 보고, 없으면 "위치 미확인"(검수표에서 사람이 본다). coords: [경도, 위도] | null.
+export function locationOf({ coords, sources, geometry }) {
+  if (sources.includes('commons-geo')) return 'inside'
+  if (!coords) return 'unverified'
+  return inside(coords, geometry) ? 'inside' : 'outside'
+}
+
 export function circleFor(geometry) {
   const [x0, y0, x1, y1] = bbox(geometry)
   return {

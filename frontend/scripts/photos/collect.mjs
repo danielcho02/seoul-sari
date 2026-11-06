@@ -3,16 +3,19 @@
 // 찾는 순서(plan): ① Wikidata 동 항목의 대표 이미지(P18) ② 그 항목의 Commons 분류(P373)
 //   ③ Commons 좌표 검색(원으로 묻고 동 경계 안만) ④ 공공누리 제1유형 — 동 단위로 찾을 수 있는 공식 검색 API를 찾지 못해(2026-11-06) 사람이
 //   원본 페이지에서 유형을 확인해 <out>/manual.json에 적는다: { "<adm_cd10>": [{ source_page, author, license, license_url, title }] }
+//   (credits.json에 적을 때 작품 제목은 subject 칸에 둔다. check:credits가 Commons가 아닌 출처에 요구한다.)
+// ⑤ 사람이 Commons 검색 등으로 찾은 파일: <out>/extra.json { "<adm_cd10>": ["File:…"] }. 위치는 사람이 확인한 것만 넣는다
+//   (같은 라이선스·크기 거르기를 거친다).
 // Wikidata에는 한국행정구역분류 속성(P14697)이 있지만 서울 동 항목(742개, 2026-11-06 조사)에는 거의 쓰이지 않았고,
 // 행정동 코드(adm_cd10)와 체계도 다르다. 그래서 구 이름·동 이름(표기 차이만 없앰)·좌표(P625가 동 경계 안)가
 // 모두 맞을 때만 그 항목으로 본다. 좌표가 없는 항목은 쓰지 않는다.
 // --force로 다시 모으면 후보 순서가 바뀔 수 있어 그 동의 작은 사진·한 장 모음을 지운다(번호가 어긋나지 않게).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { arg, commons, dongs, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
-import { circleFor, inside } from './geo.mjs'
+import { arg, commons, dongs, fileInfoQuery, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
+import { circleFor, inside, locationOf } from './geo.mjs'
 import { licenceVerdict } from './license.mjs'
-import { authorOf } from './safe.mjs'
+import { authorOf, fileTitle } from './safe.mjs'
 
 const out = outsideRepo(arg('out'))
 const guList = (arg('gu') ?? '').split(',').filter(Boolean)
@@ -26,12 +29,12 @@ const RATIO = 16 / 10
 const MIN_CROP_WIDTH = 960
 const croppable = (w, h) => Math.min(w, h * RATIO) >= MIN_CROP_WIDTH
 const MAX_CATEGORY_FILES = 2000
-const PRIORITY = { manual: 0, 'wikidata-p18': 1, 'commons-category': 2, 'commons-geo': 3 }
+const PRIORITY = { manual: 0, 'wikidata-p18': 1, 'commons-category': 2, 'commons-geo': 3, 'commons-search': 4 }
 
 async function wikidataDongs() {
   const cache = join(out, 'wikidata.json')
   if (existsSync(cache)) return JSON.parse(readFileSync(cache, 'utf8'))
-  const rows = await sparql(`SELECT ?item ?label ?guLabel ?coord ?image ?cat WHERE {
+  const rows = await sparql(`SELECT ?item ?label ?guLabel ?coord ?image ?cat ?siteName WHERE {
     ?item wdt:P31 wd:Q490329; wdt:P131 ?gu. ?gu wdt:P131 wd:Q8684.
     ?item rdfs:label ?label FILTER(LANG(?label) = "ko")
     ?gu rdfs:label ?guLabel FILTER(LANG(?guLabel) = "ko")
@@ -74,15 +77,13 @@ async function geoFiles(geometry) {
 async function fileInfo(titles) {
   const pages = []
   for (let i = 0; i < titles.length; i += 50) {
-    const res = await commons({
-      action: 'query',
-      titles: titles.slice(i, i + 50).join('|'),
-      prop: 'imageinfo|info',
-      iiprop: 'url|size|mime|sha1|extmetadata',
-      iiurlwidth: '480',
-      iiextmetadatafilter: 'LicenseShortName|License|LicenseUrl|UsageTerms|Artist|Attribution|Credit|Restrictions|DateTimeOriginal',
-    })
-    pages.push(...(res.query?.pages ?? []))
+    const res = await commons(fileInfoQuery(titles.slice(i, i + 50)))
+    // 한 번에 다 오지 않았으면(좌표·파일 정보가 잘림) 빠진 정보로 판정하지 않고 멈춘다.
+    if (res.continue) throw new Error(`파일 정보가 한 번에 다 오지 않음(continue: ${Object.keys(res.continue).join(',')})`)
+    const asked = new Map()
+    for (const n of res.query?.normalized ?? []) asked.set(n.to, n.from)
+    for (const r of res.query?.redirects ?? []) asked.set(r.to, asked.get(r.from) ?? r.from)
+    pages.push(...(res.query?.pages ?? []).map((p) => ({ ...p, asked: asked.get(p.title) ?? p.title })))
     await sleep(150)
   }
   return pages
@@ -119,7 +120,9 @@ function toCandidate(page, sources) {
   }
 }
 
-const manual = existsSync(join(out, 'manual.json')) ? JSON.parse(readFileSync(join(out, 'manual.json'), 'utf8')) : {}
+const readOptional = (name) => (existsSync(join(out, name)) ? JSON.parse(readFileSync(join(out, name), 'utf8')) : {})
+const manual = readOptional('manual.json')
+const extra = readOptional('extra.json')
 const wd = await wikidataDongs()
 const targets = dongs().filter((d) => guList.includes(d.adm_cd10.slice(0, 5)))
 
@@ -139,12 +142,18 @@ for (const d of targets) {
   }
   const geo = await geoFiles(d.geometry)
   add(geo.titles, 'commons-geo')
+  add((extra[d.adm_cd10] ?? []).map(fileTitle), 'commons-search')
 
   const rejected = {}
   const candidates = []
   for (const page of await fileInfo([...found.keys()])) {
-    const r = toCandidate(page, found.get(page.title) ?? [])
-    if (r.candidate) candidates.push(r.candidate)
+    const sources = found.get(page.asked) ?? []
+    const r = toCandidate(page, sources)
+    // P18·분류·검색으로 온 파일도 좌표가 있으면 동 경계 안이어야 한다. 좌표가 없으면 '위치 미확인'으로 검수표에 보인다.
+    const c0 = page.coordinates?.[0]
+    const where = locationOf({ coords: c0 ? [c0.lon, c0.lat] : null, sources, geometry: d.geometry })
+    if (r.candidate && where === 'outside') rejected['동 경계 밖 좌표'] = (rejected['동 경계 밖 좌표'] ?? 0) + 1
+    else if (r.candidate) candidates.push({ ...r.candidate, location: where })
     else rejected[r.rejected] = (rejected[r.rejected] ?? 0) + 1
   }
   for (const m of manual[d.adm_cd10] ?? []) {
@@ -165,6 +174,7 @@ for (const d of targets) {
       geo_in_polygon: geo.titles.length,
       geo_capped: geo.capped,
       manual: (manual[d.adm_cd10] ?? []).length,
+      commons_search: (extra[d.adm_cd10] ?? []).length,
     },
     rejected,
     candidates,
