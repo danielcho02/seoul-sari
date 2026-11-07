@@ -1684,6 +1684,23 @@
       "checked_at": "2026-11-06",
       "reviewer": "claude 시각 확인, 사용자 검수표 승인 2026-11-06"
     },
+    "dong/1144070000": {
+      "label": "마포구 망원2동",
+      "downloaded": true,
+      "adm_cd10": "1144070000",
+      "source_page": "https://data.si.re.kr/photo/03m03102da7000",
+      "file_url": "https://data.si.re.kr/sites/default/files/photos/03M03102Da7000.jpg",
+      "file_sha1": "0c90516d17d0dd2e48d2e23bef103faad4b97e35",
+      "webp_sha1": "86c9b81be4b0b6e7cafedfab9cf80b00d6f5203e",
+      "thumb_sha1": "91f7461601619dc24b98a2247672b215000caba2",
+      "author": "서울경관기록화 사업 2004/2005, 서울특별시",
+      "license": "공공누리 제1유형",
+      "license_url": "https://www.kogl.or.kr/info/licenseType1.do",
+      "subject": "마포구청역 교차로 — 마포구청역",
+      "edited": "16:10 가운데 맞춤 자르기, 960×600 확대(공개본 가로 900px), WebP 변환",
+      "checked_at": "2026-11-07",
+      "reviewer": "claude 시각 확인, 사용자 사용 승인 2026-11-07"
+    },
     "dong/1144071000": {
       "label": "마포구 연남동",
       "downloaded": true,
