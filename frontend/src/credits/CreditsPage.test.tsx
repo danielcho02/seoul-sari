@@ -24,6 +24,8 @@ const DONG: Record<string, MediaCredit> = {
 }
 
 const items = () => screen.getAllByRole('listitem')
+// 목록은 한 번만 찾는다. 항목마다 문서 전체를 다시 찾으면 항목 수의 제곱으로 느려진다(427개 동이면 CI 15초를 넘는다).
+const itemsBySlot = () => new Map(items().map((el) => [el.dataset.slot, el]))
 
 describe('workTitle', () => {
   it('reads the Commons file name from the source page, decoded', () => {
@@ -57,15 +59,18 @@ describe('CreditsPage (사진 출처 페이지)', () => {
     render(<CreditsPage />)
     expect(DOWNLOADED.length).toBeGreaterThan(0)
     expect(items()).toHaveLength(DOWNLOADED.length)
-    // 받지 않은 슬롯(구로구 구 사진, 영상)은 싣지 않는다.
-    expect(document.querySelector('[data-slot="gu/1153"]')).toBeNull()
+    // 받지 않은 슬롯(영상)은 싣지 않는다. 구로구 구 사진은 2026-11-09에 받아 실린다.
+    expect(document.querySelector('[data-slot="gu/1153"]')).not.toBeNull()
+    expect(SLOTS['video/seoul-loop']?.downloaded).toBe(false)
+    expect(document.querySelector('[data-slot="video/seoul-loop"]')).toBeNull()
     expect(screen.queryByText('서울 영상')).not.toBeInTheDocument()
   })
 
   it('shows name, small photo, author, licence link, source link, edits and check date for each item', () => {
     render(<CreditsPage />)
+    const bySlot = itemsBySlot()
     for (const [slot, c] of DOWNLOADED) {
-      const li = items().find((el) => el.dataset.slot === slot)!
+      const li = bySlot.get(slot)!
       expect(li).toHaveTextContent(c.label)
       const thumb = slot.startsWith('gu/') ? `/media/gu/${c.sgg_cd5}-thumb.webp` : `/media/dong/${c.adm_cd10}-thumb.webp`
       expect(li.querySelector('img')).toHaveAttribute('src', thumb)
@@ -84,9 +89,10 @@ describe('CreditsPage (사진 출처 페이지)', () => {
     render(<CreditsPage />)
     const bySa = DOWNLOADED.filter(([, c]) => /BY-SA/.test(c.license ?? ''))
     expect(bySa.length).toBeGreaterThan(0)
+    const bySlot = itemsBySlot()
     for (const [slot, c] of bySa) {
       expect(c.edited).toBeTruthy()
-      expect(items().find((el) => el.dataset.slot === slot)).toHaveTextContent(c.edited!)
+      expect(bySlot.get(slot)).toHaveTextContent(c.edited!)
     }
   })
 
