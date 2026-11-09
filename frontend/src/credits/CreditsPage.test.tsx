@@ -59,6 +59,8 @@ describe('CreditsPage (사진 출처 페이지)', () => {
     expect(items()).toHaveLength(DOWNLOADED.length)
     // 받지 않은 슬롯(영상)은 싣지 않는다. 구로구 구 사진은 2026-11-09에 받아 실린다.
     expect(document.querySelector('[data-slot="gu/1153"]')).not.toBeNull()
+    expect(SLOTS['video/seoul-loop']?.downloaded).toBe(false)
+    expect(document.querySelector('[data-slot="video/seoul-loop"]')).toBeNull()
     expect(screen.queryByText('서울 영상')).not.toBeInTheDocument()
   })
 
