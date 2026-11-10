@@ -12,6 +12,7 @@ export const SIZES = { gu: { hero: [1200, 750], thumb: [240, 150] }, dong: { her
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const SHA1 = /^[0-9a-f]{40}$/
 // commons.m(모바일)·/w/index.php 주소도 Commons로 본다. 받는 꼴은 /wiki/File:<이름> 하나뿐이다(R4-03).
+export const USER_PROVIDED = '사용자 제공(라이선스 미확인)'
 const COMMONS_ANY = /^https?:\/\/commons(\.m)?\.wikimedia\.org\//i
 const COMMONS_FILE = /^https:\/\/commons\.wikimedia\.org\/wiki\/File:([^?#]+)/
 
@@ -39,13 +40,16 @@ export function checkCredits({ slots, dongNames, files, today }) {
     need(!seen.has(`${kind}/${code}`), `${seen.get(`${kind}/${code}`)}와 같은 파일(${kind}/${code})을 가리킴`)
     seen.set(`${kind}/${code}`, slot)
     need(c.label, 'label 없음')
-    need(/^https:\/\//.test(c.source_page ?? ''), '원본 주소(source_page) 없음')
+    // 사용자가 직접 준 사진: 출처·라이선스를 확인하지 않기로 한 사용자 결정(2026-11-10). 라이선스를 지어내지 않고 이 표시로만 통과시킨다.
+    const userProvided = c.provided_by_user === true
+    need(!userProvided || c.license === USER_PROVIDED, `사용자 제공 사진의 라이선스는 '${USER_PROVIDED}'로만 적는다: ${c.license}`)
+    need(userProvided || /^https:\/\//.test(c.source_page ?? ''), '원본 주소(source_page) 없음')
     need(c.author, '저작자(author) 없음')
     need(!authorPlaceholder(c.author), `저작자 표시에 빈칸이 남아 있음: ${c.author}`)
-    const verdict = licenceVerdict({ shortName: c.license })
+    const verdict = userProvided ? { ok: true } : licenceVerdict({ shortName: c.license })
     need(verdict.ok, `쓸 수 없는 라이선스: ${c.license} (${verdict.reason})`)
     // 퍼블릭 도메인 말고는 라이선스 주소가 있어야 하고, 라이선스 이름과 맞아야 한다.
-    need(/^(public domain|pd\b|pd-)/i.test(c.license ?? '') || c.license_url, '라이선스 주소(license_url) 없음')
+    need(userProvided || /^(public domain|pd\b|pd-)/i.test(c.license ?? '') || c.license_url, '라이선스 주소(license_url) 없음')
     // 출처 페이지가 href로 쓴다. https만 받는다.
     need(!c.license_url || /^https:\/\//.test(c.license_url), `라이선스 주소는 https여야 함: ${c.license_url}`)
     // Commons가 아닌 출처(공공누리 등)는 파일 이름에서 작품 제목을 얻을 수 없으니 subject가 있어야 한다.
