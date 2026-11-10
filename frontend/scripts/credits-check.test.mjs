@@ -111,6 +111,16 @@ describe('checkCredits', () => {
     expect(run({ ...OK, 'dong/1162058500': { ...DONG, ...change } })).toEqual(expect.arrayContaining([expect.stringContaining(message)]))
   })
 
+
+  // 사용자가 직접 준 사진(출처·라이선스를 사용자가 확인하지 않기로 함, 2026-11-10). 지어낸 라이선스 대신 그대로 적는다.
+  const USER = { ...DONG, source_page: undefined, file_url: undefined, license: '사용자 제공(라이선스 미확인)', license_url: undefined, revision_id: undefined, author: '사용자 제공', subject: '목4동 전통시장', provided_by_user: true }
+  it('accepts a user-provided photo only when it is marked as such (no invented licence)', () => {
+    expect(run({ ...OK, 'dong/1162058500': USER })).toEqual([])
+    expect(run({ ...OK, 'dong/1162058500': { ...USER, provided_by_user: undefined } })).toEqual(expect.arrayContaining([expect.stringContaining('라이선스')]))
+    expect(run({ ...OK, 'dong/1162058500': { ...USER, license: 'CC BY 4.0' } })).toEqual(expect.arrayContaining([expect.stringContaining('사용자 제공')]))
+    expect(run({ ...OK, 'dong/1162058500': { ...USER, subject: undefined } })).toEqual(expect.arrayContaining([expect.stringContaining('작품 제목')]))
+  })
+
   it('rejects two entries pointing at the same file', () => {
     expect(run({ ...OK, 'gu/9999': { ...GU, label: '가짜' } })).toEqual(expect.arrayContaining([expect.stringContaining('같은 파일')]))
   })

@@ -15,9 +15,13 @@ export function Credit({ credit: c }: { credit: MediaCredit }) {
         c.license
       )}{' '}
       ·{' '}
-      <a href={c.source_page ?? undefined} target="_blank" rel="noopener noreferrer">
-        {workTitle(c)} <span className="sr-only">(새 탭에서 열림)</span>
-      </a>
+      {c.source_page ? (
+        <a href={c.source_page} target="_blank" rel="noopener noreferrer">
+          {workTitle(c)} <span className="sr-only">(새 탭에서 열림)</span>
+        </a>
+      ) : (
+        workTitle(c)
+      )}
       {c.edited && <> · {c.edited}</>}
     </>
   )

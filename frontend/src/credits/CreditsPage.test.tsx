@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import creditsRaw from '../media/credits.json?raw'
 import CreditsPage from './CreditsPage'
-import { workTitle, type MediaCredit } from './credits'
+import { workTitle, type MediaCredit, type Slots } from './credits'
 
 const SLOTS = (JSON.parse(creditsRaw) as { slots: Record<string, MediaCredit> }).slots
 const DOWNLOADED = Object.entries(SLOTS).filter(([slot, c]) => c.downloaded && /^(gu|dong)\//.test(slot))
@@ -79,10 +79,19 @@ describe('CreditsPage (사진 출처 페이지)', () => {
       if (c.license_url) expect(within(li).getByRole('link', { name: `${c.license} (새 탭에서 열림)` })).toHaveAttribute('href', c.license_url)
       else expect(li).toHaveTextContent(c.license!)
       // 작품 제목(원본 파일 이름)이 원본으로 가는 링크다(CC BY 2.0·3.0은 제목을 적도록 한다).
-      expect(within(li).getByRole('link', { name: `${workTitle(c)} (새 탭에서 열림)` })).toHaveAttribute('href', c.source_page)
+      if (c.source_page) expect(within(li).getByRole('link', { name: `${workTitle(c)} (새 탭에서 열림)` })).toHaveAttribute('href', c.source_page)
+      else expect(li).toHaveTextContent(workTitle(c))
       expect(li).toHaveTextContent(c.edited!)
       expect(li).toHaveTextContent(`확인 ${c.checked_at}`)
     }
+  })
+
+  it('shows the title of a user-provided photo as plain text, not a dead link', () => {
+    const slot = { label: '양천구 목4동', downloaded: true, adm_cd10: '1147054000', source_page: null, license_url: null, author: '사용자 제공', license: '사용자 제공(라이선스 미확인)', subject: '목4동 전통시장', provided_by_user: true, edited: '자르기', checked_at: '2026-11-10' }
+    render(<CreditsPage slots={{ 'dong/1147054000': slot } as Slots} />)
+    expect(screen.queryByRole('link', { name: /목4동 전통시장/ })).toBeNull()
+    expect(screen.getByText(/목4동 전통시장/)).toBeInTheDocument()
+    expect(screen.getByRole('listitem')).toHaveTextContent('사용자 제공(라이선스 미확인)')
   })
 
   it('always shows the edits of a CC BY-SA photo (변경 표시)', () => {
