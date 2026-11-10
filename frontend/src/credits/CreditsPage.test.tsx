@@ -87,7 +87,7 @@ describe('CreditsPage (사진 출처 페이지)', () => {
   })
 
   it('shows the title of a user-provided photo as plain text, not a dead link', () => {
-    const slot = { label: '양천구 목4동', downloaded: true, adm_cd10: '1147054000', author: '사용자 제공', license: '사용자 제공(라이선스 미확인)', subject: '목4동 전통시장', provided_by_user: true, edited: '자르기', checked_at: '2026-11-10' }
+    const slot = { label: '양천구 목4동', downloaded: true, adm_cd10: '1147054000', source_page: null, license_url: null, author: '사용자 제공', license: '사용자 제공(라이선스 미확인)', subject: '목4동 전통시장', provided_by_user: true, edited: '자르기', checked_at: '2026-11-10' }
     render(<CreditsPage slots={{ 'dong/1147054000': slot } as Slots} />)
     expect(screen.queryByRole('link', { name: /목4동 전통시장/ })).toBeNull()
     expect(screen.getByText(/목4동 전통시장/)).toBeInTheDocument()
