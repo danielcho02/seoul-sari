@@ -278,3 +278,23 @@ describe('circleFor (Commons 좌표 검색 원)', () => {
     expect(c.radius).toBeLessThanOrEqual(10_000)
   })
 })
+
+// FlickreviewR의 reviewlicense는 Commons 틀 이름(cc-zero, cc-by-sa-4.0)으로 적힌다.
+// 실제 사례: File:Baekje Stone Chamber Tombs in Bangi-dong 1.jpg(CC0, 2021-05-22 검토 통과)가 막혔다.
+describe('FlickreviewR reviewlicense 틀 이름', () => {
+  const review = (licence) =>
+    `{{FlickreviewR|status=passed|sourceurl=https://flickr.com/photos/x/1|reviewdate=2021-05-22|reviewlicense=${licence}|reviewer=FlickreviewR 2}}`
+
+  it.each(['cc-zero', 'cc0', 'cc-by-sa-4.0', 'cc-by-2.0'])('accepts a passed review on %s', (licence) => {
+    expect(flickrReviewed(review(licence))).toBe(true)
+  })
+
+  it.each(['cc-by-nc-2.0', 'cc-by-nd-2.0', 'all-rights-reserved'])('still rejects a passed review on %s', (licence) => {
+    expect(flickrReviewed(review(licence))).toBe(false)
+  })
+
+  it('passes a CC0 Flickr photo whose review says cc-zero', () => {
+    const wikitext = `|source=https://www.flickr.com/photos/x/1\n{{cc-zero}}\n${review('cc-zero')}`
+    expect(pageVerdict({ meta: meta('CC0'), wikitext })).toMatchObject({ ok: true, licence: 'CC0', flickr: true })
+  })
+})

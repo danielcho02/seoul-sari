@@ -74,11 +74,14 @@ function parts(template) {
 //       LicenseReview|…|검토자|날짜(둘 이상), Flickr upload bot 틀의 reviewer. 파라미터 없는 틀은 "검토 대기"라 통과가 아니다.
 // FlickreviewR의 통과 상태는 Commons가 정한 네 값(pass, passed, passed_changed, pass-change)뿐이다(대소문자 그대로). 그 밖은 "검토 대기"로 본다.
 // 대입된 형태 {{User:FlickreviewR/reviewed-pass|…}}와 이름 붙은 {{Flickrreview|user=…|date=…}}도 통과로 본다.
+// FlickreviewR의 reviewlicense는 Commons 틀 이름으로 적힌다. CC0 틀은 {{cc-zero}}라 cc0으로 맞춘다.
+const reviewCode = (licence) => licence.trim().toLowerCase().replace(/^cc-zero\b/, 'cc0')
+
 export function flickrReviewed(wikitext) {
   return templatesOf(wikitext).some((t) => {
     const { name, args, named, positional } = parts(t)
     if (name === 'flickreviewr')
-      return /^(?:pass|passed|passed_changed|pass-change)$/.test(named.status ?? '') && (!named.reviewlicense || licenceVerdict({ shortName: named.reviewlicense }).ok)
+      return /^(?:pass|passed|passed_changed|pass-change)$/.test(named.status ?? '') && (!named.reviewlicense || licenceVerdict({ shortName: reviewCode(named.reviewlicense) }).ok)
     if (name === 'user:flickreviewr/reviewed-pass') return true
     if (name === 'flickrreview') return (args.length === 2 && positional.length === 2) || (Boolean(named.user && named.date) && positional.length === 0)
     // {{LicenseReview|원본 주소|검토자|날짜}}: 세 칸이 모두 있어야 검토가 끝난 것이다.
@@ -155,7 +158,7 @@ ${transcluded.map((t) => `{{${t.replace(/^Template:/i, '')}}}`).join('')}`
     const reviewed = templatesOf(wikitext)
       .map(parts)
       .filter((p) => p.name === 'flickreviewr' && p.named.reviewlicense)
-    if (reviewed.length && !reviewed.some((p) => p.named.reviewlicense.toLowerCase() === toCode(v.licence)))
+    if (reviewed.length && !reviewed.some((p) => reviewCode(p.named.reviewlicense) === toCode(v.licence)))
       return no(`Flickr 검토 때 라이선스(${reviewed.map((p) => p.named.reviewlicense).join(', ')})와 지금 라이선스(${v.licence})가 다름 — 사람이 확인할 것`)
   }
   // 파노라마의 자유 경고(찍힌 건물·조각의 저작권)는 막지 않고 검수표에 보인다. 판단은 사람이 한다.
