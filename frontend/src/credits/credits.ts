@@ -18,6 +18,8 @@ export interface MediaCredit {
   revision_id?: string
   checked_at?: string
   reviewer?: string
+  // 사용자가 직접 준 사진(출처·라이선스 미확인, check:credits가 license 문구와 함께 검사).
+  provided_by_user?: boolean
   // Commons가 아닌 출처(공공누리)의 작품 제목.
   subject?: string
   // 라이선스 제공자가 붙인 제목(예: Flickr에서 옮긴 사진의 Flickr 제목). 있으면 이것을 작품 제목으로 보인다.
