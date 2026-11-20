@@ -217,10 +217,18 @@ function otherDong(texts, dong, allDongNames, brands) {
   for (const b of [...brands].sort((a, c) => c.length - a.length)) body = body.split(b).join(' ')
   const words = body.split(/[\s,()[\]—–/~-]+/).filter((w) => w && !/[구로길역]$/.test(w))
   const haystack = words.join(' ')
-  return allDongNames.find((n) => {
-    const base = baseOf(n)
-    return base !== own && haystack.includes(base)
-  })
+  // 동 이름 사전으로 왼쪽부터 가장 긴 이름을 읽는다. 자기 동 이름 안에 든 다른 동 이름(북아현동의 "아현", 신길동의 "길동")은
+  // 자기 이름이 먼저 읽혀서 건너뛰고, 다른 동 이름 안에 자기 이름이 든 경우(신대방동의 "대방")는 긴 쪽(신대방)이 읽혀 다른 동이 된다.
+  const names = new Map(allDongNames.map((n) => [baseOf(n), n]))
+  names.set(own, dong.name)
+  const keys = [...names.keys()].sort((x, y) => y.length - x.length)
+  for (let i = 0; i < haystack.length; ) {
+    const k = keys.find((key) => haystack.startsWith(key, i))
+    if (!k) i++
+    else if (k === own) i += k.length
+    else return names.get(k)
+  }
+  return undefined
 }
 
 // row: parseSearch의 행(code, plat·plng, dlat·dlng, title, subject), dong: { name, geometry }(common.dongs()),

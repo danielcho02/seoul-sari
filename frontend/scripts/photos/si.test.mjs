@@ -305,6 +305,27 @@ describe('strictLocation', () => {
     expect(strictLocation(cam(IN, { title: '삼성동 래미안' }), BANPO, NAMES).ok).toBe(false)
   })
 
+  // 실제 동 이름에서는 한 동의 이름이 다른 동의 이름을 품는 쌍이 있다(북아현동⊃아현동, 신대방동⊃대방동, 신도림동⊃도림동).
+  // 자기 동 이름이 들어 있다고 다른 동으로 보면 안 되고, 반대(대방동 사진에 "신대방동")는 다른 동으로 봐야 한다.
+  it('a dong name that contains another dong name is still its own name', () => {
+    const at = (name, title, names) => strictLocation(cam(IN, { title }), { name, geometry: CHANGSIN2.geometry }, names)
+    const names = [...NAMES, '서대문구 북아현동', '마포구 아현동', '동작구 신대방1동', '동작구 대방동', '구로구 신도림동', '영등포구 도림동', '강동구 길동', '영등포구 신길4동', '은평구 신사2동', '성동구 사근동']
+    expect(at('서대문구 북아현동', '북아현동 골목', names).ok).toBe(true)
+    expect(at('구로구 신도림동', '신도림 야경', names).ok).toBe(true)
+    expect(at('영등포구 신길4동', '신길동벽화골목', names).ok).toBe(true)
+    expect(at('은평구 신사2동', '신사근린공원', names).ok).toBe(true)
+    expect(at('서대문구 북아현동', '북아현동 아현시장', names)).toMatchObject({ ok: false })
+    expect(at('동작구 대방동', '신대방동 골목', names)).toMatchObject({ ok: false })
+    expect(at('동작구 대방동', '신대방동 골목', names).reason).toContain('신대방')
+  })
+
+  it('every real dong accepts its own name in the title', () => {
+    const real = dongs()
+    const names = real.map((d) => d.name)
+    const bad = real.filter((d) => !strictLocation(cam(IN, { title: d.name.replace(/^\S+구\s+/, '') }), { name: d.name, geometry: CHANGSIN2.geometry }, names).ok).map((d) => d.name)
+    expect(bad).toEqual([])
+  })
+
   it('has no coordinates at all: rejected with basis none', () => {
     expect(strictLocation(row(), CHANGSIN2, NAMES)).toMatchObject({ ok: false, basis: 'none' })
   })
