@@ -3,13 +3,14 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { checkCredits } from '../credits-check.mjs'
-import { dongs } from './common.mjs'
+import { CREDITS, dongs } from './common.mjs'
 import {
   commonsShotYear,
   GU,
   guLetterOf,
   isRecent,
   parseSearch,
+  robotsAllows,
   roundOf,
   searchRequest,
   shotYear,
@@ -17,7 +18,7 @@ import {
   strictLocation,
 } from './si.mjs'
 
-const credits = JSON.parse(readFileSync(new URL('../../src/media/credits.json', import.meta.url), 'utf8'))
+const credits = JSON.parse(readFileSync(CREDITS, 'utf8'))
 
 // ---- 응답 조각 ----
 const source = (o = {}) => ({
@@ -63,7 +64,8 @@ describe('searchRequest', () => {
       json_data: {
         track_total_hits: true,
         query: { bool: { filter: [{ terms: { 'field_gu.keyword': ['W'] } }, { terms: { 'field_turn.keyword': ['06'] } }] } },
-        sort: { 'field_shooting_year.keyword': { order: 'desc' } },
+        // 같은 해끼리 순서가 정해져야 쪽을 넘겨 가며 받아도 빠지거나 겹치지 않는다(2026-11-20 실제 요청으로 확인한 정렬).
+        sort: [{ 'field_shooting_year.keyword': { order: 'desc' } }, { 'field_integrated_code_number.keyword': { order: 'asc' } }],
         from: 60,
         size: 30,
       },
@@ -157,10 +159,10 @@ describe('parseSearch', () => {
     expect(rows[0]).toMatchObject({ plat: null, plng: null, dlat: null, dlng: null, rawCamera: false })
   })
 
-  it('drops a coordinate that is not a number or is outside Korea, but keeps the row', () => {
+  it('drops a point whose latitude is not a number or whose longitude is outside Korea, but keeps the row', () => {
     const { rows } = parseSearch(resp(hit({ field_target_x_t: ['abc'], field_shooting_y_t: ['0.5'] })))
     expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ plat: null, plng: 127.00139534333327, dlat: 37.58088, dlng: null })
+    expect(rows[0]).toMatchObject({ plat: null, plng: null, dlat: null, dlng: null })
   })
 
   it('keeps a lone latitude or longitude out (a pair or nothing)', () => {
@@ -233,7 +235,12 @@ describe('roundOf', () => {
     expect(roundOf('01A00101Aa1000').author).toBe('서울경관기록화 사업 1995/1996, 서울특별시')
   })
 
-  it.each(['99V02510Db20000', '00V02510Db20000', '6V02510', '', 'x', null, undefined, 6])('throws instead of guessing for %j', (code) => {
+  it('treats 1~3차 as film (coordinates only from a V-World name search); 4차 on has recorded camera GPS', () => {
+    expect(['01', '02', '03', '04', '05', '06'].map((t) => roundOf(`${t}A00101Aa1000`).film)).toEqual([true, true, true, false, false, false])
+  })
+
+  // 7차(2024~2025)는 검색 화면의 선택지에만 있고 2026-11-20 현재 사진이 0장이다. 출처 표기를 짐작하지 않고 막는다.
+  it.each(['07V02510Db20000', '99V02510Db20000', '00V02510Db20000', '6V02510', '', 'x', null, undefined, 6])('throws instead of guessing for %j', (code) => {
     expect(() => roundOf(code)).toThrow()
   })
 })
@@ -500,5 +507,42 @@ describe('siCredit', () => {
       n++
     }
     expect(n).toBeGreaterThan(100)
+  })
+})
+
+// 2026-11-20에 받은 data.si.re.kr/robots.txt에서 User-agent: * 규칙 일부.
+const ROBOTS = `User-agent: *
+Allow: /core/*.css$
+Allow: /core/*.js$
+Disallow: /core/
+Disallow: /admin/
+Disallow: /search/
+Disallow: /search?
+Disallow: /index.php/search/
+Disallow: /*/media/oembed
+`
+
+describe('robotsAllows', () => {
+  it.each([
+    ['/search_api.php', true],
+    ['/photo/search', true],
+    ['/photo/06w00207ca40000', true],
+    ['/search/node', false],
+    ['/search?keys=a', false],
+    ['/admin/config', false],
+    ['/core/misc/a.png', false],
+    ['/core/assets/a.css', true],
+    ['/ko/media/oembed', false],
+  ])('%s -> %s', (path, ok) => {
+    expect(robotsAllows(ROBOTS, path)).toBe(ok)
+  })
+
+  it('rules for other robots do not apply, and an empty file allows everything', () => {
+    expect(robotsAllows('User-agent: Googlebot\nDisallow: /\n', '/search_api.php')).toBe(true)
+    expect(robotsAllows('', '/x')).toBe(true)
+  })
+
+  it('a blanket Disallow blocks', () => {
+    expect(robotsAllows('User-agent: *\nDisallow: /\n', '/search_api.php')).toBe(false)
   })
 })
