@@ -74,12 +74,21 @@ async function geoFiles(geometry) {
 }
 
 // 파일 정보(라이선스·저작자·크기·판)를 50개씩 묻는다.
-async function fileInfo(titles) {
+async function fileInfo(titles, size = 50) {
   const pages = []
-  for (let i = 0; i < titles.length; i += 50) {
-    const res = await commons(fileInfoQuery(titles.slice(i, i + 50)))
-    // 한 번에 다 오지 않았으면(좌표·파일 정보가 잘림) 빠진 정보로 판정하지 않고 멈춘다.
-    if (res.continue) throw new Error(`파일 정보가 한 번에 다 오지 않음(continue: ${Object.keys(res.continue).join(',')})`)
+  for (let i = 0; i < titles.length; i += size) {
+    const chunk = titles.slice(i, i + size)
+    const res = await commons(fileInfoQuery(chunk))
+    // 한 번에 다 오지 않았으면(응답 크기 한도로 좌표·파일 정보가 잘림) 반으로 나눠 다시 묻는다.
+    // 한 장도 잘리면 빠진 정보로 판정하지 않고 멈춘다.
+    if (res.continue && chunk.length > 1) {
+      pages.push(...(await fileInfo(chunk, Math.ceil(chunk.length / 2))))
+      continue
+    }
+    // 한 장만 물으면 Commons가 옛 판이 더 있다는 뜻으로 iistart를 붙인다. 최신 판만 쓰므로 그건 다 온 것으로 본다.
+    const olderRevisionsOnly = res.continue && Object.keys(res.continue).every((k) => k === 'iistart' || k === 'continue')
+      && res.query?.pages?.[0]?.imageinfo?.length
+    if (res.continue && !olderRevisionsOnly) throw new Error(`파일 정보가 한 번에 다 오지 않음(${chunk[0]}, continue: ${JSON.stringify(res.continue)})`)
     const asked = new Map()
     for (const n of res.query?.normalized ?? []) asked.set(n.to, n.from)
     for (const r of res.query?.redirects ?? []) asked.set(r.to, asked.get(r.from) ?? r.from)
