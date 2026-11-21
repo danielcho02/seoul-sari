@@ -50,7 +50,7 @@ export function parseBuildYear(input: string): number | null {
   return /^\d{4}$/.test(cleaned) ? Number(cleaned) : Number.NaN
 }
 
-const NUMBER_FIELDS = [
+export const NUMBER_FIELDS = [
   { name: 'maxDeposit', object: '최대 보증금을', topic: '최대 보증금은', min: 0, max: 50_000, unit: '만원' },
   { name: 'maxRent', object: '최대 월세를', topic: '최대 월세는', min: 10, max: 500, unit: '만원' },
   { name: 'maxCommute', object: '최대 통근시간을', topic: '최대 통근시간은', min: 10, max: 90, unit: '분' },

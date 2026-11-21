@@ -3,7 +3,7 @@ import type { Area, AreaMeta } from '../api/types'
 import type { BuildingsState } from '../hooks/useBuildings'
 import { useDialog } from '../hooks/useDialog'
 import { useExit } from '../hooks/useMotion'
-import { AMENITY_LABELS, dongName, FALLBACK_LABELS, guName, isFarFromStation } from '../lib/format'
+import { AMENITY_LABELS, budgetPercent, dongName, FALLBACK_LABELS, guName, isFarFromStation } from '../lib/format'
 import type { FocusLevel } from '../lib/mapFocus'
 import { prefersReducedMotion } from '../lib/motion'
 import { FACTOR_LABELS, FACTORS } from '../lib/weights'
@@ -164,7 +164,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
       {/* 데이터 품질은 접지 않고 늘 보인다. */}
       <p className="quality">
-        표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period}
+        표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period} · 예산 안 {budgetPercent(a.rent.budget_fit_share)}%
       </p>
 
       <details className="basis">
