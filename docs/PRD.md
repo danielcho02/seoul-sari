@@ -81,7 +81,7 @@
 - 목적지는 기본값이 없다. 고르기 전에는 추천을 요청할 수 없다.
 - 중요도가 모두 0이면 거절한다. 합이 100일 필요는 없고 비율로 바꿔 보낸다.
 
-확인: `frontend/src/lib/form.test.ts`의 `describe('PRD 5.1 입력 범위와 기본값')`(기본값 고정, 목적지 없음 오류, 화면 범위가 API 범위 안인지)와 기존 `describe('validateForm')`의 경계값·`requires a destination`·`rejects all-zero weights` 테스트.
+확인: `frontend/src/lib/form.test.ts`의 `describe('PRD 5.1 입력 범위와 기본값')`(기본값 고정, 목적지 없음 오류, 화면 범위가 API 범위 안인지)와 기존 `describe('validateForm')`의 범위 밖 값 거절·`requires a destination`·`rejects all-zero weights` 테스트.
 
 **5.2 거주지역 추천**
 
@@ -182,6 +182,7 @@
 
 - (가) 이유 문장의 수치는 같은 응답에 있는 이름 있는 필드 값이다. 동은 `rent.median_rent`, `rent.median_deposit`, `rent.budget_fit_share`(%로 표시), `nearest_station.walk_min`, `commute.minutes`, `commute.transfers`다. 건물은 `recent.n`, `recent.median_rent`, `recent.median_deposit`, `expected.steps`, `station.walk_min`, `commute.minutes`, `commute.transfers` 등이고 전체 목록은 아래 테스트에 있다. 예외는 역 거리 상한(km), 점수 자료가 없을 때 쓰는 중간값 50, 기간 문자열뿐이다.
 - (나) 그 필드는 상세 화면에 이유 문장과 따로 표시된다. 동은 5.2의 ①~⑥, 건물은 건물 목록의 각 행이다.
+  - 알려진 차이(결정 대기): 건물 이유 문장의 예상 월세는 사용자 보증금 상한에 맞춘 단계의 값이고, 화면은 최근 보증금 중앙값에 가까운 단계의 값을 보여 준다(예: 문장 3,000/44.9만원, 화면 1,000/56.8만원). 어느 쪽에 맞출지 정할 때까지 건물의 예상 월세는 (나)를 만족하지 않는다. 확인: `backend/tests/test_reason_numbers.py`의 `test_building_reason_expected_rent_is_the_panel_expected_rent`(strict xfail. 고치면 이 테스트가 실패로 알리므로 xfail 표시를 지운다).
 - (다) 동 통계를 구나 서울 값으로 대체하면 `FALLBACK_LABELS`(`frontend/src/lib/format.ts`)의 문구 '구 단위 값(대체)' 또는 '서울 값(대체)'를 붙인다. 동 대표점으로 계산한 건물(좌표가 없는 건물 등)의 역 거리·통근·편의에는 `DONG_BASIS_LABEL`(`frontend/src/lib/buildings.ts`)의 문구 '동 기준'을 붙인다.
 
 확인: `backend/tests/test_reason_numbers.py`의 `test_area_reason_numbers_come_from_fields`·`test_building_reason_numbers_come_from_fields`, `frontend/src/prdAcceptance.test.tsx`의 `describe('PRD 5.5 근거 수치와 표시')`, 기존 `frontend/src/components/BuildingList.test.tsx`의 `marks dong-basis commute, station and amenities as "동 기준" in text, and building-basis ones not`.
