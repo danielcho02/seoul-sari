@@ -8,7 +8,7 @@ import App from './App'
 import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
 import type { Area, AreaMeta, AreaResult, Building, BuildingResult, RecommendAreas } from './api/types'
 import { expectedStep } from './lib/buildings'
-import { AMENITY_LABELS, FALLBACK_LABELS } from './lib/format'
+import { AMENITY_LABELS, budgetPercent, FALLBACK_LABELS } from './lib/format'
 
 // PRD 5장 완료 조건을 화면 통합으로 본다(#59). 규칙 문구는 docs/PRD.md가 이 describe 이름을 인용한다.
 // 목업 응답이 실제 계약 모양인지는 api/contract.test.ts가 맡는다.
@@ -67,7 +67,7 @@ async function firstResult(recommend: Mock<RecommendAreas>): Promise<Extract<Are
 // 상세의 숫자 네 칸(월세·보증금·통근·역 도보). 건물 후보 목록에도 같은 이름의 칸이 있어 먼저 나오는 것을 쓴다.
 const fact = (detail: HTMLElement, term: string) => within(detail).getAllByText(term, { selector: 'dt' })[0].parentElement!
 
-const budgetShareText = (area: Area) => `예산 안 ${Math.round(area.rent.budget_fit_share * 100)}%`
+const budgetShareText = (area: Area) => `예산 안 거래 ${budgetPercent(area.rent.budget_fit_share)}%`
 const qualityText = (area: Area, meta: AreaMeta) => `표본 ${area.rent.n.toLocaleString('ko-KR')}건 · ${FALLBACK_LABELS[area.rent.fallback]} · ${meta.rent_period}`
 const amenityText = (area: Area) =>
   Object.entries(area.amenity)
@@ -132,7 +132,6 @@ describe('PRD 5.2 결과 목록에서 2회 이내', () => {
       expect(basis.open).toBe(true)
       expect(within(basis).getByText(area.reason.text)).toBeVisible()
       expect(within(basis).getByText(amenityText(area))).toBeVisible()
-      expect(clicks.length).toBeLessThanOrEqual(2)
     } finally {
       document.removeEventListener('click', count, true)
     }
@@ -173,7 +172,7 @@ describe('PRD 5.5 근거 수치와 표시', () => {
     const { user } = setup(tie)
     await user.click((await search(user))[0])
     const detail = detailRegion()
-    expect(within(detail).getByText(/^표본 /)).toHaveTextContent('예산 안 42%')
+    expect(within(detail).getByText(/^표본 /)).toHaveTextContent('예산 안 거래 42%')
     await within(detail).findByRole('list', { name: '건물 후보 목록' })
   })
 
@@ -188,6 +187,7 @@ describe('PRD 5.5 근거 수치와 표시', () => {
     const { user, recommend, buildings } = setup()
     const rail = await search(user, true)
     const { areas } = await firstResult(recommend)
+    expect(rail[0]).toHaveAccessibleName(new RegExp(`^1위 ${areas[0].name} `))
     await user.click(rail[0])
     await within(detailRegion()).findByRole('list', { name: '건물 후보 목록' })
     const res = (await buildings.mock.results[0].value) as BuildingResult

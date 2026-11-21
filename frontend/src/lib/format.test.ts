@@ -72,6 +72,7 @@ describe('budgetPercent', () => {
     [0.625, 62],
     [0.005, 0],
     [0.015, 2],
+    [0.995, 100], // 99.5 → 짝수 100
     [0, 0],
     [1, 100],
   ])('rounds a share of %s to %s like Python', (share, percent) => {
