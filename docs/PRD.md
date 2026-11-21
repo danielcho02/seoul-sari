@@ -135,7 +135,7 @@
 기능 규칙:
 
 - 후보는 선택한 행정동 안에서 최근 12개월 선호 면적 구간의 신규 월세 계약이 3건 이상인 건물이다. 확인: `backend/tests/test_buildings.py`의 `test_candidates_need_three_wolse_contracts_in_the_stats_period`.
-- 후보의 월세·보증금 중앙값은 예산 안이고, 통근시간은 상한 안이며, 건축연도 하한을 주면 그 이후 건물이다. 확인: `backend/tests/test_buildings_api.py`의 `test_persona_buildings_in_top3_areas_all_satisfy_hard_filters`(예산·통근), `test_min_build_year_drops_older_and_unknown_years`(건축연도 하한).
+- 후보의 월세·보증금 중앙값은 예산 안이고, 통근시간은 상한 안이며, 건축연도 하한을 주면 그 이후 건물이다(건축연도를 모르는 건물은 빠진다). 확인: `backend/tests/test_buildings_api.py`의 `test_persona_buildings_in_top3_areas_all_satisfy_hard_filters`(예산·통근), `test_min_build_year_drops_older_and_unknown_years`(건축연도 하한).
 - 후보가 기준(`backend/sari/recommend_buildings.py`의 `MIN_CANDIDATES`, 지금 5개)보다 적은 동에는 부족 이유를 붙인다. 확인: 같은 파일의 `test_dong_with_fewer_than_five_candidates_gets_a_reason`.
 - 같은 행정동 안에서 다시 검색하는 조건은 건축연도 하한이다. 이것만 바꾸면 지역 추천 없이 건물만 다시 찾는다. 확인: `frontend/src/buildingsFlow.test.tsx`의 "asks for buildings again with min_build_year when only the build year changes, without a new area search".
 - 면적 구간을 바꾸면 면적이 지역 요청에 들어가므로 지역 추천부터 다시 한다. 주거유형은 화면에서 고르지 않는다(건물 후보는 아파트·오피스텔·연립다세대, D2 B안).
