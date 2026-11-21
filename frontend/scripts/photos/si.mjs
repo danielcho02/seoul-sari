@@ -211,8 +211,18 @@ function baseOf(name) {
   return base.length >= 2 ? base : short
 }
 
+// "창신2동" → {2}, "상계3·4동" → {3,4}, "종로5·6가동" → {5,6}, 번호 없는 동 → 빈 집합.
+const numbersOf = (s) => new Set((s.match(/([\d·]+)가?동$/)?.[1] ?? '').split('·').filter(Boolean))
+
 function otherDong(texts, dong, allDongNames, brands) {
   const own = baseOf(dong.name)
+  // 같은 이름에 번호가 붙은 다른 동(창신2동 사진 제목의 "창신1동")은 사전 검사에서 자기 이름으로 읽히므로 먼저 거른다.
+  // 적힌 번호가 모두 자기 번호 안에 있으면(상계3·4동의 "상계4동") 자기 동이다.
+  const ownNumbers = numbersOf(dong.name.replace(/^\S+구\s+/, ''))
+  const numbered = new RegExp(`${own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([\\d·]+)가?동`, 'g')
+  for (const m of texts.filter(Boolean).join(' ').matchAll(numbered)) {
+    if (![...numbersOf(m[0])].every((n) => ownNumbers.has(n))) return m[0]
+  }
   let body = texts.filter(Boolean).join(' ')
   for (const b of [...brands].sort((a, c) => c.length - a.length)) body = body.split(b).join(' ')
   const words = body.split(/[\s,()[\]—–/~-]+/).filter((w) => w && !/[구로길역]$/.test(w))

@@ -282,6 +282,17 @@ describe('strictLocation', () => {
     expect(strictLocation(cam(IN, { title: '창신동 — 동대문맨션옥상' }), CHANGSIN2, NAMES).ok).toBe(true)
   })
 
+  it.each([
+    ['창신1동 골목', CHANGSIN2, false],
+    ['창신3동 전경', CHANGSIN2, false],
+    ['창신2동 골목', CHANGSIN2, true],
+    ['상계4동 거리', { name: '노원구 상계3·4동', geometry: CHANGSIN2.geometry }, true],
+    ['상계5동 거리', { name: '노원구 상계3·4동', geometry: CHANGSIN2.geometry }, false],
+    ['종로1가동 거리', { name: '종로구 종로5·6가동', geometry: CHANGSIN2.geometry }, false],
+  ])('a numbered sibling dong in the text is another dong: %s', (title, dong, ok) => {
+    expect(strictLocation(cam(IN, { title }), dong, NAMES).ok).toBe(ok)
+  })
+
   it('the same dong name in another gu is not another dong', () => {
     const SINSA = { name: '강남구 신사동', geometry: CHANGSIN2.geometry }
     expect(strictLocation(cam(IN, { title: '신사동 가로수길' }), SINSA, NAMES).ok).toBe(true)
