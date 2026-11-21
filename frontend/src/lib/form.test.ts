@@ -137,8 +137,16 @@ describe('minBuildYear', () => {
 
 // PRD 5.1: 기본값 한 벌, 목적지 필수, 화면 범위는 API 계약 범위 안. 경계값 거절은 위 validateForm 표가 이미 본다.
 describe('PRD 5.1 입력 범위와 기본값', () => {
-  const schemas = (JSON.parse(specRaw) as { components: { schemas: Record<string, { properties: Record<string, { minimum: number; maximum: number }> }> } }).components.schemas
-  const apiRange = (schema: string, field: string) => schemas[schema].properties[field]
+  type ApiRange = { minimum?: number; maximum?: number }
+  const schemas = (JSON.parse(specRaw) as { components: { schemas: Record<string, { properties?: Record<string, ApiRange> }> } }).components.schemas
+  // 스키마나 필드 이름이 바뀌면 TypeError 대신 어느 항목이 없는지 말하며 실패한다.
+  function apiRange(schema: string, field: string) {
+    const range = schemas[schema]?.properties?.[field]
+    expect(range, `${schema}.${field} in openapi.snapshot.json`).toBeDefined()
+    expect(range?.minimum, `${schema}.${field}.minimum`).toBeTypeOf('number')
+    expect(range?.maximum, `${schema}.${field}.maximum`).toBeTypeOf('number')
+    return { minimum: range?.minimum ?? NaN, maximum: range?.maximum ?? NaN }
+  }
 
   it('fixes the defaults in one place: P1 budget, 40-minute commute, weights 40/35/15/10, ≤33㎡, no build year, no destination', () => {
     expect(INITIAL_FORM).toEqual({
@@ -165,7 +173,9 @@ describe('PRD 5.1 입력 범위와 기본값', () => {
     ['maxRent', 'Budget', 'max_rent'],
     ['maxCommute', 'AreaRequest', 'max_commute_min'],
   ] as const)('keeps the %s screen range inside the API range of %s.%s', (name, schema, field) => {
-    const screen = NUMBER_FIELDS.find((f) => f.name === name)!
+    const screen = NUMBER_FIELDS.find((f) => f.name === name)
+    expect(screen, `NUMBER_FIELDS entry ${name}`).toBeDefined()
+    if (!screen) return
     const api = apiRange(schema, field)
     expect(screen.min).toBeGreaterThanOrEqual(api.minimum)
     expect(screen.max).toBeLessThanOrEqual(api.maximum)
