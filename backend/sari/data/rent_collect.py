@@ -30,7 +30,7 @@ def contract_date(row: dict) -> date:
     return datetime.strptime(value, "%Y%m%d").date()
 
 
-def fetch_page(key: str, page_number: int):
+def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
     """원본 응답 바이트, 전체 건수, 원본 행을 반환한다."""
     start = (page_number - 1) * PAGE_SIZE + 1
     end = start + PAGE_SIZE - 1
@@ -111,6 +111,9 @@ def fetch_page(key: str, page_number: int):
 
         print(f"{page_number}페이지 요청 실패({reason}). {attempt}/3회 시도, 재요청합니다.")
         time.sleep(2**attempt)
+
+    # 모든 실행 경로에서 반환하거나 예외를 발생시키도록 보장
+    raise RuntimeError(f"{page_number}페이지 수집이 정상적으로 종료되지 않았습니다")
 
 
 def collect_preview(page_count: int, root: Path):
