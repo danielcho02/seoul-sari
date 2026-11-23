@@ -47,7 +47,7 @@ def parse_page(raw: bytes, page: int):
 
     dates = [contract_date(row) for row in rows]
 
-    if any(a < b for a, b in zip(dates, dates[1:])):
+    if any(a < b for a, b in zip(dates, dates[1:], strict=False)):
         raise ValueError(f"{page}페이지 날짜 순서 오류")
 
     return total, dates

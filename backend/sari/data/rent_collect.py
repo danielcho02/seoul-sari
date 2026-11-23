@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from sari.data.rent_clean import API_KEY, clean_rows
 from sari.data.snapshot import read_snapshot, write_snapshot
@@ -31,20 +31,31 @@ def contract_date(row: dict) -> date:
     return datetime.strptime(value, "%Y%m%d").date()
 
 
-
 def fetch_page(key: str, page_number: int):
     """원본 응답 바이트, 전체 건수, 원본 행을 반환한다."""
     start = (page_number - 1) * PAGE_SIZE + 1
     end = start + PAGE_SIZE - 1
 
-    url = (
-        f"{API_HOST}/{quote(key, safe='')}"
-        f"/json/{API_KEY}/{start}/{end}/"
-    )
+    url = f"{API_HOST}/{quote(key, safe='')}/json/{API_KEY}/{start}/{end}/"
+
+    # 허용된 서울시 API 주소만 요청한다.
+    parsed = urlsplit(url)
+
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "openapi.seoul.go.kr"
+        or parsed.port != 8088
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("허용되지 않은 서울시 API 주소")
 
     for attempt in range(1, 4):
         try:
-            with urllib.request.urlopen(url, timeout=35) as response:
+            # 위에서 요청 URL의 스킴과 호스트를 검증했다.
+            with urllib.request.urlopen(url, timeout=35) as response:  # noqa: S310
                 raw = response.read()
                 content_type = response.headers.get("Content-Type", "")
 
@@ -63,30 +74,25 @@ def fetch_page(key: str, page_number: int):
                     f"{page_number}페이지 JSON 응답 오류. "
                     f"{attempt}/3회 시도, 재요청합니다."
                 )
-                time.sleep(2 ** attempt)
+                time.sleep(2**attempt)
                 continue
 
             if not isinstance(body, dict):
-                raise RuntimeError(
-                    f"{page_number}페이지 응답 구조 오류"
-                )
+                raise RuntimeError(f"{page_number}페이지 응답 구조 오류")
 
             payload = body.get(API_KEY, {})
             result = payload.get("RESULT", {})
 
             if result.get("CODE") != "INFO-000":
                 raise RuntimeError(
-                    f"{page_number}페이지 API 오류: "
-                    f"{result.get('CODE')}"
+                    f"{page_number}페이지 API 오류: {result.get('CODE')}"
                 )
 
             total = int(payload["list_total_count"])
             rows = payload.get("row", [])
 
             if not isinstance(rows, list):
-                raise ValueError(
-                    f"{page_number}페이지 row 형식 오류"
-                )
+                raise ValueError(f"{page_number}페이지 row 형식 오류")
 
             expected = min(PAGE_SIZE, total - start + 1)
 
@@ -118,16 +124,13 @@ def fetch_page(key: str, page_number: int):
             f"{page_number}페이지 요청 실패({reason}). "
             f"{attempt}/3회 시도, 재요청합니다."
         )
-        time.sleep(2 ** attempt)
-
+        time.sleep(2**attempt)
 
 
 def collect_preview(page_count: int, root: Path):
     """페이지 일부를 시험 수집하여 원본과 manifest를 검증한다."""
     if not 1 <= page_count <= MAX_PREVIEW_PAGES:
-        raise ValueError(
-            f"시험 수집은 1~{MAX_PREVIEW_PAGES}페이지로 제한한다"
-        )
+        raise ValueError(f"시험 수집은 1~{MAX_PREVIEW_PAGES}페이지로 제한한다")
 
     key = os.environ.get("SEOUL_OPEN_API_KEY", "")
     if not key:
@@ -151,8 +154,8 @@ def collect_preview(page_count: int, root: Path):
 
         dates = [contract_date(row) for row in rows]
 
-        # 지금까지 관찰된 최신 계약일순 정렬이 유지되는지 검사한다.
-        if any(a < b for a, b in zip(dates, dates[1:])):
+        # 최신 계약일순 정렬이 유지되는지 검사한다.
+        if any(a < b for a, b in zip(dates, dates[1:], strict=False)):
             raise ValueError(f"{page}페이지 내부 계약일 순서 역전")
 
         if previous_date is not None and previous_date < dates[0]:
@@ -163,10 +166,7 @@ def collect_preview(page_count: int, root: Path):
         files[f"page_{page:04d}.json"] = raw
         all_rows.extend(rows)
 
-        print(
-            f"{page}페이지: {len(rows)}건, "
-            f"계약일 {dates[-1]} ~ {dates[0]}"
-        )
+        print(f"{page}페이지: {len(rows)}건, 계약일 {dates[-1]} ~ {dates[0]}")
 
         if page < page_count:
             time.sleep(0.3)
