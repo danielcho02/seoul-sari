@@ -231,7 +231,7 @@ describe('building pins (SVG map, no Kakao key)', () => {
 const PLACE = { id: '1', place_name: '우리 학교', road_address_name: '', address_name: '서울 관악구 봉천동', x: '126.9527', y: '37.4812' }
 
 // 카카오 지도 + Geocoder 가짜. 오버레이 내용(버튼)은 실제 DOM 요소다.
-function fakeKakao(geocode: (address: string) => { x: string; y: string } | null) {
+function fakeKakao(geocode: (address: string) => { x: string; y: string } | null, place = PLACE) {
   const overlays: { content: HTMLElement; position: { lat: number; lng: number }; map: unknown; clickable?: boolean }[] = []
   const setBounds = vi.fn()
   const addressSearch = vi.fn((address: string, cb: (r: unknown[], s: string) => void) => {
@@ -261,7 +261,7 @@ function fakeKakao(geocode: (address: string) => { x: string; y: string } | null
       event: { addListener() {} },
       services: {
         Places: function Places() {
-          return { keywordSearch: (_q: string, cb: (d: unknown[], s: string) => void) => cb([PLACE], 'OK') }
+          return { keywordSearch: (_q: string, cb: (d: unknown[], s: string) => void) => cb([place], 'OK') }
         },
         Geocoder: function Geocoder() {
           return { addressSearch }
@@ -289,6 +289,21 @@ describe('building pins (Kakao map + browser geocoder)', () => {
     await user.click(screen.getByRole('button', { name: '동네 찾기' }))
     return within(await screen.findByRole('list', { name: '추천 동 순위' })).getAllByRole('button')
   }
+
+  it('rejects a selected Kakao place outside Seoul before sending a recommendation', async () => {
+    kakao.key = 'js-key'
+    const place = { ...PLACE, place_name: '수원역', address_name: '경기 수원시', y: '37.266', x: '127.000' }
+    kakao.load.mockResolvedValue(fakeKakao(() => null, place).sdk)
+    const { user, recommend, buildings } = setup()
+    const input = await screen.findByRole('searchbox', { name: '목적지 검색' })
+    await user.type(input, '수원역{Enter}')
+    await user.click(await screen.findByRole('button', { name: /수원역 선택/ }))
+    await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+    expect(input).toHaveFocus()
+    expect(input).toHaveAccessibleDescription(/서울 안의 목적지를 고르세요/)
+    expect(recommend).not.toHaveBeenCalled()
+    expect(buildings).not.toHaveBeenCalled()
+  })
 
   it('geocodes address-only buildings, pins them as named buttons and drops the ones that fail', async () => {
     kakao.key = 'js-key'
