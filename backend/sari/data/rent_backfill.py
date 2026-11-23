@@ -101,6 +101,8 @@ def collect(
     completed = False
     newest = None
 
+    page = 0
+
     for page in range(1, max_pages + 1):
         path = work / f"page_{page:06d}.json"
         checksum_path = path.with_suffix(".sha256")
