@@ -225,7 +225,8 @@ function otherDong(texts, dong, allDongNames, brands) {
   }
   let body = texts.filter(Boolean).join(' ')
   for (const b of [...brands].sort((a, c) => c.length - a.length)) body = body.split(b).join(' ')
-  const words = body.split(/[\s,()[\]—–/~-]+/).filter((w) => w && !/[구로길역]$/.test(w))
+  // 독립된 하천명 ‘우이천’의 ‘우이’를 우이동으로 읽지 않는다. 이웃 낱말은 그대로 검사한다.
+  const words = body.split(/[\s,()[\]—–/~-]+/).filter((w) => w && w !== '우이천' && !/[구로길역]$/.test(w))
   const haystack = words.join(' ')
   // 동 이름 사전으로 왼쪽부터 가장 긴 이름을 읽는다. 자기 동 이름 안에 든 다른 동 이름(북아현동의 "아현", 신길동의 "길동")은
   // 자기 이름이 먼저 읽혀서 건너뛰고, 다른 동 이름 안에 자기 이름이 든 경우(신대방동의 "대방")는 긴 쪽(신대방)이 읽혀 다른 동이 된다.
@@ -295,11 +296,12 @@ export function commonsShotYear(meta) {
 // ---- 출처 항목 ----
 const SHA1 = /^[0-9a-f]{40}$/
 const realDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s
-const LICENCE = '공공누리 제1유형'
+// 출처 종류나 회차로 이용 조건을 추정하지 않는다. 호출자가 해당 사진에서 확인한 표기를 전달한다.
+const SI_LICENCES = new Set(['공공누리 제1유형', 'CC BY 4.0'])
 const ESTIMATE_NOTE = '(위치 추정)'
 
 // credits.json의 동 항목(dong/<adm_cd10>). 작성자는 사진 번호의 회차로 정한다(촬영 연도가 아니라 사업 연도).
-// row: { nid, code, title }, o: { adm, label, sha1: { raw, webp, thumb }, edited, checkedAt, reviewer }
+// row: { nid, code, title }, o: { adm, label, license, sha1: { raw, webp, thumb }, edited, checkedAt, reviewer }
 // 필름 회차면 reviewer에 "(위치 추정)"을 붙인다. 주소는 nid(숫자)와 사진 번호에서만 만든다.
 export function siCredit(row, o) {
   const need = (ok, what) => {
@@ -311,6 +313,7 @@ export function siCredit(row, o) {
   need(ADM.test(o?.adm ?? ''), 'adm이 10자리 숫자가 아님')
   need(typeof o.label === 'string' && o.label.trim(), 'label이 없음')
   need(['raw', 'webp', 'thumb'].every((k) => SHA1.test(o.sha1?.[k] ?? '')), 'sha1(raw·webp·thumb)이 40자리 16진수가 아님')
+  need(SI_LICENCES.has(o.license), '사진에서 확인한 라이선스가 필요함')
   need(typeof o.edited === 'string' && o.edited.trim(), 'edited(손질 내역)가 없음')
   need(realDate(o.checkedAt), 'checkedAt이 날짜(YYYY-MM-DD)가 아님')
   need(typeof o.reviewer === 'string' && o.reviewer.trim(), 'reviewer가 없음')
@@ -324,8 +327,8 @@ export function siCredit(row, o) {
     webp_sha1: o.sha1.webp,
     thumb_sha1: o.sha1.thumb,
     author: round.author,
-    license: LICENCE,
-    license_url: licenceUrlOf(LICENCE),
+    license: o.license,
+    license_url: licenceUrlOf(o.license),
     subject: `${row.title.trim()} (${row.code})`,
     edited: o.edited,
     checked_at: o.checkedAt,
