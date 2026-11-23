@@ -1,4 +1,3 @@
-
 """서울 전월세 실거래 API 수집 및 로컬 스냅샷 검증.
 
 현재는 시험 수집만 수행한다.
@@ -70,10 +69,7 @@ def fetch_page(key: str, page_number: int):
                         f"Content-Type: {content_type})"
                     ) from None
 
-                print(
-                    f"{page_number}페이지 JSON 응답 오류. "
-                    f"{attempt}/3회 시도, 재요청합니다."
-                )
+                print(f"{page_number}페이지 JSON 응답 오류. {attempt}/3회 시도, 재요청합니다.")
                 time.sleep(2**attempt)
                 continue
 
@@ -84,9 +80,7 @@ def fetch_page(key: str, page_number: int):
             result = payload.get("RESULT", {})
 
             if result.get("CODE") != "INFO-000":
-                raise RuntimeError(
-                    f"{page_number}페이지 API 오류: {result.get('CODE')}"
-                )
+                raise RuntimeError(f"{page_number}페이지 API 오류: {result.get('CODE')}")
 
             total = int(payload["list_total_count"])
             rows = payload.get("row", [])
@@ -98,17 +92,14 @@ def fetch_page(key: str, page_number: int):
 
             if expected <= 0 or len(rows) != expected:
                 raise ValueError(
-                    f"{page_number}페이지 행 수 불일치: "
-                    f"예상 {expected}, 실제 {len(rows)}"
+                    f"{page_number}페이지 행 수 불일치: 예상 {expected}, 실제 {len(rows)}"
                 )
 
             return raw, total, rows
 
         except urllib.error.HTTPError as error:
             if error.code not in (429, 500, 502, 503, 504):
-                raise RuntimeError(
-                    f"{page_number}페이지 HTTP 오류: {error.code}"
-                ) from None
+                raise RuntimeError(f"{page_number}페이지 HTTP 오류: {error.code}") from None
 
             reason = f"HTTP {error.code}"
 
@@ -116,14 +107,9 @@ def fetch_page(key: str, page_number: int):
             reason = type(error).__name__
 
         if attempt == 3:
-            raise RuntimeError(
-                f"{page_number}페이지 요청 3회 실패: {reason}"
-            ) from None
+            raise RuntimeError(f"{page_number}페이지 요청 3회 실패: {reason}") from None
 
-        print(
-            f"{page_number}페이지 요청 실패({reason}). "
-            f"{attempt}/3회 시도, 재요청합니다."
-        )
+        print(f"{page_number}페이지 요청 실패({reason}). {attempt}/3회 시도, 재요청합니다.")
         time.sleep(2**attempt)
 
 
@@ -147,10 +133,7 @@ def collect_preview(page_count: int, root: Path):
         if api_total is None:
             api_total = total
         elif total != api_total:
-            raise ValueError(
-                "수집 도중 API 전체 건수가 변경됐다. "
-                "이번 스냅샷을 저장하지 않는다."
-            )
+            raise ValueError("수집 도중 API 전체 건수가 변경됐다. 이번 스냅샷을 저장하지 않는다.")
 
         dates = [contract_date(row) for row in rows]
 
@@ -179,10 +162,7 @@ def collect_preview(page_count: int, root: Path):
         source=SOURCE,
         collected=today,
         files=files,
-        source_url=(
-            "https://data.seoul.go.kr/dataList/"
-            "OA-21276/S/1/datasetView.do"
-        ),
+        source_url=("https://data.seoul.go.kr/dataList/OA-21276/S/1/datasetView.do"),
         base_date=today.isoformat(),
         row_count=len(all_rows),
     )

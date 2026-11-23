@@ -205,9 +205,7 @@ def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
         if alias is not None:
             accepted_names.add(alias)
 
-        if _squash(actual) not in {
-            _squash(name) for name in accepted_names
-        }:
+        if _squash(actual) not in {_squash(name) for name in accepted_names}:
             mismatches.add((mapping_code, expected, actual))
 
         return category
@@ -241,9 +239,7 @@ def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
     id_column = find_column("NODE_ID", "노드 ID")
 
     if id_column is None:
-        raise ValueError(
-            "버스정류소 CSV에 NODE_ID 또는 노드 ID 열이 없다"
-        )
+        raise ValueError("버스정류소 CSV에 NODE_ID 또는 노드 ID 열이 없다")
 
     type_column = find_column(
         "정류소타입",
@@ -253,9 +249,7 @@ def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
 
     # 현재 CSV에는 정류소타입이 필요하다.
     if id_column == "NODE_ID" and type_column is None:
-        raise ValueError(
-            "현재 버스정류소 CSV에 정류소타입 열이 없다"
-        )
+        raise ValueError("현재 버스정류소 CSV에 정류소타입 열이 없다")
 
     columns = {
         "id": id_column,
@@ -287,13 +281,12 @@ def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
             return None
 
         if stop_type not in allowed_types:
-            raise ValueError(
-                f"예상하지 못한 정류소타입: {stop_type!r}"
-            )
+            raise ValueError(f"예상하지 못한 정류소타입: {stop_type!r}")
 
         return "bus_stop"
 
     return _parse(raw, columns, classify)
+
 
 def _dedupe(rows: list[PointRow]) -> tuple[list[PointRow], int]:
     """같은 ID는 첫 행만 남긴다(파일 사이 중복 포함)."""

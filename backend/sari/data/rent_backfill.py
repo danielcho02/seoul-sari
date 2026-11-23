@@ -213,7 +213,6 @@ def collect(
                 "스냅샷 확정을 중단합니다."
             )
 
-
     manifest = {
         "source": source,
         "source_url": ("https://data.seoul.go.kr/dataList/OA-21276/S/1/datasetView.do"),
@@ -281,6 +280,7 @@ def collect(
     print("스냅샷 경로:", final)
     print("원본 무결성 검사: 통과")
     print("DB 적재: 미실행")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

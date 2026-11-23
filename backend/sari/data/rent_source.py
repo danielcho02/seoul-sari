@@ -1,4 +1,3 @@
-
 """서울시 전월세 API 원본 페이지를 계약월별로 읽는다.
 
 원본 list_total_count는 API 전체 건수로 취급한다.
@@ -71,9 +70,7 @@ def iter_complete_months(
 
         for row in rows:
             value = str(row["CTRT_DAY"]).replace("-", "")
-            day = date.fromisoformat(
-                f"{value[:4]}-{value[4:6]}-{value[6:8]}"
-            )
+            day = date.fromisoformat(f"{value[:4]}-{value[4:6]}-{value[6:8]}")
 
             if previous_date is not None and day > previous_date:
                 raise ValueError(f"{name}: 계약일 순서 역전")
@@ -97,10 +94,7 @@ def iter_complete_months(
             current_rows.append(row)
 
     if raw_count != manifest["row_count"]:
-        raise ValueError(
-            f"manifest 행 수 불일치: "
-            f"{manifest['row_count']} != {raw_count}"
-        )
+        raise ValueError(f"manifest 행 수 불일치: {manifest['row_count']} != {raw_count}")
 
     # 마지막 월은 더 이전 월이 등장하지 않았으므로 반환하지 않는다.
 
@@ -120,17 +114,12 @@ def inspect_snapshot(folder: Path) -> None:
 
         cleaned, report = clean_rows(rows, start, end)
 
-        results.append(
-            (month, len(rows), len(cleaned), report.invalid)
-        )
+        results.append((month, len(rows), len(cleaned), report.invalid))
 
     print("===== 원본 API 월별 판독 결과 =====")
 
     for month, raw_count, cleaned_count, invalid in results:
-        print(
-            f"{month}: 원본 {raw_count}건, "
-            f"정제 {cleaned_count}건, 형식 오류 {invalid}건"
-        )
+        print(f"{month}: 원본 {raw_count}건, 정제 {cleaned_count}건, 형식 오류 {invalid}건")
 
     print("완료된 계약월:", len(results))
     print("원본 스냅샷 검증: 통과")

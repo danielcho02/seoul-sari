@@ -46,14 +46,11 @@ TYPE_BITS = {"아파트": 1, "오피스텔": 2, "연립다세대": 4, "단독다
 ALL_TYPES = 15
 _OK_CODES = {"INFO-000", "INFO-200"}  # 정상, 해당 데이터 없음
 _PAGE_FILE = re.compile(r"^(\d{4}-\d{2})_\d+\.json$")
-_RAW_BACKFILL_RE = re.compile(
-    r"^seoul-rent-backfill-(\d{4}-\d{2})-(\d{4}-\d{2})$"
-)
+_RAW_BACKFILL_RE = re.compile(r"^seoul-rent-backfill-(\d{4}-\d{2})-(\d{4}-\d{2})$")
 _COLUMNS = (
     "natural_key, contract_month, beop_cd10, housing_type, jibun_main, jibun_sub, floor,"
     " building_name, build_year, area_m2, deposit_man, rent_man, contract_date, new_renewal"
 )
-
 
 
 class RentLoadError(ValueError):
@@ -306,9 +303,7 @@ def _check_snapshot(
     manifest: Mapping[str, Any], months: _MonthsLoaded, max_invalid_share: float
 ) -> None:
     """스냅샷 전체 검사. 실패하면 예외를 내서 호출하는 쪽 트랜잭션이 롤백되게 한다."""
-    is_raw_backfill = bool(
-    _RAW_BACKFILL_RE.fullmatch(str(manifest.get("source", "")))
-    )
+    is_raw_backfill = bool(_RAW_BACKFILL_RE.fullmatch(str(manifest.get("source", ""))))
 
     if not is_raw_backfill and months.raw_total != manifest["row_count"]:
         raise ValueError(

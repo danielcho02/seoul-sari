@@ -1,4 +1,3 @@
-
 """공식 CSV 파일을 기존 편의시설·버스정류소 스냅샷으로 등록한다."""
 
 import argparse
@@ -18,10 +17,7 @@ from sari.data.amenity import (
 from sari.data.snapshot import read_snapshot, write_snapshot
 
 SBIZ_URL = "https://www.data.go.kr/data/15083033/fileData.do"
-BUS_URL = (
-    "https://data.seoul.go.kr/dataList/"
-    "OA-15067/S/1/datasetView.do"
-)
+BUS_URL = "https://data.seoul.go.kr/dataList/OA-15067/S/1/datasetView.do"
 
 
 def decode_csv(raw: bytes) -> str:
@@ -61,9 +57,7 @@ def prepare_one(
 
         missing = sorted(set(CATEGORIES) - set(counts))
         if missing:
-            raise ValueError(
-                f"상가 데이터에 없는 필수 카테고리: {missing}"
-            )
+            raise ValueError(f"상가 데이터에 없는 필수 카테고리: {missing}")
 
         print("시설별 건수:", dict(sorted(counts.items())))
 
@@ -80,9 +74,7 @@ def prepare_one(
     target = root / "raw" / source / collected.isoformat()
 
     if target.exists():
-        raise FileExistsError(
-            f"이미 스냅샷이 존재합니다: {target}"
-        )
+        raise FileExistsError(f"이미 스냅샷이 존재합니다: {target}")
 
     folder = write_snapshot(
         root=root,
@@ -122,9 +114,7 @@ def main():
     parser.add_argument("--sbiz-base-date", required=True)
     parser.add_argument("--bus-base-date", required=True)
 
-    parser.add_argument(
-        "--root", type=Path, default=Path("data")
-    )
+    parser.add_argument("--root", type=Path, default=Path("data"))
 
     args = parser.parse_args()
 
