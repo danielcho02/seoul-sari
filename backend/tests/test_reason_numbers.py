@@ -344,23 +344,19 @@ def test_building_reason_numbers_come_from_fields(kwargs, constants, note):
         assert "동 대표점" not in text
 
 
-def _panel_step(steps, recent_median_deposit):
-    # frontend/src/lib/buildings.ts expectedStep과 같다(최근 보증금 중앙값에 가장 가까운 단계).
-    # prdAcceptance.test.tsx가 그 동작을 묶는다.
-    return min(steps, key=lambda s: abs(s.deposit - recent_median_deposit))
+def _panel_step(steps, max_deposit):
+    # frontend/src/lib/buildings.ts expectedStep의 거울:
+    # 보증금 상한 이하에서 가장 높은 단계, 없으면 None.
+    # prdAcceptance.test.tsx "expected rent step"이 묶는다(2026-11-23 council).
+    affordable = [s for s in steps if s.deposit <= max_deposit]
+    return max(affordable, key=lambda s: s.deposit) if affordable else None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#59 발견: 이유 문장은 보증금 상한 이하 가장 높은 단계(3,000만원)를, "
-    "패널의 '예상 월세'는 최근 보증금 중앙값에 가장 가까운 단계(1,000만원)를 보인다. "
-    "어느 쪽 기준에 맞출지 정해야 한다(백엔드 동작 변경이라 이 PR에서 고치지 않음).",
-)
 def test_building_reason_expected_rent_is_the_panel_expected_rent():
     b, _ = _building_case()
     spoken = re.search(r"보증금 ([\d,.]+)만원이면 예상 월세는 ([\d,.]+)만원입니다", b.reason.text)
-    shown = _panel_step(b.expected.steps, b.recent.median_deposit)
+    shown = _panel_step(b.expected.steps, MAX_DEPOSIT)
 
     assert spoken
+    assert shown is not None
     assert (spoken[1], spoken[2]) == (fmt_num(shown.deposit), fmt_num(shown.rent))

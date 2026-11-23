@@ -16,7 +16,7 @@ const REQ: BuildingRequest = toBuildingRequest(AREA, [CHEONGNYONG, NANGOK], null
 function success(req: BuildingRequest = REQ): Extract<BuildingsState, { status: 'success' }> {
   const res = recommendBuildingsNow(req)
   if (!res.success) throw new Error('목업이 실패했다')
-  return { status: 'success', dongs: res.data.dongs, meta: res.meta }
+  return { status: 'success', dongs: res.data.dongs, meta: res.meta, maxDeposit: req.budget.max_deposit }
 }
 
 function setup(state: BuildingsState, admCd10 = CHEONGNYONG, selectedId: string | null = null) {
@@ -53,6 +53,18 @@ describe('BuildingList', () => {
     expect(li).toHaveTextContent(b.address)
     expect(li).toHaveTextContent(`통근${b.commute.minutes}분`)
     expect(li).toHaveTextContent(/최근 12개월 월세 중앙값/)
+  })
+
+  // 이유 문장처럼 보증금 상한 이하 단계가 없으면 예상 월세 줄도 없다(PRD 5.5, council 2026-11-23).
+  it('shows the expected-rent step at or under the deposit cap, and hides the row when no step fits', () => {
+    const state = success()
+    const { unmount } = render(
+      <BuildingList state={{ ...state, maxDeposit: 1000 }} admCd10={CHEONGNYONG} selectedId={null} onSelect={vi.fn()} onRetry={vi.fn()} />,
+    )
+    expect(item('관악 청솔')).toHaveTextContent(/예상 월세월 [\d.]+만 \(보증금 1,000만\)/)
+    unmount()
+    setup({ ...state, maxDeposit: 0 })
+    expect(within(item('관악 청솔')).queryByText('예상 월세')).toBeNull()
   })
 
   it('labels each expected-rent source in words', () => {

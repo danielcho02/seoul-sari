@@ -176,11 +176,21 @@ describe('PRD 5.5 근거 수치와 표시', () => {
     await within(detail).findByRole('list', { name: '건물 후보 목록' })
   })
 
-  // 패널의 예상 월세 규칙. backend/tests/test_reason_numbers.py의 xfail(문장은 보증금 상한 이하 가장 높은 단계)이 이 규칙을 따라 쓴 거울이다.
-  it('shows the expected rent of the step whose deposit is nearest the recent median deposit', () => {
-    const steps = [{ deposit: 500, rent: 61.7 }, { deposit: 1000, rent: 56.8 }, { deposit: 3000, rent: 44.9 }, { deposit: 5000, rent: 35.2 }]
+  // 패널의 예상 월세 = 이유 문장과 같은 단계: 사용자 보증금 상한 이하에서 가장 높은 단계(council 2026-11-23).
+  // backend/tests/test_reason_numbers.py의 _panel_step이 이 규칙의 파이썬 거울이다.
+  describe('expected rent step', () => {
+    const steps = [{ deposit: 3000, rent: 44.9 }, { deposit: 500, rent: 61.7 }, { deposit: 1000, rent: 56.8 }, { deposit: 5000, rent: 35.2 }]
     const b = { recent: { median_deposit: 1200 }, expected: { source: 'model', steps } } as Building
-    expect(expectedStep(b)).toEqual({ deposit: 1000, rent: 56.8 })
+    it.each([
+      [3500, { deposit: 3000, rent: 44.9 }],
+      [1000, { deposit: 1000, rent: 56.8 }],
+      [50_000, { deposit: 5000, rent: 35.2 }],
+    ])('cap %i picks the highest step at or under it, whatever the step order', (cap, step) => {
+      expect(expectedStep(b, cap)).toEqual(step)
+    })
+    it('has no step when the cap is under every step, so the row is hidden like the sentence', () => {
+      expect(expectedStep(b, 499)).toBeUndefined()
+    })
   })
 
   it('writes 동 기준 next to station, commute and amenities of a building without stored coordinates', async () => {
