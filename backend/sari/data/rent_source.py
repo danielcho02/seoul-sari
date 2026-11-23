@@ -40,7 +40,7 @@ def iter_complete_months(
     if not pages:
         raise ValueError("원본 페이지가 없다")
 
-    for (a, _), (b, _) in zip(pages, pages[1:]):
+    for (a, _), (b, _) in zip(pages, pages[1:], strict=False):
         if b != a + 1:
             raise ValueError(f"원본 페이지 누락: {a} 다음 {b}")
 

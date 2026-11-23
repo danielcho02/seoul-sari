@@ -24,10 +24,10 @@ import psycopg
 from sari.data.adm_dong import EXPECTED_DONGS, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.rent_clean import API_KEY, CleanReport, RentRow, clean_rows
+from sari.data.rent_source import iter_complete_months
 from sari.data.snapshot import read_file, read_manifest
 from sari.db.env import database_url
 from sari.db.rows import fetch_one
-from sari.data.rent_source import iter_complete_months
 
 logger = logging.getLogger(__name__)
 

@@ -12,7 +12,6 @@ from sari.data.rent_clean import API_KEY
 from sari.data.snapshot import write_snapshot
 from tests.test_rent_clean import raw_row
 
-
 SOURCE = "seoul-rent-backfill-2026-09-2026-10"
 COLLECTED = date(2026, 11, 23)
 

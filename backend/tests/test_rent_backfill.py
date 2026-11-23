@@ -12,7 +12,6 @@ from sari.data.rent_source import iter_complete_months
 from sari.data.snapshot import read_manifest
 from tests.test_rent_clean import raw_row
 
-
 START = "2026-09"
 END = "2026-10"
 SOURCE = "seoul-rent-backfill-2026-09-2026-10"
