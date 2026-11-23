@@ -171,7 +171,8 @@ function BuildingItem({ building: b, dong, maxDeposit, selected, noPin, onSelect
       </p>
       <Facts building={b} dong={dong} maxDeposit={maxDeposit} />
       <details className="basis building-basis">
-        <summary>추천 이유</summary>
+        {/* 카드마다 같은 글이라 스크린 리더가 어느 건물인지 듣게 이름을 붙인다. */}
+        <summary aria-label={`${b.name} 추천 이유`}>추천 이유</summary>
         <p>{b.reason.text}</p>
       </details>
     </li>

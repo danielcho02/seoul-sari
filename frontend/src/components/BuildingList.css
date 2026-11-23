@@ -188,6 +188,12 @@
 }
 
 /* "동 기준"은 값 옆 작은 글. 글 자체는 문구 그대로 두고 괄호만 CSS로 붙인다(색은 위 .building-facts small). */
+/* small 기본 크기(약 10.8px)는 모바일에서 너무 작다. "(동 / 기준)"처럼 갈리지 않게 한 덩어리로 줄을 바꾼다. */
+.basis-note {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .basis-note::before {
   content: '(';
 }
