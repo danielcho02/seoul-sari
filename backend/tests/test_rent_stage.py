@@ -1,0 +1,143 @@
+
+"""전월세 원본 백필 → 실제 PostgreSQL 계약 적재 통합 테스트."""
+
+import json
+from datetime import date
+
+import psycopg
+import pytest
+
+from sari.data.rent import RentLoadError, stage_rent_contracts
+from sari.data.rent_clean import API_KEY
+from sari.data.snapshot import write_snapshot
+from tests.test_rent_clean import raw_row
+
+
+SOURCE = "seoul-rent-backfill-2026-09-2026-10"
+COLLECTED = date(2026, 11, 23)
+
+
+def make_snapshot(tmp_path, *, include_older=True):
+    """11월·10월·9월·8월 경계가 있는 합성 API 원본."""
+    days = ["20261120", "20261015", "20260915"]
+
+    if include_older:
+        days.append("20260831")
+
+    files = {}
+
+    for page, day in enumerate(days, start=1):
+        row = raw_row(CTRT_DAY=day)
+
+        body = {
+            API_KEY: {
+                "RESULT": {"CODE": "INFO-000"},
+                "list_total_count": 2711776,
+                "row": [row],
+            }
+        }
+
+        files[f"page_{page:06d}.json"] = json.dumps(
+            body, ensure_ascii=False
+        ).encode("utf-8")
+
+    return write_snapshot(
+        root=tmp_path,
+        source=SOURCE,
+        collected=COLLECTED,
+        files=files,
+        source_url="https://data.seoul.go.kr/",
+        base_date=COLLECTED.isoformat(),
+        row_count=len(days),
+    )
+
+
+def test_real_db_load_and_reload_is_idempotent(
+    migrated_db, tmp_path
+):
+    folder = make_snapshot(tmp_path)
+
+    with psycopg.connect(migrated_db) as conn:
+        first = stage_rent_contracts(conn, folder)
+
+        assert first.rows == 2
+        assert first.replaced == ["2026-10", "2026-09"]
+
+        actual = dict(
+            conn.execute(
+                "SELECT contract_month, count(*) "
+                "FROM rent_contract GROUP BY contract_month"
+            ).fetchall()
+        )
+        assert actual == {
+            "2026-09": 1,
+            "2026-10": 1,
+        }
+
+        units = dict(
+            conn.execute(
+                "SELECT unit, row_count FROM load_unit "
+                "WHERE source = 'seoul-rent'"
+            ).fetchall()
+        )
+        assert units == actual
+
+        # 동일 스냅샷 재적재
+        second = stage_rent_contracts(conn, folder)
+
+        assert second.rows == 2
+
+        count = conn.execute(
+            "SELECT count(*) FROM rent_contract"
+        ).fetchone()[0]
+
+        assert count == 2
+
+        # 계약만 적재하는 명령이 통계를 자동으로 만들지 않는지
+        stats = conn.execute(
+            "SELECT count(*) FROM rent_stats"
+        ).fetchone()[0]
+
+        assert stats == 0
+
+
+def test_incomplete_month_rolls_back(
+    migrated_db, tmp_path
+):
+    folder = make_snapshot(
+        tmp_path,
+        include_older=False,
+    )
+
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(
+            RentLoadError, match="계약월 누락"
+        ):
+            stage_rent_contracts(conn, folder)
+
+        count = conn.execute(
+            "SELECT count(*) FROM rent_contract"
+        ).fetchone()[0]
+
+        assert count == 0
+
+
+def test_corrupted_snapshot_rolls_back(
+    migrated_db, tmp_path
+):
+    folder = make_snapshot(tmp_path)
+
+    # manifest 작성 이후 원본 변경
+    (folder / "page_000002.json").write_bytes(
+        b"corrupted"
+    )
+
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(ValueError, match="sha256"):
+            stage_rent_contracts(conn, folder)
+
+        count = conn.execute(
+            "SELECT count(*) FROM rent_contract"
+        ).fetchone()[0]
+
+        assert count == 0
