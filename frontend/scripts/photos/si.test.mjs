@@ -330,6 +330,21 @@ describe('strictLocation', () => {
     expect(at('동작구 대방동', '신대방동 골목', names).reason).toContain('신대방')
   })
 
+  // 저장된 서울연구원 56801번 응답. 촬영장소는 ‘쌍한교 내’이고 대상 좌표는 없다.
+  it('places the 우이천 photo by its camera against the published dong boundaries', () => {
+    const photo = cam({ lat: 37.645035, lng: 127.0276933 }, {
+      code: '06C03514Bb42000', title: '우이천', subject: '혜성빌딩, 태영창동데시앙아파트, 번창교',
+    })
+    const real = dongs()
+    const names = real.map((d) => d.name)
+    const dong = real.find((d) => d.adm_cd10 === '1132068000')
+    expect(real.filter((d) => strictLocation(photo, d, names).ok).map((d) => d.name)).toEqual(['도봉구 쌍문3동'])
+    expect(strictLocation(photo, dong, names)).toMatchObject({ ok: true, basis: 'camera' })
+    for (const subject of ['우이동 우이천', '우이천, 우이동', '우이천 쌍문2동', '우이천 이태원동']) {
+      expect(strictLocation({ ...photo, subject }, dong, names).ok, subject).toBe(false)
+    }
+  })
+
   it('every real dong accepts its own name in the title', () => {
     const real = dongs()
     const names = real.map((d) => d.name)
@@ -448,7 +463,7 @@ describe('siCredit', () => {
   const SHA = { raw: 'a'.repeat(40), webp: 'b'.repeat(40), thumb: 'c'.repeat(40) }
   const EDITED = "16:10 가운데 맞춤 자르기, 960×600 축소(사진 페이지 '사진 다운로드(1600px)' 원본 1600×1066), WebP 변환"
   const base = { nid: 63140, code: '06W00207Ca40000', title: '서울 경모궁 궁지' }
-  const opts = { adm: '1111068000', label: '종로구 창신2동', sha1: SHA, edited: EDITED, checkedAt: '2026-11-20', reviewer: 'claude 시각 확인' }
+  const opts = { license: '공공누리 제1유형', adm: '1111068000', label: '종로구 창신2동', sha1: SHA, edited: EDITED, checkedAt: '2026-11-20', reviewer: 'claude 시각 확인' }
 
   it('writes the 15 keys of an existing dong entry, in order', () => {
     const e = siCredit(base, opts)
@@ -469,6 +484,12 @@ describe('siCredit', () => {
       edited: EDITED,
       checked_at: '2026-11-20',
       reviewer: 'claude 시각 확인',
+    })
+  })
+
+  it('uses the supplied CC BY evidence for the label and URL', () => {
+    expect(siCredit(base, { ...opts, license: 'CC BY 4.0' })).toMatchObject({
+      license: 'CC BY 4.0', license_url: 'https://creativecommons.org/licenses/by/4.0',
     })
   })
 
@@ -518,6 +539,8 @@ describe('siCredit', () => {
     ['missing sha1', { sha1: undefined }],
     ['no edit note', { edited: '' }],
     ['date not a date', { checkedAt: '2026-13-40' }],
+    ['no verified license', { license: undefined }],
+    ['unrecognized license', { license: 'unknown' }],
     ['no reviewer', { reviewer: '' }],
   ])('throws for %s', (_, bad) => {
     expect(() => siCredit(base, { ...opts, ...bad })).toThrow()
@@ -533,7 +556,7 @@ describe('siCredit', () => {
       if (!m || m[2].toLowerCase() !== e.source_page.split('/').pop()) continue
       const built = siCredit(
         { nid: Number(e.file_url.split('/').pop()), code: m[2], title: m[1] },
-        { adm: e.adm_cd10, label: e.label, sha1: { raw: e.file_sha1, webp: e.webp_sha1, thumb: e.thumb_sha1 }, edited: e.edited, checkedAt: e.checked_at, reviewer: e.reviewer },
+        { adm: e.adm_cd10, label: e.label, license: e.license, sha1: { raw: e.file_sha1, webp: e.webp_sha1, thumb: e.thumb_sha1 }, edited: e.edited, checkedAt: e.checked_at, reviewer: e.reviewer },
       )
       expect({ ...built, reviewer: mark(built.reviewer) }, slot).toEqual({ ...e, reviewer: mark(e.reviewer) })
       n++

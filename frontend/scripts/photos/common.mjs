@@ -43,10 +43,19 @@ export function dongs() {
   return geo.features.map((f) => ({ adm_cd10: f.properties.adm_cd10, name: f.properties.name, geometry: f.geometry }))
 }
 
+// 재시도도 같은 시작 시각을 공유한다. 동시에 대기하던 호출은 깨어난 뒤 간격을 다시 확인한다.
+const COMMONS_INTERVAL_MS = 1000
+let lastCommonsStart = -Infinity
+
 // 긴 파일 이름 목록은 GET 주소 한도를 넘는다. POST로 보낸다. 서버가 바쁘면(maxlag) 기다렸다 다시.
 export async function commons(params) {
   const body = new URLSearchParams({ format: 'json', formatversion: '2', maxlag: '5', ...params })
   for (let attempt = 1; attempt <= 5; attempt++) {
+    let remaining
+    while ((remaining = lastCommonsStart + COMMONS_INTERVAL_MS - performance.now()) > 0) {
+      await sleep(Math.ceil(remaining))
+    }
+    lastCommonsStart = performance.now()
     const res = await fetch(COMMONS_API, { method: 'POST', body, headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => null)
     const json = res?.ok ? await res.json() : null
     if (json && !json.error) return json
