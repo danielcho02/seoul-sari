@@ -162,9 +162,10 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
         </p>
       )}
 
-      {/* 데이터 품질은 접지 않고 늘 보인다. */}
+      {/* 데이터 품질은 접지 않고 늘 보인다. 대체 단위는 위 경고 꼬리표가 이미 말하니 동 단위일 때만 단위를 적는다. */}
       <p className="quality">
-        표본 {a.rent.n.toLocaleString('ko-KR')}건 · {FALLBACK_LABELS[a.rent.fallback]} · {meta.rent_period} ·{' '}
+        표본 {a.rent.n.toLocaleString('ko-KR')}건 · {a.rent.fallback === 'dong' && `${FALLBACK_LABELS.dong} · `}
+        {meta.rent_period} ·{' '}
         <span className="quality-share">예산 안 거래 {budgetPercent(a.rent.budget_fit_share)}%</span>
       </p>
 

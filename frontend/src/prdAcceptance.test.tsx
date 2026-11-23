@@ -68,7 +68,22 @@ async function firstResult(recommend: Mock<RecommendAreas>): Promise<Extract<Are
 const fact = (detail: HTMLElement, term: string) => within(detail).getAllByText(term, { selector: 'dt' })[0].parentElement!
 
 const budgetShareText = (area: Area) => `예산 안 거래 ${budgetPercent(area.rent.budget_fit_share)}%`
-const qualityText = (area: Area, meta: AreaMeta) => `표본 ${area.rent.n.toLocaleString('ko-KR')}건 · ${FALLBACK_LABELS[area.rent.fallback]} · ${meta.rent_period}`
+// 통계 단위 문구는 대체일 때 위 경고 꼬리표가 말하니 품질 줄에는 동 단위일 때만 둔다(council 2026-11-23, 같은 문구를 두 번 적지 않는다).
+const qualityText = (area: Area, meta: AreaMeta) =>
+  `표본 ${area.rent.n.toLocaleString('ko-KR')}건 · ${area.rent.fallback === 'dong' ? `${FALLBACK_LABELS.dong} · ` : ''}${meta.rent_period}`
+
+// PRD 5.2 ⑥·K8: 통계 단위는 모든 동에서 보인다. 동 단위는 품질 줄이, 구·서울 대체는 경고 꼬리표가 말하고 품질 줄에는 되풀이하지 않는다.
+function expectUnitShown(detail: HTMLElement, area: Area) {
+  const label = FALLBACK_LABELS[area.rent.fallback]
+  const quality = within(detail).getByText(/^표본 /)
+  if (area.rent.fallback === 'dong') {
+    expect(quality).toBeVisible()
+    expect(quality).toHaveTextContent(label)
+  } else {
+    expect(within(detail).getByText(label)).toBeVisible()
+    expect(quality).not.toHaveTextContent(label)
+  }
+}
 const amenityText = (area: Area) =>
   Object.entries(area.amenity)
     .map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v ?? '—'}`)
@@ -123,7 +138,8 @@ describe('PRD 5.2 결과 목록에서 2회 이내', () => {
       expect(within(factors).getAllByRole('listitem')).toHaveLength(4)
       // 6 표본 수·통계 단위·기간
       expect(quality).toHaveTextContent(qualityText(area, meta))
-      // 7 종류별 시설 수와 이유 문장은 아직 접혀 있다.
+      expectUnitShown(detail, area)
+      // 7종류별 시설 수와 이유 문장은 아직 접혀 있다.
       expect(within(basis).getByText(area.reason.text)).not.toBeVisible()
       expect(within(basis).getByText(amenityText(area))).not.toBeVisible()
 
@@ -151,17 +167,29 @@ describe('PRD 5.5 근거 수치와 표시', () => {
 
     await user.click(rail[areas.indexOf(fallback)])
     let detail = detailRegion()
-    // 같은 문구가 꼬리표와 품질 줄에 한 번씩 보인다.
-    expect(within(detail).getByText(FALLBACK_LABELS[fallback.rent.fallback])).toBeVisible()
-    expect(within(detail).getByText(/^표본 /)).toHaveTextContent(FALLBACK_LABELS[fallback.rent.fallback])
+    // 대체 단위는 꼬리표 한 곳에만 보이고 품질 줄에는 되풀이하지 않는다.
+    expectUnitShown(detail, fallback)
     expect(FALLBACK_LABELS[fallback.rent.fallback]).toContain('대체')
 
     await user.click(screen.getByRole('button', { name: '닫기' }))
     await user.click(rail[areas.indexOf(own)])
     detail = detailRegion()
-    expect(within(detail).getByText(/^표본 /)).toHaveTextContent(FALLBACK_LABELS.dong)
+    expectUnitShown(detail, own)
     expect(detail).not.toHaveTextContent('(대체)')
     await within(detail).findByRole('list', { name: '건물 후보 목록' })
+  })
+
+  it('shows the statistic unit for every area after one click (K8)', async () => {
+    const { user, recommend } = setup()
+    const rail = await search(user)
+    const { areas } = await firstResult(recommend)
+    for (const [i, area] of areas.entries()) {
+      await user.click(rail[i])
+      const detail = detailRegion()
+      expectUnitShown(detail, area)
+      await within(detail).findByRole('list', { name: '건물 후보 목록' })
+      await user.click(screen.getByRole('button', { name: '닫기' }))
+    }
   })
 
   it('shows the budget share as the reason sentence rounds it (Python: 0.425 → 42, not 43)', async () => {
