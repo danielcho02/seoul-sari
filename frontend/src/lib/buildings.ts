@@ -41,11 +41,11 @@ export const RENT_MODEL_NOTES: Partial<Record<RentModelStatus, string>> = {
   unavailable: '예상 월세 모델을 읽지 못해 모든 예상 월세를 최근 중앙값으로 보여요.',
 }
 
-// 예상 월세 단계 중 최근 보증금 중앙값에 가장 가까운 단계를 대표로 보인다(단계가 하나면 그것).
-export function expectedStep(b: Building): Building['expected']['steps'][number] | undefined {
-  const target = b.recent.median_deposit
+// 예상 월세는 이유 문장(recommend_buildings.reason_text)과 같은 단계를 보인다: 보증금 상한 이하에서 가장 높은 단계.
+// 그런 단계가 없으면 undefined(문장도 예상 월세를 말하지 않는다).
+export function expectedStep(b: Building, maxDeposit: number): Building['expected']['steps'][number] | undefined {
   return b.expected.steps.reduce<Building['expected']['steps'][number] | undefined>(
-    (best, s) => (!best || Math.abs(s.deposit - target) < Math.abs(best.deposit - target) ? s : best),
+    (best, s) => (s.deposit <= maxDeposit && (!best || s.deposit > best.deposit) ? s : best),
     undefined,
   )
 }
