@@ -168,6 +168,17 @@ SBIZ_COLUMNS = {
     "lat": "위도",
 }
 
+SBIZ_NAME_ALIASES = {
+    "I201": "한식",
+    "I202": "중식",
+    "I203": "일식",
+    "I204": "서양식",
+    "I205": "동남아시아",
+    "I206": "기타 외국",
+    "I207": "구내식당·뷔페",
+    "I210": "기타 간이",
+}
+
 
 def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
     """매핑한 코드의 분류명이 파일과 다르면(코드표가 틀렸거나 분류가 또 바뀜) ValueError."""
@@ -182,8 +193,23 @@ def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
             return None
         column, (category, expected) = found
         actual = rec["sub_name" if column == "sub" else "mid_name"].strip()
-        if _squash(actual) != _squash(expected):
-            mismatches.add((rec["code"].strip()[: 6 if column == "sub" else 4], expected, actual))
+
+        # 소분류는 6자리, 중분류는 앞 4자리 코드로 확인한다.
+        code = rec["code"].strip()
+        mapping_code = code if column == "sub" else code[:4]
+
+        # 기존 공식 분류명과 CSV의 축약 분류명을 모두 허용한다.
+        accepted_names = {expected}
+
+        alias = SBIZ_NAME_ALIASES.get(mapping_code)
+        if alias is not None:
+            accepted_names.add(alias)
+
+        if _squash(actual) not in {
+            _squash(name) for name in accepted_names
+        }:
+            mismatches.add((mapping_code, expected, actual))
+
         return category
 
     rows, dropped = _parse(raw, SBIZ_COLUMNS, classify)
@@ -199,11 +225,75 @@ def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
 
 
 def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
-    # shortcut: 머리글은 열린데이터광장 미리보기 기준(노드 ID·정류소명·X좌표·Y좌표).
-    # 첫 실파일에서 확인한다.
-    columns = {"id": "노드 ID", "name": "정류소명", "lon": "X좌표", "lat": "Y좌표"}
-    return _parse(raw, columns, lambda rec: "bus_stop")
+    """이전/현재 버스정류소 CSV 형식을 모두 지원한다."""
 
+    reader = csv.reader(io.StringIO(_decode(raw)))
+    header = {_squash(name.strip()) for name in next(reader, [])}
+
+    def find_column(*names: str) -> str | None:
+        for name in names:
+            if _squash(name) in header:
+                return name
+        return None
+
+    # 이전 CSV: 노드 ID
+    # 현재 CSV: NODE_ID
+    id_column = find_column("NODE_ID", "노드 ID")
+
+    if id_column is None:
+        raise ValueError(
+            "버스정류소 CSV에 NODE_ID 또는 노드 ID 열이 없다"
+        )
+
+    type_column = find_column(
+        "정류소타입",
+        "정류소유형",
+        "정류소구분",
+    )
+
+    # 현재 CSV에는 정류소타입이 필요하다.
+    if id_column == "NODE_ID" and type_column is None:
+        raise ValueError(
+            "현재 버스정류소 CSV에 정류소타입 열이 없다"
+        )
+
+    columns = {
+        "id": id_column,
+        "name": "정류소명",
+        "lon": "X좌표",
+        "lat": "Y좌표",
+    }
+
+    if type_column is not None:
+        columns["stop_type"] = type_column
+
+    allowed_types = {
+        "일반차로",
+        "마을버스",
+        "중앙차로",
+        "가로변시간",
+        "가로변전일",
+        "가로변",  # 기존 테스트 및 이전 CSV 형식
+    }
+
+    def classify(rec: dict[str, str]) -> str | None:
+        # 유형 열이 없는 이전 CSV는 기존 동작을 유지한다.
+        if type_column is None:
+            return "bus_stop"
+
+        stop_type = rec["stop_type"].strip()
+
+        if stop_type == "한강선착장":
+            return None
+
+        if stop_type not in allowed_types:
+            raise ValueError(
+                f"예상하지 못한 정류소타입: {stop_type!r}"
+            )
+
+        return "bus_stop"
+
+    return _parse(raw, columns, classify)
 
 def _dedupe(rows: list[PointRow]) -> tuple[list[PointRow], int]:
     """같은 ID는 첫 행만 남긴다(파일 사이 중복 포함)."""
