@@ -1,4 +1,3 @@
-
 """전월세 원본 백필 → 실제 PostgreSQL 계약 적재 통합 테스트."""
 
 import json
@@ -36,9 +35,7 @@ def make_snapshot(tmp_path, *, include_older=True):
             }
         }
 
-        files[f"page_{page:06d}.json"] = json.dumps(
-            body, ensure_ascii=False
-        ).encode("utf-8")
+        files[f"page_{page:06d}.json"] = json.dumps(body, ensure_ascii=False).encode("utf-8")
 
     return write_snapshot(
         root=tmp_path,
@@ -51,9 +48,7 @@ def make_snapshot(tmp_path, *, include_older=True):
     )
 
 
-def test_real_db_load_and_reload_is_idempotent(
-    migrated_db, tmp_path
-):
+def test_real_db_load_and_reload_is_idempotent(migrated_db, tmp_path):
     folder = make_snapshot(tmp_path)
 
     with psycopg.connect(migrated_db) as conn:
@@ -64,8 +59,7 @@ def test_real_db_load_and_reload_is_idempotent(
 
         actual = dict(
             conn.execute(
-                "SELECT contract_month, count(*) "
-                "FROM rent_contract GROUP BY contract_month"
+                "SELECT contract_month, count(*) FROM rent_contract GROUP BY contract_month"
             ).fetchall()
         )
         assert actual == {
@@ -75,8 +69,7 @@ def test_real_db_load_and_reload_is_idempotent(
 
         units = dict(
             conn.execute(
-                "SELECT unit, row_count FROM load_unit "
-                "WHERE source = 'seoul-rent'"
+                "SELECT unit, row_count FROM load_unit WHERE source = 'seoul-rent'"
             ).fetchall()
         )
         assert units == actual
@@ -86,57 +79,41 @@ def test_real_db_load_and_reload_is_idempotent(
 
         assert second.rows == 2
 
-        count = conn.execute(
-            "SELECT count(*) FROM rent_contract"
-        ).fetchone()[0]
+        count = conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0]
 
         assert count == 2
 
         # 계약만 적재하는 명령이 통계를 자동으로 만들지 않는지
-        stats = conn.execute(
-            "SELECT count(*) FROM rent_stats"
-        ).fetchone()[0]
+        stats = conn.execute("SELECT count(*) FROM rent_stats").fetchone()[0]
 
         assert stats == 0
 
 
-def test_incomplete_month_rolls_back(
-    migrated_db, tmp_path
-):
+def test_incomplete_month_rolls_back(migrated_db, tmp_path):
     folder = make_snapshot(
         tmp_path,
         include_older=False,
     )
 
     with psycopg.connect(migrated_db) as conn:
-        with pytest.raises(
-            RentLoadError, match="계약월 누락"
-        ):
+        with pytest.raises(RentLoadError, match="계약월 누락"):
             stage_rent_contracts(conn, folder)
 
-        count = conn.execute(
-            "SELECT count(*) FROM rent_contract"
-        ).fetchone()[0]
+        count = conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0]
 
         assert count == 0
 
 
-def test_corrupted_snapshot_rolls_back(
-    migrated_db, tmp_path
-):
+def test_corrupted_snapshot_rolls_back(migrated_db, tmp_path):
     folder = make_snapshot(tmp_path)
 
     # manifest 작성 이후 원본 변경
-    (folder / "page_000002.json").write_bytes(
-        b"corrupted"
-    )
+    (folder / "page_000002.json").write_bytes(b"corrupted")
 
     with psycopg.connect(migrated_db) as conn:
         with pytest.raises(ValueError, match="sha256"):
             stage_rent_contracts(conn, folder)
 
-        count = conn.execute(
-            "SELECT count(*) FROM rent_contract"
-        ).fetchone()[0]
+        count = conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0]
 
         assert count == 0
