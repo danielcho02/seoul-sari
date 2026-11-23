@@ -136,7 +136,7 @@ function Shortage({ dong, minCandidates }: { dong: BuildingDong; minCandidates: 
       <p>{text}</p>
       {step && (
         <ol className="funnel" aria-label="후보가 줄어든 단계">
-          {FUNNEL_STEPS.map((k) => (
+          {FUNNEL_STEPS.filter((k, i) => i === 0 || k === step || dong.funnel[k] < dong.funnel[FUNNEL_STEPS[i - 1]]).map((k) => (
             <li key={k} className={k === step ? 'is-short' : undefined}>
               {FUNNEL_LABELS[k]} <span className="num">{dong.funnel[k]}</span>
               {k === step && <strong> 여기서 {minCandidates}개 미만</strong>}
@@ -170,12 +170,15 @@ function BuildingItem({ building: b, dong, maxDeposit, selected, noPin, onSelect
         {noPin && <span className="tag">지도 핀 없음</span>}
       </p>
       <Facts building={b} dong={dong} maxDeposit={maxDeposit} />
-      <p className="building-reason">{b.reason.text}</p>
+      <details className="basis building-basis">
+        <summary>추천 이유</summary>
+        <p>{b.reason.text}</p>
+      </details>
     </li>
   )
 }
 
-const BasisTag = ({ basis }: { basis: Basis }) => (isDongBasis(basis) ? <span className="tag tag-basis">{DONG_BASIS_LABEL}</span> : null)
+const BasisTag = ({ basis }: { basis: Basis }) => (isDongBasis(basis) ? <small className="basis-note">{DONG_BASIS_LABEL}</small> : null)
 
 type FactsProps = { building: Building; dong: BuildingDong; maxDeposit: number }
 
