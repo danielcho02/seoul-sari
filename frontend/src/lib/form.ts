@@ -1,4 +1,5 @@
 import type { AreaBand, AreaRequest, BuildingRequest, Weights } from '../api/types'
+import { inSeoul } from './seoul'
 import { normalizeWeights } from './weights'
 
 // 목적지는 화면 상태와 요청 본문에만 둔다(데이터 규칙 1). label은 화면 표시용이라 요청에 넣지 않는다.
@@ -65,6 +66,7 @@ export function parseAmount(input: string): number {
 export function validateForm(values: FormValues): FieldErrors {
   const errors: FieldErrors = {}
   if (!values.destination) errors.destination = '목적지를 고르세요.'
+  else if (!inSeoul(values.destination)) errors.destination = '서울 안의 목적지를 고르세요.'
   for (const f of NUMBER_FIELDS) {
     const n = parseAmount(values[f.name])
     if (Number.isNaN(n)) errors[f.name] = `${f.object} 숫자로 입력하세요.`

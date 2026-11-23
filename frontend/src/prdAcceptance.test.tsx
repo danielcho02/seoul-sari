@@ -38,11 +38,11 @@ function setup(recommend: RecommendAreas = createMockRecommend(0)) {
   return { user, recommend: recommendSpy, buildings }
 }
 
-async function search(user: UserEvent, wide = false) {
+async function search(user: UserEvent, maxDeposit?: number) {
   await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '서울대입구역 (2호선)')
-  if (wide)
+  if (maxDeposit !== undefined)
     for (const [name, value] of [
-      ['최대 보증금 (만원)', '50000'],
+      ['최대 보증금 (만원)', String(maxDeposit)],
       ['최대 월세 (만원)', '500'],
       ['최대 통근시간 (분)', '90'],
     ]) {
@@ -191,11 +191,42 @@ describe('PRD 5.5 근거 수치와 표시', () => {
     it('has no step when the cap is under every step, so the row is hidden like the sentence', () => {
       expect(expectedStep(b, 499)).toBeUndefined()
     })
+
+    it.each([3500, 400])('shows matching mock card rows and reasons for a deposit cap of %i', async (cap) => {
+      const { user, buildings } = setup()
+      await search(user, cap)
+      const rail = within(screen.getByRole('list', { name: '추천 동 순위' }))
+      await user.click(rail.getByRole('button', { name: /위 관악구 대학동 / }))
+      const list = within(await screen.findByRole('list', { name: '건물 후보 목록' }))
+      expect(buildings.mock.calls[0][0].budget.max_deposit).toBe(cap)
+      const response: BuildingResult = await buildings.mock.results[0].value
+      if (!response.ok) throw new Error('목업 건물 요청 실패')
+      const candidates = response.dongs.find((dong) => dong.name === '관악구 대학동')!.buildings
+      for (const [source, label] of [['model', '학습 모델'], ['baseline', '기준선'], ['recent_median', '최근 중앙값']] as const) {
+        const candidate = candidates.find((item) => item.expected.source === source)!
+        const card = within(list.getByRole('heading', { name: new RegExp(candidate.name) }).closest('li')!)
+        const term = card.queryByText('예상 월세', { selector: 'dt' })
+        const reason = card.getByText(candidate.reason.text)
+        expect(reason).toBeVisible()
+        if (cap === 400 && source !== 'recent_median') {
+          expect(term).toBeNull()
+          expect(reason).not.toHaveTextContent('예상 월세')
+          continue
+        }
+        const deposit = source === 'recent_median' ? candidate.recent.median_deposit : 3000
+        const step = candidate.expected.steps.find((s) => s.deposit === deposit)!
+        const amount = deposit.toLocaleString('ko-KR')
+        expect(term).toBeVisible()
+        expect(term!.nextElementSibling).toHaveTextContent(`월 ${step.rent}만 (보증금 ${amount}만) ${label}`)
+        if (source === 'recent_median') expect(reason).not.toHaveTextContent('예상 월세')
+        else expect(reason).toHaveTextContent(`보증금 ${amount}만원이면 예상 월세는 ${step.rent}만원입니다(${label})`)
+      }
+    })
   })
 
   it('writes 동 기준 next to station, commute and amenities of a building without stored coordinates', async () => {
     const { user, recommend, buildings } = setup()
-    const rail = await search(user, true)
+    const rail = await search(user, 50_000)
     const { areas } = await firstResult(recommend)
     expect(rail[0]).toHaveAccessibleName(new RegExp(`^1위 ${areas[0].name} `))
     await user.click(rail[0])
