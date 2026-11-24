@@ -32,7 +32,12 @@ const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
 const isStr = (v: unknown) => typeof v === 'string'
 const hasNums = (v: unknown, keys: readonly string[]) => isObject(v) && keys.every((k) => isNum(v[k]))
 const isLocation = (v: unknown) => v === null || hasNums(v, ['lat', 'lng'])
-const isExpected = (v: unknown) => isObject(v) && Array.isArray(v.steps) && v.steps.every((s) => hasNums(s, ['deposit', 'rent']))
+// 카드는 서버가 고른 shown만 그대로 보이므로(#95) shown도 null이거나 숫자 쌍이어야 한다.
+const isExpected = (v: unknown) =>
+  isObject(v) &&
+  Array.isArray(v.steps) &&
+  v.steps.every((s) => hasNums(s, ['deposit', 'rent'])) &&
+  (v.shown === null || hasNums(v.shown, ['deposit', 'rent']))
 // basis를 모르면 '동 기준' 꼬리표가 빠지므로 계약 값만 받는다.
 const hasBasis = (v: unknown) => isObject(v) && (v.basis === 'building' || v.basis === 'dong')
 const isBuilding = (v: unknown) =>
