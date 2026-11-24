@@ -22,7 +22,7 @@ from collections import defaultdict
 from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 import psycopg
@@ -286,8 +286,12 @@ def reason_text(
     affordable = [(d, rent) for d, rent in steps if d <= max_deposit]
     if source in _EXPECTED_NAME and affordable:
         deposit, rent = affordable[-1]
+        # 패널의 Intl.NumberFormat처럼 보증금은 십진수 기준으로 반올림한다.
+        shown_deposit = Decimal(str(deposit)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        deposit_text = f"{shown_deposit:,f}".removesuffix(".0")
+        rent_text = f"{rent:,.1f}".removesuffix(".0")
         parts.append(
-            f"보증금 {fmt_num(deposit)}만원이면 예상 월세는 {fmt_num(rent)}만원입니다"
+            f"보증금 {deposit_text}만원이면 예상 월세는 {rent_text}만원입니다"
             f"({_EXPECTED_NAME[source]})."
         )
     if cm.mode == "subway":

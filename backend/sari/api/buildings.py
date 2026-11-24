@@ -141,7 +141,7 @@ def _expected(row: BuildingRow, band: str, predictions: RentPredictions | None) 
         found = None if key is None else predictions.by_key.get((key, band))
         if found is not None:
             return found.source, found.steps
-    return "recent_median", ((stats.deposit_p50, stats.rent_p50),)
+    return "recent_median", ((round(stats.deposit_p50, 1), stats.rent_p50),)
 
 
 def _walk_of(c: Candidate, commute: CommuteData) -> DongWalk:
@@ -186,7 +186,8 @@ def _building(
         ),
         expected=Expected(
             source=source,
-            steps=[ExpectedStep(deposit=round(d, 1), rent=round(v, 1)) for d, v in steps],
+            # 패널도 보증금 원값으로 상한을 비교하고, 고른 뒤에만 반올림한다.
+            steps=[ExpectedStep(deposit=d, rent=round(v, 1)) for d, v in steps],
         ),
         station=BuildingStation(
             id=station.id,

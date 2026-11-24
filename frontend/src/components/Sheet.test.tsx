@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Sheet from './Sheet'
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -25,6 +26,18 @@ describe('Sheet (motion-patterns modal rules)', () => {
     expect(document.body.style.overflow).toBe('hidden')
     unmount()
     expect(document.body.style.overflow).toBe('')
+  })
+
+  it('allows scrolling when a sheet initially focuses an invalid field', () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    render(
+      <Sheet title="조건" onClose={vi.fn()}>
+        <input aria-label="최소 건축연도" aria-invalid="true" />
+      </Sheet>,
+    )
+
+    expect(screen.getByRole('textbox', { name: '최소 건축연도' })).toHaveFocus()
+    expect(focus).toHaveBeenCalledWith({ preventScroll: false })
   })
 
   it('closes at once under reduced motion (tests have no matchMedia)', async () => {

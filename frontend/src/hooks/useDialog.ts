@@ -29,10 +29,10 @@ export function useDialog(open: boolean, onClose: () => void, ref: RefObject<HTM
     // 결과 제목처럼 대화상자가 열린 동안 그대로 있는 요소다. 열 때 잡아 둔다.
     const fallback = returnFocus?.current
     // 서버가 거절한 칸을 들고 열린 조건 시트는 그 칸부터 고치게 한다.
-    const first =
-      initialFocus?.current ?? root.querySelector<HTMLElement>('[aria-invalid="true"]') ?? root.querySelector<HTMLElement>(FOCUSABLE)
-    // 패널 머리(사진·닫기 버튼)가 스크롤로 밀려 올라가지 않게 한다.
-    first?.focus({ preventScroll: true })
+    const invalid = root.querySelector<HTMLElement>('[aria-invalid="true"]')
+    const first = initialFocus?.current ?? invalid ?? root.querySelector<HTMLElement>(FOCUSABLE)
+    // 오류 입력란은 바로 고칠 수 있게 드러내고, 일반 초점 이동은 패널 스크롤을 유지한다.
+    first?.focus({ preventScroll: first !== invalid })
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
