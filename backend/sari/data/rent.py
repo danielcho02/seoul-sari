@@ -367,6 +367,8 @@ def stage_rent_contracts(
         )
 
     _check_snapshot_path(snapshot_dir, source, manifest)
+    if not manifest["files"]:
+        raise RentLoadError("missing_months", "계약월 원본 파일이 없는 스냅샷이다")
     with conn.transaction():
         months = _load_months(
             conn,

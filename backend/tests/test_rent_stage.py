@@ -103,6 +103,35 @@ def test_real_db_load_and_reload_is_idempotent(migrated_db, tmp_path, monkeypatc
         assert stats == 0
 
 
+def test_stage_cli_refuses_empty_monthly_snapshot_without_changing_db(
+    migrated_db, tmp_path, monkeypatch, capsys
+):
+    full = make_snapshot(tmp_path)
+    empty = write_snapshot(
+        root=tmp_path,
+        source=rent.SOURCE,
+        collected=COLLECTED,
+        files={},
+        source_url="https://data.seoul.go.kr/",
+        base_date=COLLECTED.isoformat(),
+        row_count=0,
+    )
+    queries = (
+        "SELECT * FROM rent_contract ORDER BY natural_key",
+        "SELECT * FROM load_unit ORDER BY source, unit",
+    )
+    with psycopg.connect(migrated_db) as conn:
+        stage_rent_contracts(conn, full)
+        before = [conn.execute(query).fetchall() for query in queries]
+
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    with pytest.raises(RentLoadError, match="계약월 원본 파일이 없는"):
+        rent.main(["stage-contracts", str(empty)])
+    assert "적재 완료" not in capsys.readouterr().out
+    with psycopg.connect(migrated_db) as conn:
+        assert [conn.execute(query).fetchall() for query in queries] == before
+
+
 def test_incomplete_month_rolls_back(migrated_db, tmp_path):
     folder = make_snapshot(
         tmp_path,

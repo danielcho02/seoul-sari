@@ -63,7 +63,13 @@ def parse_api_page(
         raise ValueError(f"{page_number}페이지 API 오류: {code}")
 
     try:
-        total = int(payload["list_total_count"])
+        raw_total = payload["list_total_count"]
+        if isinstance(raw_total, str) and re.fullmatch(r"[0-9]+", raw_total.strip()):
+            total = int(raw_total)
+        elif type(raw_total) is int:
+            total = raw_total
+        else:
+            raise ValueError("전체 건수는 정수여야 한다")
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{page_number}페이지 전체 건수 오류") from error
 

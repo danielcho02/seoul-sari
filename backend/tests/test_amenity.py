@@ -1,4 +1,5 @@
 import contextlib
+import json
 import sys
 from datetime import date
 from pathlib import Path
@@ -31,6 +32,7 @@ from sari.data.amenity import (
 )
 from sari.data.amenity import load_amenity as strict_load_amenity
 from sari.data.local_facilities import (
+    BUS_URL,
     SBIZ_URL,
     prepare_one,
 )
@@ -715,6 +717,34 @@ def test_local_facilities_retry_after_interrupted_snapshot_write(tmp_path, monke
     assert manifest["row_count"] == len(_local_sbiz_rows())
     assert files == {"source.csv": raw}
     assert set(target.parent.iterdir()) == {target}
+
+
+def test_local_bus_normalizes_week_date_and_loads_legacy_manifest(migrated_db, tmp_path):
+    path = tmp_path / "bus.csv"
+    raw = csv_bytes(BUS_HEADER, [["100", "01001", "가정류소", "126.98", "37.58", "가로변"]])
+    path.write_bytes(raw)
+    options = {
+        "root": tmp_path,
+        "path": path,
+        "source": BUS_FILE_SOURCE,
+        "source_url": BUS_URL,
+    }
+    folder = prepare_one(**options, base_date="2026-W27-2")
+    manifest, files = read_snapshot(folder)
+    assert manifest["base_date"] == "2026-06-30"
+    assert files == {"source.csv": raw}
+    assert prepare_one(**options, base_date="2026-06-30") == folder
+
+    # 이전 버전이 원문 그대로 기록한 스냅샷도 같은 기준일로 처리한다.
+    manifest["base_date"] = "2026-W27-2"
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert prepare_one(**options, base_date="2026-06-30") == folder
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        result = load_bus_stops(conn, folder)
+        stored = conn.execute("SELECT base_date FROM bus_stop").fetchone()
+    assert result.loaded == {"all": 1}
+    assert stored == (date(2026, 6, 30),)
 
 
 def test_local_facilities_refuses_changed_existing_snapshot(
