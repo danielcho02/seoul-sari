@@ -2,10 +2,12 @@
 
 import argparse
 import csv
+import errno
 import io
 from collections import Counter
 from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sari.data.amenity import (
     BUS_FILE_SOURCE,
@@ -73,15 +75,15 @@ def prepare_one(
     collected = date.today()
     target = root / "raw" / source / collected.isoformat()
 
-    if target.exists():
-        if not target.is_dir():
-            raise FileExistsError(f"스냅샷 경로가 폴더가 아닙니다: {target}")
+    def validate(folder: Path) -> None:
+        if not folder.is_dir():
+            raise FileExistsError(f"스냅샷 경로가 폴더가 아닙니다: {folder}")
 
-        # 기존 스냅샷의 원본 파일과 SHA-256을 검증한다.
-        manifest, saved = read_snapshot(target)
+        # 스냅샷의 원본 파일과 SHA-256을 검증한다.
+        manifest, saved = read_snapshot(folder)
 
         # manifest에 없는 추가 파일도 허용하지 않는다.
-        actual_files = {entry.name for entry in target.iterdir()}
+        actual_files = {entry.name for entry in folder.iterdir()}
 
         if (
             manifest.get("source") != source
@@ -93,39 +95,43 @@ def prepare_one(
             or saved.get("source.csv") != raw
             or actual_files != {"manifest.json", "source.csv"}
         ):
-            raise FileExistsError(f"이미 다른 내용의 스냅샷이 존재합니다: {target}")
+            raise FileExistsError(f"이미 다른 내용의 스냅샷이 존재합니다: {folder}")
 
-        # 모든 값이 동일하면 기존 스냅샷을 재사용한다.
-        folder = target
-
+    if target.exists():
+        validate(target)
     else:
-        folder = write_snapshot(
-            root=root,
-            source=source,
-            collected=collected,
-            files={"source.csv": raw},
-            source_url=source_url,
-            base_date=base_date,
-            row_count=total,
-        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".snapshot-", dir=target.parent) as staging_root:
+            staged = write_snapshot(
+                root=Path(staging_root),
+                source=source,
+                collected=collected,
+                files={"source.csv": raw},
+                source_url=source_url,
+                base_date=base_date,
+                row_count=total,
+            )
+            validate(staged)
 
-        # 생성 직후 원본과 체크섬 확인
-        manifest, saved = read_snapshot(folder)
-
-    if saved["source.csv"] != raw:
-        raise RuntimeError("저장한 원본이 수집 파일과 다릅니다.")
-
-    if manifest["row_count"] != total:
-        raise RuntimeError("원본 CSV 행 수가 일치하지 않습니다.")
+            if target.exists():
+                validate(target)
+            else:
+                try:
+                    staged.rename(target)
+                except OSError as exc:
+                    if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                        raise
+                    # 다른 실행이 먼저 등록했다면 내용이 같은 경우에만 재사용한다.
+                    validate(target)
 
     print(f"\n[{source}]")
     print("원본 행 수:", total)
     print("파싱된 대상 시설:", len(rows))
     print("파싱 제외 사유:", dropped)
-    print("스냅샷 경로:", folder)
+    print("스냅샷 경로:", target)
     print("SHA-256 검증: 통과")
 
-    return folder
+    return target
 
 
 def main():

@@ -162,6 +162,10 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
 
 백필은 모든 페이지를 한 번 더 조회해 최초 원문의 SHA-256과 비교한다. manifest의 `source_consistency=two_pass_checked_not_atomic`은 각 페이지의 두 응답이 일치했다는 뜻이다. 전체 페이지가 같은 시점의 원본인지 또는 전송 중 두 응답이 함께 변조됐는지는 이 검사로 판별할 수 없다.
 
+페이지 한도에 도달했다면 같은 `--root`와 계약월 범위에서 `--max-pages`만 늘려 재개한다. API 페이지 변경으로 중단됐다면 같은 명령에 `--restart`를 붙인다. 기존 작업 폴더 전체가 `<root>/raw/.rent-backfill-abandoned/<출처>/<고유 ID>/`에 보관되고 첫 페이지부터 다시 수집한다. 해당 수집일에 이미 확정된 스냅샷이 있으면 명령이 종료된다.
+
+`stage-contracts`에는 `<root>/raw/<manifest의 source>/<manifest의 collected>` 폴더를 전달한다. 건물 적재기는 여기에 기록된 경로로 원본을 다시 읽는다.
+
 ### 실패했을 때: DLQ와 알람
 
 - 실패한 적재는 **재시도 없이** `LoadDlq`로 간다. 메시지에 원래 S3 이벤트(키)와 오류(`errorType`, `errorMessage`)가 들어 있다.

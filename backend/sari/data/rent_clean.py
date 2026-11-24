@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 # 응답 필드 이름. 계약일·신규갱신은 docs/plan.md S1b에 있고, 나머지는 OA-21276 명세 기준이다.
@@ -111,6 +111,14 @@ def _text(raw: Mapping[str, object], key: str) -> str:
     return "" if value is None else str(value).strip()
 
 
+def parse_contract_date(raw: Mapping[str, object]) -> date:
+    """계약일 필드 전체를 YYYYMMDD 또는 YYYY-MM-DD 형식으로 검사한다."""
+    value = _text(raw, F_CONTRACT_DAY)
+    if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError(f"계약일 형식 오류: {value!r}")
+    return date.fromisoformat(value)
+
+
 def _amount(raw: Mapping[str, object], key: str) -> int:
     value = int(_text(raw, key).replace(",", ""))
     if not 0 <= value <= INT_MAX:
@@ -160,7 +168,7 @@ def parse_row(raw: Mapping[str, object]) -> RentRow:
         raise ValueError(f"면적 형식 오류: {_text(raw, F_AREA)!r}") from e
     if not in_range:
         raise ValueError(f"면적 범위 밖: {area}")
-    contract_date = datetime.strptime(_text(raw, F_CONTRACT_DAY).replace("-", ""), "%Y%m%d").date()
+    contract_date = parse_contract_date(raw)
     detached = housing_type == DETACHED
     jibun_main = None if detached else (_text(raw, F_JIBUN_MAIN) or None)
     jibun_sub = None if detached else (_text(raw, F_JIBUN_SUB) or None)

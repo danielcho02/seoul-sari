@@ -116,8 +116,10 @@ def _squash(text: str) -> str:
     return text.replace(" ", "")
 
 
-def _records(raw: bytes, columns: Mapping[str, str]) -> Iterator[dict[str, str] | None]:
-    """columns: 필드 → CSV 머리글(공백 무시). 열이 모자란 행은 None."""
+def _records(
+    raw: bytes, columns: Mapping[str, str], *, optional_fields: tuple[str, ...] = ()
+) -> Iterator[dict[str, str] | None]:
+    """필수 열이 모자란 행은 None, 행 끝에서 생략된 선택 필드는 빈 문자열로 반환한다."""
     reader = csv.reader(io.StringIO(_decode(raw)))
     header = [_squash(h) for h in next(reader, [])]
     index = {}
@@ -125,10 +127,14 @@ def _records(raw: bytes, columns: Mapping[str, str]) -> Iterator[dict[str, str] 
         if _squash(name) not in header:
             raise ValueError(f"CSV에 '{name}' 열이 없다")
         index[field] = header.index(_squash(name))
-    width = max(index.values()) + 1
+    width = max(i for field, i in index.items() if field not in optional_fields) + 1
     for rec in reader:
         if rec:
-            yield {f: rec[i] for f, i in index.items()} if len(rec) >= width else None
+            yield (
+                {field: rec[i] if i < len(rec) else "" for field, i in index.items()}
+                if len(rec) >= width
+                else None
+            )
 
 
 def _point(rec: dict[str, str], category: str) -> PointRow | None:
@@ -142,11 +148,15 @@ def _point(rec: dict[str, str], category: str) -> PointRow | None:
 
 
 def _parse(
-    raw: bytes, columns: Mapping[str, str], classify: Callable[[dict[str, str]], str | None]
+    raw: bytes,
+    columns: Mapping[str, str],
+    classify: Callable[[dict[str, str]], str | None],
+    *,
+    optional_fields: tuple[str, ...] = (),
 ) -> tuple[list[PointRow], dict[str, int]]:
     """중복 ID는 여기서 거르지 않는다. 적재기가 모든 파일을 합친 뒤 거른다."""
     rows, dropped = [], Counter()
-    for rec in _records(raw, columns):
+    for rec in _records(raw, columns, optional_fields=optional_fields):
         if rec is None:
             dropped["bad_row"] += 1
         elif (category := classify(rec)) is None:
@@ -290,7 +300,8 @@ def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
 
         return "bus_stop"
 
-    return _parse(raw, columns, classify)
+    optional_fields = ("stop_type",) if id_column == "노드 ID" else ()
+    return _parse(raw, columns, classify, optional_fields=optional_fields)
 
 
 def _dedupe(rows: list[PointRow]) -> tuple[list[PointRow], int]:

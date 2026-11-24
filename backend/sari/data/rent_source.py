@@ -14,7 +14,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from sari.data.rent_clean import API_KEY, clean_rows
+from sari.data.rent_clean import API_KEY, clean_rows, parse_contract_date
 from sari.data.snapshot import read_file, read_manifest
 
 PAGE_SIZE = 1000
@@ -87,9 +87,8 @@ def parse_api_page(
             raise ValueError(f"{page_number}페이지 거래 행 형식 오류")
 
         try:
-            raw = str(row["CTRT_DAY"]).replace("-", "")
-            day = date.fromisoformat(f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}")
-        except (KeyError, ValueError) as error:
+            day = parse_contract_date(row)
+        except ValueError as error:
             raise ValueError(f"{page_number}페이지 계약일 오류") from error
 
         dates.append(day)
