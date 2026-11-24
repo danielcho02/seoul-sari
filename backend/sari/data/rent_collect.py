@@ -30,6 +30,15 @@ API_HOST = os.environ.get(
 )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        # 최초 요청에서 허용한 호스트와 전송 방식만 사용한다.
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def contract_date(row: dict) -> date:
     value = str(row["CTRT_DAY"]).replace("-", "")
     return datetime.strptime(value, "%Y%m%d").date()
@@ -60,14 +69,13 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
     if parsed.scheme == "http" and os.environ.get("SARI_ALLOW_INSECURE_SEOUL_API") != "1":
         raise RuntimeError(
             "서울시 API가 HTTP를 사용합니다. "
-            "인증키 노출 위험을 인지한 로컬 실행에서만 "
+            "docs/deploy.md의 로컬 전월세 수집 조건과 인증키 노출 위험을 확인한 뒤 "
             "SARI_ALLOW_INSECURE_SEOUL_API=1을 설정하세요."
         )
 
     for attempt in range(1, 4):
         try:
-            # 위에서 요청 URL의 스킴과 호스트를 검증했다.
-            with urllib.request.urlopen(url, timeout=35) as response:  # noqa: S310
+            with _OPENER.open(url, timeout=35) as response:
                 raw = response.read()
                 content_type = response.headers.get("Content-Type", "")
 
@@ -94,6 +102,7 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
             return raw, total, rows
 
         except urllib.error.HTTPError as error:
+            error.close()
             if error.code not in (429, 500, 502, 503, 504):
                 raise RuntimeError(f"{page_number}페이지 HTTP 오류: {error.code}") from None
 

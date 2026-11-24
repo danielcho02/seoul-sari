@@ -2,10 +2,12 @@
 
 import json
 from datetime import date
+from io import BytesIO
 
 import psycopg
 import pytest
 
+from sari.data import rent, rent_backfill, rent_collect
 from sari.data.buildings import _lot_kinds
 from sari.data.rent import RentLoadError, iter_month_pages, stage_rent_contracts
 from sari.data.rent_clean import API_KEY, natural_key
@@ -16,16 +18,7 @@ SOURCE = "seoul-rent-backfill-2026-09-2026-10"
 COLLECTED = date(2026, 11, 23)
 
 
-def make_snapshot(tmp_path, *, include_older=True):
-    """11월·10월·9월·8월 경계가 있는 합성 API 원본."""
-    days = ["20261120", "20261015", "20260915"]
-
-    if include_older:
-        days.append("20260831")
-
-    # 합성 데이터 전체를 정상적인 API 페이지 하나로 구성한다.
-    rows = [raw_row(CTRT_DAY=day) for day in days]
-
+def api_page(rows):
     body = {
         API_KEY: {
             "RESULT": {"CODE": "INFO-000"},
@@ -33,14 +26,21 @@ def make_snapshot(tmp_path, *, include_older=True):
             "row": rows,
         }
     }
+    return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
-    files = {"page_000001.json": json.dumps(body, ensure_ascii=False).encode("utf-8")}
+
+def make_snapshot(tmp_path, *, include_older=True):
+    """원본 일관성 표기가 없는 기존 백필 스냅샷."""
+    days = ["20261120", "20261015", "20260915"]
+    if include_older:
+        days.append("20260831")
+    rows = [raw_row(CTRT_DAY=day) for day in days]
 
     return write_snapshot(
         root=tmp_path,
         source=SOURCE,
         collected=COLLECTED,
-        files=files,
+        files={"page_000001.json": api_page(rows)},
         source_url="https://data.seoul.go.kr/",
         base_date=COLLECTED.isoformat(),
         row_count=len(rows),
@@ -60,7 +60,7 @@ def test_backfill_fixture_has_valid_page_and_month_boundaries(tmp_path):
     ]
 
 
-def test_real_db_load_and_reload_is_idempotent(migrated_db, tmp_path):
+def test_real_db_load_and_reload_is_idempotent(migrated_db, tmp_path, monkeypatch, capsys):
     folder = make_snapshot(tmp_path)
 
     with psycopg.connect(migrated_db) as conn:
@@ -68,6 +68,7 @@ def test_real_db_load_and_reload_is_idempotent(migrated_db, tmp_path):
 
         assert first.rows == 2
         assert first.replaced == ["2026-10", "2026-09"]
+        assert first.source_consistency is None
 
         actual = dict(
             conn.execute(
@@ -86,10 +87,10 @@ def test_real_db_load_and_reload_is_idempotent(migrated_db, tmp_path):
         )
         assert units == actual
 
-        # 동일 스냅샷 재적재
-        second = stage_rent_contracts(conn, folder)
-
-        assert second.rows == 2
+        # 운영 CLI에서 같은 기존 스냅샷을 다시 적재한다.
+        monkeypatch.setenv("DATABASE_URL", migrated_db)
+        rent.main(["stage-contracts", str(folder)])
+        assert "source_consistency): 미기록" in capsys.readouterr().out
 
         count = conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0]
 
@@ -133,12 +134,43 @@ def test_corrupted_snapshot_rolls_back(migrated_db, tmp_path):
 def test_staged_backfill_snapshot_can_be_read_by_building_loader(
     migrated_db,
     tmp_path,
+    monkeypatch,
+    capsys,
 ):
-    """백필 계약 적재 후 같은 원본을 건물 적재기가 다시 읽는다."""
-    folder = make_snapshot(tmp_path)
+    """HTTP 응답부터 백필 확정·계약 적재·건물 지번구분 판독까지 연결한다."""
+    september = raw_row(CTRT_DAY="20260915", LOTNO_SE="2", LOTNO_SE_NM="산")
+    october = raw_row(CTRT_DAY="20261015")
+    page = api_page(
+        [raw_row(CTRT_DAY="20261120"), october, september, raw_row(CTRT_DAY="20260831")]
+    )
+
+    class Response(BytesIO):
+        headers = {"Content-Type": "application/json"}
+
+    class CollectionDate(date):
+        @classmethod
+        def today(cls):
+            return COLLECTED
+
+    requests = []
+
+    def open_page(url, *, timeout):
+        requests.append(url)
+        return Response(page)
+
+    monkeypatch.setenv("SEOUL_OPEN_API_KEY", "test-key")
+    monkeypatch.setenv("SARI_ALLOW_INSECURE_SEOUL_API", "1")
+    monkeypatch.setattr(rent_collect._OPENER, "open", open_page)
+    monkeypatch.setattr(rent_backfill, "date", CollectionDate)
+    rent_backfill.collect("2026-09", "2026-10", 1, tmp_path)
+    assert len(requests) == 2 and requests[0] == requests[1]
+    folder = tmp_path / "raw" / SOURCE / COLLECTED.isoformat()
 
     with psycopg.connect(migrated_db) as conn:
-        stage_rent_contracts(conn, folder)
+        result = stage_rent_contracts(conn, folder)
+        assert result.source_consistency == "two_pass_checked_not_atomic"
+        assert result.replaced == ["2026-10", "2026-09"]
+        assert result.rows == 2
 
         # 계약월 적재 기록에 신규 백필 경로가 저장되어야 한다.
         snapshots = conn.execute(
@@ -157,8 +189,8 @@ def test_staged_backfill_snapshot_can_be_read_by_building_loader(
             {"2026-09", "2026-10"},
         )
 
-    september = raw_row(CTRT_DAY="20260915")
-    october = raw_row(CTRT_DAY="20261015")
+    assert kinds == {natural_key(september): "2", natural_key(october): "1"}
 
-    assert kinds[natural_key(september)] == september["LOTNO_SE"]
-    assert kinds[natural_key(october)] == october["LOTNO_SE"]
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    rent.main(["stage-contracts", str(folder)])
+    assert "source_consistency): two_pass_checked_not_atomic" in capsys.readouterr().out
