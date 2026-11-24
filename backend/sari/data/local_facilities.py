@@ -74,20 +74,43 @@ def prepare_one(
     target = root / "raw" / source / collected.isoformat()
 
     if target.exists():
-        raise FileExistsError(f"이미 스냅샷이 존재합니다: {target}")
+        if not target.is_dir():
+            raise FileExistsError(f"스냅샷 경로가 폴더가 아닙니다: {target}")
 
-    folder = write_snapshot(
-        root=root,
-        source=source,
-        collected=collected,
-        files={"source.csv": raw},
-        source_url=source_url,
-        base_date=base_date,
-        row_count=total,
-    )
+        # 기존 스냅샷의 원본 파일과 SHA-256을 검증한다.
+        manifest, saved = read_snapshot(target)
 
-    # 생성 직후 원본과 체크섬 확인
-    manifest, saved = read_snapshot(folder)
+        # manifest에 없는 추가 파일도 허용하지 않는다.
+        actual_files = {entry.name for entry in target.iterdir()}
+
+        if (
+            manifest.get("source") != source
+            or manifest.get("source_url") != source_url
+            or manifest.get("base_date") != base_date
+            or manifest.get("collected") != collected.isoformat()
+            or manifest.get("row_count") != total
+            or set(saved) != {"source.csv"}
+            or saved.get("source.csv") != raw
+            or actual_files != {"manifest.json", "source.csv"}
+        ):
+            raise FileExistsError(f"이미 다른 내용의 스냅샷이 존재합니다: {target}")
+
+        # 모든 값이 동일하면 기존 스냅샷을 재사용한다.
+        folder = target
+
+    else:
+        folder = write_snapshot(
+            root=root,
+            source=source,
+            collected=collected,
+            files={"source.csv": raw},
+            source_url=source_url,
+            base_date=base_date,
+            row_count=total,
+        )
+
+        # 생성 직후 원본과 체크섬 확인
+        manifest, saved = read_snapshot(folder)
 
     if saved["source.csv"] != raw:
         raise RuntimeError("저장한 원본이 수집 파일과 다릅니다.")

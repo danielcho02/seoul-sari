@@ -53,8 +53,11 @@ from sari.data.buildings import (
 )
 from sari.data.buildings import main as buildings_main
 from sari.data.rent import SOURCE, load_rent
+from sari.data.rent_clean import API_KEY, natural_key
+from sari.data.snapshot import write_snapshot
 from sari.db.migrate import MIGRATIONS_DIR, apply_migrations, ensure_login_role
 from sari.scores import compute_dong_scores, score_points
+from tests.test_rent_clean import raw_row
 
 CANDIDATES = {"아파트": 6, "오피스텔": 1, "연립다세대": 3}
 PERIOD = (date(2025, 9, 1), date(2026, 8, 31))
@@ -1022,3 +1025,59 @@ def test_followup_migration_sets_a_lock_timeout():
     text = (MIGRATIONS_DIR / FOLLOWUP_MIGRATION).read_text(encoding="utf-8")
 
     assert "SET LOCAL lock_timeout = '5s'" in text
+
+
+def test_backfill_snapshot_reads_only_requested_lot_kinds(tmp_path):
+    """백필 원본 전체를 검증하되 필요한 계약월의 지번구분만 읽는다."""
+    source = "seoul-rent-backfill-2026-09-2026-10"
+
+    rows = [
+        raw_row(CTRT_DAY="20261120", LOTNO_SE="1"),
+        raw_row(CTRT_DAY="20261015", LOTNO_SE="2"),
+        raw_row(CTRT_DAY="20260915", LOTNO_SE="1"),
+        raw_row(CTRT_DAY="20260831", LOTNO_SE="2"),
+    ]
+
+    body = {
+        API_KEY: {
+            "RESULT": {"CODE": "INFO-000"},
+            "list_total_count": len(rows),
+            "row": rows,
+        }
+    }
+
+    snapshot = write_snapshot(
+        root=tmp_path,
+        source=source,
+        collected=date(2026, 11, 23),
+        files={
+            "page_000001.json": json.dumps(
+                body,
+                ensure_ascii=False,
+            ).encode("utf-8"),
+        },
+        source_url="https://data.seoul.go.kr/",
+        base_date="2026-11-23",
+        row_count=len(rows),
+    )
+
+    relative = snapshot.relative_to(tmp_path).as_posix()
+
+    class FakeConnection:
+        def execute(self, query, params):
+            assert params == (SOURCE, ["2026-09"])
+            return self
+
+        def fetchall(self):
+            return [("2026-09", relative)]
+
+    kinds = buildings._lot_kinds(
+        FakeConnection(),
+        tmp_path,
+        {"2026-09"},
+    )
+
+    # 10월도 원본에 있지만 요청한 9월의 지번구분만 반환
+    assert kinds == {
+        natural_key(rows[2]): "1",
+    }

@@ -6,8 +6,9 @@ from datetime import date
 import psycopg
 import pytest
 
+from sari.data.buildings import _lot_kinds
 from sari.data.rent import RentLoadError, stage_rent_contracts
-from sari.data.rent_clean import API_KEY
+from sari.data.rent_clean import API_KEY, natural_key
 from sari.data.snapshot import write_snapshot
 from tests.test_rent_clean import raw_row
 
@@ -117,3 +118,37 @@ def test_corrupted_snapshot_rolls_back(migrated_db, tmp_path):
         count = conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0]
 
         assert count == 0
+
+
+def test_staged_backfill_snapshot_can_be_read_by_building_loader(
+    migrated_db,
+    tmp_path,
+):
+    """백필 계약 적재 후 같은 원본을 건물 적재기가 다시 읽는다."""
+    folder = make_snapshot(tmp_path)
+
+    with psycopg.connect(migrated_db) as conn:
+        stage_rent_contracts(conn, folder)
+
+        # 계약월 적재 기록에 신규 백필 경로가 저장되어야 한다.
+        snapshots = conn.execute(
+            "SELECT DISTINCT snapshot FROM load_unit WHERE source = %s AND unit = ANY(%s)",
+            ("seoul-rent", ["2026-09", "2026-10"]),
+        ).fetchall()
+
+        expected_path = folder.relative_to(tmp_path).as_posix()
+
+        assert snapshots == [(expected_path,)]
+
+        # 건물 적재기에서 동일한 경로를 다시 읽는다.
+        kinds = _lot_kinds(
+            conn,
+            tmp_path,
+            {"2026-09", "2026-10"},
+        )
+
+    september = raw_row(CTRT_DAY="20260915")
+    october = raw_row(CTRT_DAY="20261015")
+
+    assert kinds[natural_key(september)] == september["LOTNO_SE"]
+    assert kinds[natural_key(october)] == october["LOTNO_SE"]

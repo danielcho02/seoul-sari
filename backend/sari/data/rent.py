@@ -24,7 +24,10 @@ import psycopg
 from sari.data.adm_dong import EXPECTED_DONGS, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.rent_clean import API_KEY, CleanReport, RentRow, clean_rows
-from sari.data.rent_source import iter_complete_months
+from sari.data.rent_source import (
+    MissingContractMonthsError,
+    iter_requested_months,
+)
 from sari.data.snapshot import read_file, read_manifest
 from sari.db.env import database_url
 from sari.db.rows import fetch_one
@@ -153,35 +156,19 @@ def iter_month_pages(
     if match:
         start_month, end_month = match.groups()
 
-        first = date.fromisoformat(f"{start_month}-01")
-        last = date.fromisoformat(f"{end_month}-01")
-
-        expected = set()
-        cursor = first
-
-        while cursor <= last:
-            expected.add(cursor.strftime("%Y-%m"))
-            cursor = _month_start(cursor, 1)
-
-        observed = set()
-
-        for month, rows in iter_complete_months(folder, manifest):
-            if month not in expected or month in observed:
-                raise RentLoadError(
-                    "total_mismatch",
-                    f"예상하지 않은 계약월: {month}",
-                )
-
-            observed.add(month)
-            yield month, rows
-
-        missing = expected - observed
-
-        if missing:
+        try:
+            # 원본은 모두 검증하고 요청 범위의 월만 적재한다.
+            yield from iter_requested_months(
+                folder,
+                manifest,
+                start_month,
+                end_month,
+            )
+        except MissingContractMonthsError as error:
             raise RentLoadError(
                 "missing_months",
-                f"백필 스냅샷에서 계약월 누락: {sorted(missing)}",
-            )
+                str(error),
+            ) from error
 
         return
 
