@@ -78,7 +78,7 @@
 
 - 화면 검증(`frontend/src/lib/form.ts`의 `validateForm`)을 통과한 값만 추천을 요청할 수 있다. 숫자 범위는 이 문서에 옮겨 적지 않는다. 화면 범위는 `validateForm`을, API 범위는 계약(`backend/sari/api/schemas.py`, `docs/api/openapi.json`)을 따르고, 화면 범위는 API 범위 안에 있어야 한다.
 - 기본값: 보증금 1,000만원, 월세 60만원, 통근 40분, 중요도 주거비 40·통근 35·역 15·생활편의 10, 면적 33㎡ 이하, 건축연도 빈칸(제한 없음). 그대로 쓰거나 바꿀 수 있다.
-- 목적지는 기본값이 없다. 고르기 전에는 추천을 요청할 수 없다.
+- 목적지는 기본값이 없다. API의 서울 경계 상자 안에 있는 장소를 골라야 추천을 요청할 수 있다. 위도·경도의 최솟값과 최댓값은 포함한다.
 - 중요도가 모두 0이면 거절한다. 합이 100일 필요는 없고 비율로 바꿔 보낸다.
 
 확인: `frontend/src/lib/form.test.ts`의 `describe('PRD 5.1 입력 범위와 기본값')`(기본값 고정, 목적지 없음 오류, 화면 범위가 API 범위 안인지)와 기존 `describe('validateForm')`의 범위 밖 값 거절·`requires a destination`·`rejects all-zero weights` 테스트.
@@ -114,7 +114,7 @@
 
 **5.3 주거 후보 건물·단지 추천**
 
-선택한 행정동 안에서 신규 월세 계약이 3건 이상인 아파트·오피스텔·연립다세대를 건물·단지 후보로 추천한다.
+선택한 행정동에 대응하는 아파트·오피스텔·연립다세대 중 신규 월세 계약이 3건 이상인 건물·단지를 추천한다. 여러 행정동이 한 법정동을 공유하고 건물에 저장 좌표가 없으면 소속을 한 곳으로 확정할 수 없어 같은 건물이 여러 행정동의 후보로 나올 수 있다(D1).
 
 각 후보별로 다음 정보를 제공한다.
 
@@ -134,9 +134,10 @@
 
 기능 규칙:
 
-- 후보는 선택한 행정동 안에서 최근 12개월 선호 면적 구간의 신규 월세 계약이 3건 이상인 건물이다. 확인: `backend/tests/test_buildings.py`의 `test_candidates_need_three_wolse_contracts_in_the_stats_period`.
+- 후보는 최근 12개월 선호 면적 구간의 신규 월세 계약이 3건 이상인 건물이다. 확인: `backend/tests/test_buildings.py`의 `test_candidates_need_three_wolse_contracts_in_the_stats_period`.
+- 법정동이 한 행정동에만 대응하면 그 동에 배정한다. 공유 법정동에서는 저장 좌표가 속한 행정동에 배정하고, 저장 좌표가 없으면 매핑된 행정동 모두에 후보로 둔다. 예를 들어 같은 건물이 청룡동과 낙성대동 양쪽에서 각각의 동 대표점 통근시간으로 반환될 수 있다. 확인: `backend/tests/test_buildings.py`의 `test_shared_beop_building_lists_every_candidate_dong`·`test_apartment_point_decides_the_dong_of_a_shared_beop`, `backend/tests/test_buildings_api.py`의 `test_shared_beop_building_appears_in_each_candidate_dong`.
 - 후보의 월세·보증금 중앙값은 예산 안이고, 통근시간은 상한 안이며, 건축연도 하한을 주면 그 이후 건물이다(건축연도를 모르는 건물은 빠진다). 확인: `backend/tests/test_buildings_api.py`의 `test_persona_buildings_in_top3_areas_all_satisfy_hard_filters`(예산·통근), `test_min_build_year_drops_older_and_unknown_years`(건축연도 하한).
-- 후보가 기준(`backend/sari/recommend_buildings.py`의 `MIN_CANDIDATES`, 지금 5개)보다 적은 동에는 부족 이유를 붙인다. 확인: 같은 파일의 `test_dong_with_fewer_than_five_candidates_gets_a_reason`.
+- 후보가 기준(`backend/sari/recommend_buildings.py`의 `MIN_CANDIDATES`, 지금 5개)보다 적은 동에는 부족 이유를 붙인다. 확인: `backend/tests/test_buildings_api.py`의 `test_dong_with_fewer_than_five_candidates_gets_a_reason`.
 - 같은 행정동 안에서 다시 검색하는 조건은 건축연도 하한이다. 이것만 바꾸면 지역 추천 없이 건물만 다시 찾는다. 확인: `frontend/src/buildingsFlow.test.tsx`의 "asks for buildings again with min_build_year when only the build year changes, without a new area search".
 - 면적 구간을 바꾸면 면적이 지역 요청에 들어가므로 지역 추천부터 다시 한다. 주거유형은 화면에서 고르지 않는다(건물 후보는 아파트·오피스텔·연립다세대, D2 B안).
 - 저장 좌표(OA-15818 아파트)가 있으면 그 좌표로, 없으면 브라우저 지오코딩 결과로 지도에 핀을 찍는다(지오코딩 결과는 저장하지 않는다, D1). 저장 좌표가 없는 건물 가운데 지도 키가 없거나 지오코딩에 실패한 건물은 목록에만 두고 '지도 핀 없음'을 붙인다. 확인: `frontend/src/buildingsFlow.test.tsx`의 "pins stored coordinates with accessible names and syncs the selection with the list both ways", "geocodes address-only buildings, pins them as named buttons and drops the ones that fail", "keeps address-only buildings in the list and says they have no pin".
@@ -165,9 +166,9 @@
 
 각 후보의 특징과 사용자 선호를 비교하여 개인별 추천 순위를 제공한다.
 
-완료 조건: 사용자가 설정한 필수 조건에 맞는 지역을 추천하고 근거와 순위를 제공한다. 결과가 없으면 원인(예산·통근 또는 둘 다)과 조건 완화 대안을 제시한다. 사용자가 변경을 선택하면 바뀐 조건으로 다시 추천한다.
+완료 조건: 사용자가 설정한 필수 조건에 맞는 지역을 추천하고 근거와 순위를 제공한다. 결과가 없으면 원인(예산·통근 또는 둘 다)을 표시한다. 후보가 늘어나는 완화 대안을 확인하면 제시하고, 제시할 대안이 없으면 조건을 직접 바꿀 수 있다. 사용자가 변경을 선택하면 바뀐 조건으로 다시 추천한다.
 
-> 범위 메모: 조건 완화 대안은 완화 칩으로 제공한다. 칩 후보는 월세 +10만, 통근 +10분, 보증금 +500만, 월세 +10만·통근 +10분 함께의 4가지이고, 후보가 늘어나는 칩을 최대 3개 보이며 칩마다 넓힌 조건의 후보 수를 붙인다. 조건을 벗어난 근접 동 목록과 동별·조건별 초과량은 MVP에서 제공하지 않는다(10장 향후 확장). 이 범위 결정으로 [#58](https://github.com/danielcho02/seoul-sari/issues/58)을 닫는다. 5.1·5.2·5.3·5.5의 완료 조건은 [#59](https://github.com/danielcho02/seoul-sari/issues/59)에서 판정할 수 있는 규칙과 테스트로 바꿨다.
+> 범위 메모: 조건 완화 대안은 완화 칩으로 제공한다. 칩 후보는 월세 +10만, 통근 +10분, 보증금 +500만, 월세 +10만·통근 +10분 함께의 4가지이고, 후보가 늘어나는 칩을 최대 3개 보이며 칩마다 넓힌 조건의 후보 수를 붙인다. 집계가 끝나고 표시할 칩이 없으면 ‘조건 바꾸기’로 사용자가 직접 조정한다. 이 경우를 K9 분모에 포함할지는 8장의 후속 평가에서 정한다. 조건을 벗어난 근접 동 목록과 동별·조건별 초과량은 MVP에서 제공하지 않는다(10장 향후 확장). 이 범위 결정으로 [#58](https://github.com/danielcho02/seoul-sari/issues/58)을 닫는다. 5.1·5.2·5.3·5.5의 완료 조건은 [#59](https://github.com/danielcho02/seoul-sari/issues/59)에서 판정할 수 있는 규칙과 테스트로 바꿨다.
 
 **5.5 추천 근거 확인**
 
@@ -183,7 +184,7 @@
 
 - (가) 이유 문장의 수치는 같은 응답에 있는 이름 있는 필드 값이다. 동은 `rent.median_rent`, `rent.median_deposit`, `rent.budget_fit_share`(%로 표시), `nearest_station.walk_min`, `commute.minutes`, `commute.transfers`다. 건물은 `recent.n`, `recent.median_rent`, `recent.median_deposit`, `expected.steps`, `station.walk_min`, `commute.minutes`, `commute.transfers` 등이고 전체 목록은 아래 테스트에 있다. 예외는 역 거리 상한(km), 점수 자료가 없을 때 쓰는 중간값 50, 기간 문자열, 동·역 이름 안의 숫자(예: 사당2동)뿐이다.
 - (나) 그 필드는 상세 화면에 이유 문장과 따로 표시된다. 동은 5.2의 ①~⑥, 건물은 건물 목록의 각 행이다(확인: `frontend/src/components/BuildingList.test.tsx`의 "shows every PRD 5.3 field for a building"). 건물 행은 환승 0회를 생략한다. 예산 안 비율은 API가 소수 넷째 자리로 반올림해 보내므로 드물게 문장과 1%p 다를 수 있다. 동 상세의 월세·보증금 중앙값은 정수로, 이유 문장은 소수 한 자리로 표시하므로 52.5와 53처럼 보일 수 있다.
-  - 건물의 예상 월세는 이유 문장과 화면이 같은 단계를 쓴다. 사용자 보증금 상한 이하에서 가장 높은 보증금 단계다(예: 상한 3,500만원이면 3,000만원 단계). 그런 단계가 없으면(상한이 가장 낮은 단계보다 작으면) 문장도 화면도 예상 월세를 보이지 않는다. 출처가 학습 모델·기준선이 아닌 건물(최근 중앙값 등)은 문장에 예상 월세가 없어도 화면에는 출처와 함께 보인다((가)·(나)는 문장의 수치가 화면에 있으면 된다). 확인: `backend/tests/test_reason_numbers.py`의 `test_building_reason_expected_rent_is_the_panel_expected_rent`, `frontend/src/prdAcceptance.test.tsx`의 `describe('expected rent step')`.
+  - 학습 모델·기준선의 예상 월세는 건물 응답을 낸 요청의 보증금 상한 이하에서 가장 높은 단계를 쓴다. 예를 들어 상한이 3,500만원이면 카드 행과 이유 문장 모두 3,000만원 단계의 월세를 표시한다. 상한 이하 단계가 없으면 둘 다 예상 월세를 생략한다. 최근 중앙값은 해당 보증금이 상한 이하면 카드 행에 출처와 함께 표시하고 이유 문장에서는 예상 월세를 생략한다. API 문장은 `backend/tests/test_reason_numbers.py`의 `test_building_reason_expected_rent_is_the_panel_expected_rent`·`test_building_reason_omits_expected_rent_below_first_step`·`test_recent_median_step_is_available_without_an_expected_rent_sentence`, 기본 목업 카드의 행과 이유는 `frontend/src/prdAcceptance.test.tsx`의 `describe('expected rent step')`에서 확인한다.
 - (다) 동 통계를 구나 서울 값으로 대체하면 `FALLBACK_LABELS`(`frontend/src/lib/format.ts`)의 문구 '구 단위 값(대체)' 또는 '서울 값(대체)'를 붙인다. 동 대표점으로 계산한 건물(좌표가 없는 건물 등)의 역 거리·통근·편의에는 `DONG_BASIS_LABEL`(`frontend/src/lib/buildings.ts`)의 문구 '동 기준'을 붙인다.
 
 확인: `backend/tests/test_reason_numbers.py`의 `test_area_reason_numbers_come_from_fields`·`test_building_reason_numbers_come_from_fields`, `frontend/src/prdAcceptance.test.tsx`의 `describe('PRD 5.5 근거 수치와 표시')`, 기존 `frontend/src/components/BuildingList.test.tsx`의 `marks dong-basis commute, station and amenities as "동 기준" in text, and building-basis ones not`.

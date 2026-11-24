@@ -6,8 +6,7 @@
 그 문장 조각으로 걷어낸다(표본 수 12건과 섞이지 않게). 동·역 이름 속 숫자(사당2동, 을지로3가)는
 이름의 일부라 규칙 (가)의 대상이 아니므로 수치를 뽑기 전에 이름을 먼저 걷어낸다. DB 없이 돈다.
 
-범위 밖(만들기 번거로워 이 파일이 보지 않는 갈래): 건물 이유의 '예상 월세' 문장이 빠지는 경우
-(예측 없음, 보증금 상한 이하 단계 없음). 이 갈래는 문장에 수치를 더하지 않는다.
+건물 이유는 학습 모델·기준선에 예산 안 단계가 있을 때만 예상 월세를 덧붙인다.
 """
 
 import re
@@ -219,10 +218,13 @@ def _building_case(
     dong_rent=True,
     coords="none",
     station_name=STATION_NAME,
+    max_deposit=MAX_DEPOSIT,
+    prediction_source="model",
+    steps=STEPS,
 ):
     """오피스텔 하나. coords: none = 좌표 없음(동 기준), stale = 좌표만 있고 도보 없음(동 기준),
     building = 좌표와 도보가 있어 건물 기준. 기본은 표본 6건이라 동 시세를 나란히 적는다."""
-    stats = BandStats(53.5, 55.0, 58.5, 1000.0, n, date(2026, 8, 3), 2016, 29.8)
+    stats = BandStats(53.5, 55.0, 58.5, 300.0, n, date(2026, 8, 3), 2016, 29.8)
     walk = DongWalk(37.48, 126.95, (("S1", 6.2),), 0.55)
     basis = "building" if coords == "building" else "dong"
     row = BuildingRow(
@@ -251,7 +253,7 @@ def _building_case(
     req = BuildingRequest.model_validate(
         {
             "destination": {"lat": 37.4812, "lng": 126.9527},
-            "budget": {"max_deposit": MAX_DEPOSIT, "max_rent": 80},
+            "budget": {"max_deposit": max_deposit, "max_rent": 80},
             "max_commute_min": 60,
             "weights": {"cost": 40, "commute": 35, "station": 15, "amenity": 10},
             "area_band": "le33",
@@ -259,9 +261,11 @@ def _building_case(
         }
     )
     key = s7a_key(row.beop_cd10, row.san, row.main_no, row.sub_no, row.housing_type)
-    predictions = RentPredictions(
-        "2026-08-31", "2026-08-31", {(key, "le33"): Prediction("model", STEPS)}
-    )
+    predictions = None
+    if prediction_source is not None:
+        predictions = RentPredictions(
+            "2026-08-31", "2026-08-31", {(key, "le33"): Prediction(prediction_source, steps)}
+        )
     dong_facts = DongRentFacts(52.0, 1000.0, 812, "dong") if dong_rent else None
     data = CommuteData(_graph(station_name), {ADM: walk}, None)
     building = _building(1, ranked, req, data, dong_facts, predictions)
@@ -348,15 +352,53 @@ def _panel_step(steps, max_deposit):
     # frontend/src/lib/buildings.ts expectedStep의 거울:
     # 보증금 상한 이하에서 가장 높은 단계, 없으면 None.
     # prdAcceptance.test.tsx "expected rent step"이 묶는다(2026-11-23 council).
-    affordable = [s for s in steps if s.deposit <= max_deposit]
-    return max(affordable, key=lambda s: s.deposit) if affordable else None
+    return max(
+        (s for s in reversed(steps) if s.deposit <= max_deposit),
+        key=lambda s: s.deposit,
+        default=None,
+    )
 
 
-def test_building_reason_expected_rent_is_the_panel_expected_rent():
-    b, _ = _building_case()
+@pytest.mark.parametrize("source", ["model", "baseline"])
+def test_building_reason_expected_rent_is_the_panel_expected_rent(source):
+    b, _ = _building_case(prediction_source=source)
     spoken = re.search(r"보증금 ([\d,.]+)만원이면 예상 월세는 ([\d,.]+)만원입니다", b.reason.text)
     shown = _panel_step(b.expected.steps, MAX_DEPOSIT)
 
     assert spoken
     assert shown is not None
     assert (spoken[1], spoken[2]) == (fmt_num(shown.deposit), fmt_num(shown.rent))
+
+
+@pytest.mark.parametrize("source", ["model", "baseline"])
+@pytest.mark.parametrize(
+    ("cap", "step", "sentence"),
+    [
+        (1000, (500, 65), "보증금 500만원이면 예상 월세는 65만원입니다"),
+        (1001, (1000.25, 60), "보증금 1,000.3만원이면 예상 월세는 60만원입니다"),
+    ],
+)
+def test_raw_deposit_cap_and_duplicate_steps(source, cap, step, sentence):
+    steps = ((500, 65), (1000.04, 59.8), (1000.25, 55), (1000.25, 60))
+    b, _ = _building_case(max_deposit=cap, prediction_source=source, steps=steps)
+    assert [(s.deposit, s.rent) for s in b.expected.steps] == list(steps)
+    shown = _panel_step(b.expected.steps, cap)
+    assert shown is not None and (shown.deposit, shown.rent) == step
+    assert sentence in b.reason.text
+
+
+@pytest.mark.parametrize("source", ["model", "baseline"])
+def test_building_reason_omits_expected_rent_below_first_step(source):
+    cap = 499
+    b, _ = _building_case(max_deposit=cap, prediction_source=source)
+    assert b.recent.median_deposit <= cap < min(step.deposit for step in b.expected.steps)
+    assert b.expected.source == source
+    assert "예상 월세" not in b.reason.text
+
+
+def test_recent_median_step_is_available_without_an_expected_rent_sentence():
+    b, _ = _building_case(prediction_source=None)
+    assert b.expected.source == "recent_median"
+    (step,) = b.expected.steps
+    assert (step.deposit, step.rent) == (b.recent.median_deposit, b.recent.median_rent)
+    assert "예상 월세" not in b.reason.text

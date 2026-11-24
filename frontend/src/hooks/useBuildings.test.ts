@@ -56,6 +56,21 @@ describe('useBuildings', () => {
     expect(fn.mock.calls[1][0].min_build_year).toBe(2010)
   })
 
+  it('keeps the latest buildings and deposit cap when the old response arrives last', async () => {
+    const mock = createMockRecommendBuildings(0)
+    const old = await mock(REQ)
+    let finishOld!: (response: BuildingResult) => void
+    const pending = new Promise<BuildingResult>((resolve) => { finishOld = resolve })
+    const recommend = vi.fn(mock).mockReturnValueOnce(pending)
+    const { result, rerender } = setup(recommend, { request: REQ, active: true })
+    const next = { ...REQ, budget: { ...REQ.budget, max_deposit: 3500 } }
+    rerender({ request: next, active: true })
+    await waitFor(() => expect(result.current.state).toMatchObject({ status: 'success', maxDeposit: 3500 }))
+    const latest = result.current.state
+    await act(async () => { finishOld(old) })
+    expect(result.current.state).toBe(latest)
+  })
+
   it('keeps the request in flight when the detail closes and reopens before the answer', async () => {
     let answer!: () => void
     const held: RecommendBuildings = (req, signal) =>

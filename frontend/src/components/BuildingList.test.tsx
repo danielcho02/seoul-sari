@@ -73,6 +73,21 @@ describe('BuildingList', () => {
     for (const label of ['학습 모델', '기준선', '최근 중앙값']) expect(within(panel).getAllByText(new RegExp(label)).length).toBeGreaterThan(0)
   })
 
+  it.each([
+    [1000, '월 65만 (보증금 500만)'],
+    [1001, '월 60만 (보증금 1,000.3만)'],
+  ] as const)('applies the cap %i before rounding and uses the last duplicate step', (cap, shown) => {
+    const state = success()
+    const building = state.dongs[0].buildings.find((b) => b.name === '관악 청솔')!
+    building.expected.steps = [
+      { deposit: 500, rent: 65 }, { deposit: 1000.04, rent: 59.8 },
+      { deposit: 1000.25, rent: 55 }, { deposit: 1000.25, rent: 60 },
+    ]
+    setup({ ...state, maxDeposit: cap })
+    const row = within(item('관악 청솔')).getByText('예상 월세', { selector: 'dt' }).nextElementSibling
+    expect(row).toHaveTextContent(shown)
+  })
+
   it('marks dong-basis commute, station and amenities as "동 기준" in text, and building-basis ones not', () => {
     setup(success())
     const dongBasis = item('관악 스카이뷰')

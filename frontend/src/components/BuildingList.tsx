@@ -222,7 +222,7 @@ function RentFacts({ building: b, dong, maxDeposit }: FactsProps) {
         <div>
           <dt>예상 월세</dt>
           <dd>
-            월 {won(step.rent)} (보증금 {won(step.deposit)}) <span className="tag">{EXPECTED_SOURCE_LABELS[b.expected.source]}</span>
+            월 {won(step.rent)} (보증금 {won(step.deposit, 1)}) <span className="tag">{EXPECTED_SOURCE_LABELS[b.expected.source]}</span>
           </dd>
         </div>
       )}

@@ -164,6 +164,18 @@ describe('PRD 5.1 입력 범위와 기본값', () => {
     expect(validateForm(INITIAL_FORM)).toEqual({ destination: '목적지를 고르세요.' })
   })
 
+  it('accepts the Seoul bounding box edges and rejects coordinates just outside each edge', () => {
+    const lat = apiRange('Destination', 'lat')
+    const lng = apiRange('Destination', 'lng')
+    const errorsAt = (lat: number, lng: number) => validateForm(values({ destination: { label: '목적지', lat, lng } }))
+    expect(errorsAt(lat.minimum, lng.minimum)).toEqual({})
+    expect(errorsAt(lat.maximum, lng.maximum)).toEqual({})
+    for (const [y, x] of [
+      [lat.minimum - 0.00001, snu.lng], [lat.maximum + 0.00001, snu.lng],
+      [snu.lat, lng.minimum - 0.00001], [snu.lat, lng.maximum + 0.00001],
+    ]) expect(errorsAt(y, x)).toEqual({ destination: '서울 안의 목적지를 고르세요.' })
+  })
+
   it('does not need the weights to add up to 100', () => {
     expect(validateForm(values({ weights: { cost: 1, commute: 1, station: 0, amenity: 0 } }))).toEqual({})
   })
