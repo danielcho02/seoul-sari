@@ -154,6 +154,18 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
   - 첫 `sbiz_store` 적재 뒤 CloudWatch 로그의 `REPORT … Max Memory Used`를 보고 여기 적는다. 그 값이 확인되기 전에는 낮추지 않는다. 스냅샷은 `/tmp`를 444MB 넘게 쓴다. Learner Lab 안내서에는 Lambda 메모리·`/tmp` 한도가 없다(미확인). AWS 기본 한도는 메모리 128~10,240MB·`/tmp` 512~10,240MB·900초이고, 새 계정은 메모리 한도가 낮게 잡혀 있을 수 있다.
 - 적재 Lambda는 버킷 이름이 스택의 데이터 버킷(`SARI_DATA_BUCKET`)이 아닌 이벤트를 받지 않고 실패한다. 트리거는 `raw/`로 시작하고 `/manifest.json`으로 끝나는 키뿐이다(`old_manifest.json`은 트리거되지 않는다).
 
+### 로컬 전월세 API 수집
+
+`sari.data.rent_collect`와 `sari.data.rent_backfill`이 사용하는 전월세 API의 공식 요청 주소는 `http://openapi.seoul.go.kr:8088`이다. 인증키가 URL 경로에 들어가고 응답도 평문이어서 전송 경로에서 키를 읽거나 거래 내용을 바꿀 수 있다. 두 수집기는 HTTP 요청을 기본 차단한다. [서울시 전월세 API 명세](https://data.seoul.go.kr/dataList/OA-21276/S/1/datasetView.do?tab=A)
+
+수집 전용 키를 준비하고, 운영자가 관리하는 PC와 신뢰할 수 있는 네트워크에서만 실행한다. 공용 Wi-Fi나 전체 URL을 기록하는 프록시를 거치는 환경에서는 수집을 중단한다. 키는 `SEOUL_OPEN_API_KEY` 환경 변수로 주입한다. HTTP 전송을 허용하기로 했다면 해당 실행에만 `SARI_ALLOW_INSECURE_SEOUL_API=1`을 설정한다. CI·Lambda 설정이나 공유 `.env`에 이 허용값을 저장하지 않는다. 키가 로그에 남거나 노출되면 폐기하고 재발급한다.
+
+백필은 모든 페이지를 한 번 더 조회해 최초 원문의 SHA-256과 비교한다. manifest의 `source_consistency=two_pass_checked_not_atomic`은 각 페이지의 두 응답이 일치했다는 뜻이다. 전체 페이지가 같은 시점의 원본인지 또는 전송 중 두 응답이 함께 변조됐는지는 이 검사로 판별할 수 없다.
+
+페이지 한도에 도달했다면 같은 `--root`와 계약월 범위에서 `--max-pages`만 늘려 재개한다. API 페이지 변경으로 중단됐다면 같은 명령에 `--restart`를 붙인다. 기존 작업 폴더 전체가 `<root>/raw/.rent-backfill-abandoned/<출처>/<고유 ID>/`에 보관되고 첫 페이지부터 다시 수집한다. 해당 수집일에 이미 확정된 스냅샷이 있으면 명령이 종료된다.
+
+`stage-contracts`에는 `<root>/raw/<manifest의 source>/<manifest의 collected>` 폴더를 전달한다. 건물 적재기는 여기에 기록된 경로로 원본을 다시 읽는다.
+
 ### 실패했을 때: DLQ와 알람
 
 - 실패한 적재는 **재시도 없이** `LoadDlq`로 간다. 메시지에 원래 S3 이벤트(키)와 오류(`errorType`, `errorMessage`)가 들어 있다.

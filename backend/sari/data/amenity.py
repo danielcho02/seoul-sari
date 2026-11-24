@@ -22,6 +22,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import psycopg
@@ -116,8 +117,10 @@ def _squash(text: str) -> str:
     return text.replace(" ", "")
 
 
-def _records(raw: bytes, columns: Mapping[str, str]) -> Iterator[dict[str, str] | None]:
-    """columns: 필드 → CSV 머리글(공백 무시). 열이 모자란 행은 None."""
+def _records(
+    raw: bytes, columns: Mapping[str, str], *, optional_fields: tuple[str, ...] = ()
+) -> Iterator[dict[str, str] | None]:
+    """필수 열이 모자란 행은 None, 행 끝에서 생략된 선택 필드는 빈 문자열로 반환한다."""
     reader = csv.reader(io.StringIO(_decode(raw)))
     header = [_squash(h) for h in next(reader, [])]
     index = {}
@@ -125,10 +128,14 @@ def _records(raw: bytes, columns: Mapping[str, str]) -> Iterator[dict[str, str] 
         if _squash(name) not in header:
             raise ValueError(f"CSV에 '{name}' 열이 없다")
         index[field] = header.index(_squash(name))
-    width = max(index.values()) + 1
+    width = max(i for field, i in index.items() if field not in optional_fields) + 1
     for rec in reader:
         if rec:
-            yield {f: rec[i] for f, i in index.items()} if len(rec) >= width else None
+            yield (
+                {field: rec[i] if i < len(rec) else "" for field, i in index.items()}
+                if len(rec) >= width
+                else None
+            )
 
 
 def _point(rec: dict[str, str], category: str) -> PointRow | None:
@@ -142,11 +149,15 @@ def _point(rec: dict[str, str], category: str) -> PointRow | None:
 
 
 def _parse(
-    raw: bytes, columns: Mapping[str, str], classify: Callable[[dict[str, str]], str | None]
+    raw: bytes,
+    columns: Mapping[str, str],
+    classify: Callable[[dict[str, str]], str | None],
+    *,
+    optional_fields: tuple[str, ...] = (),
 ) -> tuple[list[PointRow], dict[str, int]]:
     """중복 ID는 여기서 거르지 않는다. 적재기가 모든 파일을 합친 뒤 거른다."""
     rows, dropped = [], Counter()
-    for rec in _records(raw, columns):
+    for rec in _records(raw, columns, optional_fields=optional_fields):
         if rec is None:
             dropped["bad_row"] += 1
         elif (category := classify(rec)) is None:
@@ -168,6 +179,17 @@ SBIZ_COLUMNS = {
     "lat": "위도",
 }
 
+SBIZ_NAME_ALIASES = {
+    "I201": "한식",
+    "I202": "중식",
+    "I203": "일식",
+    "I204": "서양식",
+    "I205": "동남아시아",
+    "I206": "기타 외국",
+    "I207": "구내식당·뷔페",
+    "I210": "기타 간이",
+}
+
 
 def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
     """매핑한 코드의 분류명이 파일과 다르면(코드표가 틀렸거나 분류가 또 바뀜) ValueError."""
@@ -182,8 +204,21 @@ def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
             return None
         column, (category, expected) = found
         actual = rec["sub_name" if column == "sub" else "mid_name"].strip()
-        if _squash(actual) != _squash(expected):
-            mismatches.add((rec["code"].strip()[: 6 if column == "sub" else 4], expected, actual))
+
+        # 소분류는 6자리, 중분류는 앞 4자리 코드로 확인한다.
+        code = rec["code"].strip()
+        mapping_code = code if column == "sub" else code[:4]
+
+        # 기존 공식 분류명과 CSV의 축약 분류명을 모두 허용한다.
+        accepted_names = {expected}
+
+        alias = SBIZ_NAME_ALIASES.get(mapping_code)
+        if alias is not None:
+            accepted_names.add(alias)
+
+        if _squash(actual) not in {_squash(name) for name in accepted_names}:
+            mismatches.add((mapping_code, expected, actual))
+
         return category
 
     rows, dropped = _parse(raw, SBIZ_COLUMNS, classify)
@@ -199,10 +234,75 @@ def parse_sbiz(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
 
 
 def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
-    # shortcut: 머리글은 열린데이터광장 미리보기 기준(노드 ID·정류소명·X좌표·Y좌표).
-    # 첫 실파일에서 확인한다.
-    columns = {"id": "노드 ID", "name": "정류소명", "lon": "X좌표", "lat": "Y좌표"}
-    return _parse(raw, columns, lambda rec: "bus_stop")
+    """이전/현재 버스정류소 CSV 형식을 모두 지원한다."""
+
+    reader = csv.reader(io.StringIO(_decode(raw)))
+    header = {_squash(name.strip()) for name in next(reader, [])}
+
+    def find_column(*names: str) -> str | None:
+        for name in names:
+            if _squash(name) in header:
+                return name
+        return None
+
+    # 이전 CSV: 노드 ID
+    # 현재 CSV: NODE_ID
+    id_column = find_column("NODE_ID", "노드 ID")
+
+    if id_column is None:
+        raise ValueError("버스정류소 CSV에 NODE_ID 또는 노드 ID 열이 없다")
+
+    type_column = find_column(
+        "정류소타입",
+        "정류소유형",
+        "정류소구분",
+    )
+
+    # 현재 CSV에는 정류소타입이 필요하다.
+    if id_column == "NODE_ID" and type_column is None:
+        raise ValueError("현재 버스정류소 CSV에 정류소타입 열이 없다")
+
+    columns = {
+        "id": id_column,
+        "name": "정류소명",
+        "lon": "X좌표",
+        "lat": "Y좌표",
+    }
+
+    if type_column is not None:
+        columns["stop_type"] = type_column
+
+    allowed_types = {
+        "일반차로",
+        "마을버스",
+        "중앙차로",
+        "가로변시간",
+        "가로변전일",
+        "가로변",  # 기존 테스트 및 이전 CSV 형식
+    }
+
+    def classify(rec: dict[str, str]) -> str | None:
+        # 유형 열이 없는 구형 CSV는 기존처럼 허용한다.
+        if type_column is None:
+            return "bus_stop"
+
+        stop_type = rec["stop_type"].strip()
+
+        # 구형 '노드 ID' 형식에서는 유형이 선택 정보다.
+        if id_column == "노드 ID" and not stop_type:
+            return "bus_stop"
+
+        if stop_type == "한강선착장":
+            return None
+
+        # 신형 NODE_ID 형식에서는 빈 유형도 오류다.
+        if stop_type not in allowed_types:
+            raise ValueError(f"예상하지 못한 정류소타입: {stop_type!r}")
+
+        return "bus_stop"
+
+    optional_fields = ("stop_type",) if id_column == "노드 ID" else ()
+    return _parse(raw, columns, classify, optional_fields=optional_fields)
 
 
 def _dedupe(rows: list[PointRow]) -> tuple[list[PointRow], int]:
@@ -291,6 +391,7 @@ def _load(
     manifest, files = read_snapshot(snapshot_dir)
     if manifest["source"] != source:
         raise ValueError(f"스냅샷 출처 {manifest['source']!r}가 {source!r}가 아니다")
+    base_date = date.fromisoformat(manifest["base_date"])
     rows, dropped = [], Counter()
     for raw in files.values():
         part, part_dropped = parse(raw)
@@ -357,7 +458,7 @@ def _load(
         if table == "amenity":
             _check_first_amenity_load(previous, incoming, dropped, parsed, allow_empty_category)
         plan = plan_unit_replacements(previous, incoming)
-        params = {"source": source, "units": plan.replace, "base_date": manifest["base_date"]}
+        params = {"source": source, "units": plan.replace, "base_date": base_date}
         # 보류 단위의 행은 쓰지 않는다. 지우기·넣기 모두 남은 s3_stage만 본다.
         conn.execute("DELETE FROM s3_stage WHERE NOT (unit = ANY(%(units)s))", params)
         conn.execute(target["delete"], params)

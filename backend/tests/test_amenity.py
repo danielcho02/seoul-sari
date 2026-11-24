@@ -1,5 +1,8 @@
 import contextlib
+import json
+import sys
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import psycopg
@@ -28,6 +31,15 @@ from sari.data.amenity import (
     parse_sbiz,
 )
 from sari.data.amenity import load_amenity as strict_load_amenity
+from sari.data.local_facilities import (
+    BUS_URL,
+    SBIZ_URL,
+    prepare_one,
+)
+from sari.data.local_facilities import (
+    main as prepare_local_main,
+)
+from sari.data.snapshot import read_snapshot
 from sari.db.migrate import ensure_login_role
 
 
@@ -482,3 +494,344 @@ def test_load_raises_clear_error_when_boundary_check_returns_no_row(tmp_path):
 
     with pytest.raises(RuntimeError, match="adm_dong"):
         load_amenity(NoRowConn(), _sbiz_snapshot(tmp_path))
+
+
+# -------------------------------------------------------
+# 구형·신형 버스 CSV 호환성
+# -------------------------------------------------------
+
+
+def test_legacy_bus_csv_allows_blank_stop_type():
+    """구형 노드 ID CSV는 유형 열이 있어도 빈 값을 허용한다."""
+    raw = csv_bytes(
+        BUS_HEADER,
+        [
+            ["100", "01001", "구형정류소A", "126.98", "37.58", ""],
+            ["101", "01002", "구형정류소B", "127.00", "37.58", "가로변"],
+        ],
+    )
+
+    rows, dropped = parse_bus_stops(raw)
+
+    assert [row.source_id for row in rows] == ["100", "101"]
+    assert all(row.category == "bus_stop" for row in rows)
+    assert dropped == {}
+
+
+def test_legacy_bus_csv_without_type_column():
+    """구형 CSV에서는 정류소 유형 열 자체가 없어도 된다."""
+    raw = csv_bytes(
+        BUS_HEADER[:-1],
+        [
+            ["100", "01001", "구형정류소", "126.98", "37.58"],
+        ],
+    )
+
+    rows, dropped = parse_bus_stops(raw)
+
+    assert len(rows) == 1
+    assert rows[0].source_id == "100"
+    assert dropped == {}
+
+
+@pytest.mark.parametrize(
+    ("id_header", "expected_ids", "bad_rows"),
+    [("노드 ID", ["100"], 1), ("NODE_ID", [], 2)],
+)
+def test_bus_csv_row_ending_at_y_coordinate(id_header, expected_ids, bad_rows):
+    raw = csv_bytes(
+        [id_header, *BUS_HEADER[1:]],
+        [
+            ["100", "01001", "정류소A", "126.98", "37.58"],
+            ["101", "01002", "정류소B", "127.00"],
+        ],
+    )
+
+    rows, dropped = parse_bus_stops(raw)
+
+    assert [row.source_id for row in rows] == expected_ids
+    assert dropped == {"bad_row": bad_rows}
+
+
+def test_current_bus_csv_rejects_blank_stop_type():
+    """신형 NODE_ID CSV는 정류소 유형이 필수다."""
+    header = ["NODE_ID", *BUS_HEADER[1:]]
+
+    raw = csv_bytes(
+        header,
+        [
+            ["100", "01001", "신형정류소", "126.98", "37.58", ""],
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="예상하지 못한 정류소타입",
+    ):
+        parse_bus_stops(raw)
+
+
+def test_legacy_bus_csv_rejects_unknown_nonblank_type():
+    """구형 형식도 알 수 없는 유형을 무조건 허용하지는 않는다."""
+    raw = csv_bytes(
+        BUS_HEADER,
+        [
+            ["100", "01001", "정류소", "126.98", "37.58", "알수없는유형"],
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="예상하지 못한 정류소타입",
+    ):
+        parse_bus_stops(raw)
+
+
+# -------------------------------------------------------
+# 공식 CSV 스냅샷 재실행
+# -------------------------------------------------------
+
+
+def _local_sbiz_rows():
+    """공식 CSV 준비 테스트용 6개 필수 카테고리."""
+    return [
+        ["s1", "편의점A", "G20405", "126.98", "37.58"],
+        ["s2", "슈퍼마켓A", "G20404", "126.99", "37.58"],
+        ["s3", "카페A", "I21201", "127.00", "37.58"],
+        ["s4", "식당A", "I20101", "127.01", "37.58"],
+        ["s5", "의원A", "Q10201", "127.02", "37.58"],
+        ["s6", "약국A", "G21501", "127.03", "37.58"],
+    ]
+
+
+def test_local_facilities_retry_after_bus_failure(tmp_path, monkeypatch):
+    """상가 성공·버스 실패 후 버스만 수정해 재실행할 수 있다."""
+    sbiz_path = tmp_path / "sbiz.csv"
+    bus_path = tmp_path / "bus.csv"
+
+    sbiz_raw = sbiz_csv(_local_sbiz_rows())
+    sbiz_path.write_bytes(sbiz_raw)
+
+    # 첫 실행에서 버스 CSV에 잘못된 유형이 들어 있다.
+    bus_path.write_bytes(
+        csv_bytes(
+            BUS_HEADER,
+            [
+                ["100", "01001", "정류소A", "126.98", "37.58", "잘못된유형"],
+            ],
+        )
+    )
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "local_facilities",
+            "--sbiz",
+            str(sbiz_path),
+            "--bus",
+            str(bus_path),
+            "--sbiz-base-date",
+            "2026-06-30",
+            "--bus-base-date",
+            "2026-06-30",
+            "--root",
+            str(tmp_path),
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="예상하지 못한 정류소타입",
+    ):
+        prepare_local_main()
+
+    collected = date.today().isoformat()
+
+    sbiz_folder = tmp_path / "raw" / SBIZ_SOURCE / collected
+    bus_folder = tmp_path / "raw" / BUS_FILE_SOURCE / collected
+
+    # 상가 스냅샷만 생성되어 있다.
+    assert sbiz_folder.is_dir()
+    assert not bus_folder.exists()
+
+    original_manifest, original_files = read_snapshot(sbiz_folder)
+
+    assert original_files["source.csv"] == sbiz_raw
+
+    # 버스 CSV 수정
+    bus_raw = csv_bytes(
+        BUS_HEADER,
+        [
+            ["100", "01001", "정류소A", "126.98", "37.58", "가로변"],
+        ],
+    )
+    bus_path.write_bytes(bus_raw)
+
+    # 같은 날짜에 다시 실행해도 성공해야 한다.
+    prepare_local_main()
+
+    assert sbiz_folder.is_dir()
+    assert bus_folder.is_dir()
+
+    current_manifest, current_files = read_snapshot(sbiz_folder)
+    bus_manifest, bus_files = read_snapshot(bus_folder)
+
+    # 기존 상가 스냅샷은 변경되지 않는다.
+    assert current_manifest == original_manifest
+    assert current_files == original_files
+
+    # 수정한 버스 파일은 정상 저장된다.
+    assert bus_files["source.csv"] == bus_raw
+    assert bus_manifest["source"] == BUS_FILE_SOURCE
+
+
+def test_local_facilities_retry_after_interrupted_snapshot_write(tmp_path, monkeypatch):
+    path = tmp_path / "sbiz.csv"
+    raw = sbiz_csv(_local_sbiz_rows())
+    path.write_bytes(raw)
+    target = tmp_path / "raw" / SBIZ_SOURCE / date.today().isoformat()
+    options = {
+        "root": tmp_path,
+        "path": path,
+        "source": SBIZ_SOURCE,
+        "source_url": SBIZ_URL,
+        "base_date": "2026-06-30",
+    }
+    write_text = Path.write_text
+
+    def interrupt_manifest_write(file, *args, **kwargs):
+        if file.name == "manifest.json":
+            assert file.with_name("source.csv").read_bytes() == raw
+            raise KeyboardInterrupt
+        return write_text(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", interrupt_manifest_write)
+        with pytest.raises(KeyboardInterrupt):
+            prepare_one(**options)
+
+    assert not target.exists()
+    assert prepare_one(**options) == target
+    manifest, files = read_snapshot(target)
+    assert manifest["row_count"] == len(_local_sbiz_rows())
+    assert files == {"source.csv": raw}
+    assert set(target.parent.iterdir()) == {target}
+
+
+def test_local_bus_normalizes_week_date_and_loads_legacy_manifest(migrated_db, tmp_path):
+    path = tmp_path / "bus.csv"
+    raw = csv_bytes(BUS_HEADER, [["100", "01001", "가정류소", "126.98", "37.58", "가로변"]])
+    path.write_bytes(raw)
+    options = {
+        "root": tmp_path,
+        "path": path,
+        "source": BUS_FILE_SOURCE,
+        "source_url": BUS_URL,
+    }
+    folder = prepare_one(**options, base_date="2026-W27-2")
+    manifest, files = read_snapshot(folder)
+    assert manifest["base_date"] == "2026-06-30"
+    assert files == {"source.csv": raw}
+    assert prepare_one(**options, base_date="2026-06-30") == folder
+
+    # 이전 버전이 원문 그대로 기록한 스냅샷도 같은 기준일로 처리한다.
+    manifest["base_date"] = "2026-W27-2"
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert prepare_one(**options, base_date="2026-06-30") == folder
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        result = load_bus_stops(conn, folder)
+        stored = conn.execute("SELECT base_date FROM bus_stop").fetchone()
+    assert result.loaded == {"all": 1}
+    assert stored == (date(2026, 6, 30),)
+
+
+def test_local_facilities_refuses_changed_existing_snapshot(
+    tmp_path,
+):
+    """같은 날짜에 원본 또는 메타데이터가 달라지면 덮어쓰지 않는다."""
+    path = tmp_path / "sbiz.csv"
+
+    original = sbiz_csv(_local_sbiz_rows())
+    path.write_bytes(original)
+
+    folder = prepare_one(
+        root=tmp_path,
+        path=path,
+        source=SBIZ_SOURCE,
+        source_url=SBIZ_URL,
+        base_date="2026-06-30",
+    )
+
+    original_manifest, original_files = read_snapshot(folder)
+
+    # 같은 날짜에 원본 내용 변경
+    changed_rows = _local_sbiz_rows()
+    changed_rows[0][1] = "편의점이름변경"
+
+    path.write_bytes(sbiz_csv(changed_rows))
+
+    with pytest.raises(
+        FileExistsError,
+        match="다른 내용의 스냅샷",
+    ):
+        prepare_one(
+            root=tmp_path,
+            path=path,
+            source=SBIZ_SOURCE,
+            source_url=SBIZ_URL,
+            base_date="2026-06-30",
+        )
+
+    # 원본을 되돌려도 기준일이 다르면 재사용 불가
+    path.write_bytes(original)
+
+    with pytest.raises(
+        FileExistsError,
+        match="다른 내용의 스냅샷",
+    ):
+        prepare_one(
+            root=tmp_path,
+            path=path,
+            source=SBIZ_SOURCE,
+            source_url=SBIZ_URL,
+            base_date="2026-07-01",
+        )
+
+    # 기존 스냅샷은 그대로 유지
+    current_manifest, current_files = read_snapshot(folder)
+
+    assert current_manifest == original_manifest
+    assert current_files == original_files
+
+
+def test_local_facilities_rejects_corrupted_existing_snapshot(
+    tmp_path,
+):
+    """기존 파일의 SHA-256이 다르면 재사용하지 않는다."""
+    path = tmp_path / "sbiz.csv"
+    path.write_bytes(sbiz_csv(_local_sbiz_rows()))
+
+    folder = prepare_one(
+        root=tmp_path,
+        path=path,
+        source=SBIZ_SOURCE,
+        source_url=SBIZ_URL,
+        base_date="2026-06-30",
+    )
+
+    # manifest의 체크섬을 바꾸지 않고 원본 파일만 손상
+    (folder / "source.csv").write_bytes(b"corrupted")
+
+    with pytest.raises(
+        ValueError,
+        match="sha256 불일치",
+    ):
+        prepare_one(
+            root=tmp_path,
+            path=path,
+            source=SBIZ_SOURCE,
+            source_url=SBIZ_URL,
+            base_date="2026-06-30",
+        )

@@ -1,0 +1,307 @@
+"""서울시 전월세 실거래 로컬 백필 수집기."""
+
+import argparse
+import calendar
+import errno
+import hashlib
+import json
+import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date
+from pathlib import Path
+from uuid import uuid4
+
+from sari.data.rent_clean import clean_rows
+from sari.data.rent_collect import fetch_page
+from sari.data.rent_source import (
+    iter_requested_months,
+    month_range,
+    parse_api_page,
+)
+from sari.data.snapshot import read_manifest
+
+
+class IncompleteBackfillError(RuntimeError):
+    """수집이 미완료되어 재개가 필요한 상태."""
+
+
+def months_between(start: str, end: str) -> list[str]:
+    months = month_range(start, end)
+
+    if date.fromisoformat(f"{end}-01") >= date.today().replace(day=1):
+        raise ValueError("종료 월은 이번 달보다 이전이어야 한다")
+
+    return months
+
+
+def parse_page(raw: bytes, page: int) -> tuple[int, list[date]]:
+    """공통 API 페이지 검증 규칙을 적용한다."""
+    total, _, dates = parse_api_page(json.loads(raw), page)
+    return total, dates
+
+
+@contextmanager
+def _work_lock(work: Path) -> Iterator[None]:
+    """같은 기간의 작업 폴더를 옮기거나 쓰는 동안 잠근다. 프로세스 종료 시 OS가 해제한다."""
+    work.parent.mkdir(parents=True, exist_ok=True)
+    with work.with_suffix(".lock").open("a+b") as lock:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            raise RuntimeError(f"같은 기간의 백필이 이미 실행 중이다: {work}") from error
+        yield
+
+
+def collect(
+    start_month: str,
+    end_month: str,
+    max_pages: int,
+    root: Path,
+    *,
+    restart: bool = False,
+) -> None:
+    required = months_between(start_month, end_month)
+
+    if not 1 <= max_pages <= 3500:
+        raise ValueError("max_pages는 1~3500 범위여야 한다")
+
+    key = os.environ["SEOUL_OPEN_API_KEY"]
+    collected = date.today().isoformat()
+
+    source = f"seoul-rent-backfill-{start_month}-{end_month}"
+
+    work = root / "raw" / ".rent-backfill-work" / source
+    final = root / "raw" / source / collected
+
+    with _work_lock(work):
+        if final.exists():
+            raise FileExistsError(f"이미 확정된 스냅샷: {final}")
+
+        if restart and work.exists():
+            archive = root / "raw" / ".rent-backfill-abandoned" / source / uuid4().hex
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            work.rename(archive)
+            print("이전 백필 작업 보관 경로:", archive)
+
+        work.mkdir(exist_ok=True)
+        _collect_pages(required, max_pages, key, work, final)
+
+
+def _collect_pages(required: list[str], max_pages: int, key: str, work: Path, final: Path) -> None:
+    # 이전 실행에서 남은 미완성 임시 파일 제거
+    for part in work.glob("*.part"):
+        part.unlink()
+
+    # 재개 시 첫 페이지가 이전 실행과 같은지 확인
+    cached_first = work / "page_000001.json"
+
+    if cached_first.exists() and cached_first.with_suffix(".sha256").exists():
+        live, _, _ = fetch_page(key, 1)
+
+        if live != cached_first.read_bytes():
+            raise RuntimeError(
+                "수집 재개 전에 API 첫 페이지가 변경됐다. --restart로 처음부터 다시 수집하세요."
+            )
+
+        print("기존 첫 페이지 확인: 재개 가능")
+
+    total_expected = None
+    previous_date = None
+    checksums = {}
+    row_count = 0
+    completed = False
+    newest = None
+
+    page = 0
+
+    for page in range(1, max_pages + 1):
+        path = work / f"page_{page:06d}.json"
+        checksum_path = path.with_suffix(".sha256")
+
+        raw: bytes | None = None
+
+        if path.exists():
+            if checksum_path.exists():
+                raw = path.read_bytes()
+                expected_hash = checksum_path.read_text(encoding="ascii").strip()
+
+                if hashlib.sha256(raw).hexdigest() != expected_hash:
+                    raise RuntimeError(f"{page}페이지 체크섬 불일치")
+            else:
+                # JSON 저장 후 체크섬 기록 전에 중단된 경우
+                # 미검증 파일은 다시 수집한다.
+                path.unlink()
+
+        if raw is None:
+            raw, _, _ = fetch_page(key, page)
+
+            part = path.with_suffix(".part")
+            part.write_bytes(raw)
+            part.replace(path)
+
+            digest = hashlib.sha256(raw).hexdigest()
+            checksum_part = checksum_path.with_name(checksum_path.name + ".part")
+            checksum_part.write_text(
+                digest,
+                encoding="ascii",
+            )
+            checksum_part.replace(checksum_path)
+        # 신규 페이지와 캐시 페이지 모두 검증
+        total, dates = parse_page(raw, page)
+
+        if total_expected is None:
+            total_expected = total
+            newest = dates[0]
+
+        elif total != total_expected:
+            raise ValueError("수집 중 API 전체 건수가 변경됐다")
+
+        if previous_date is not None and dates[0] > previous_date:
+            raise ValueError(f"{page}페이지에서 계약일 순서 역전")
+
+        previous_date = dates[-1]
+
+        checksums[path.name] = hashlib.sha256(raw).hexdigest()
+        row_count += len(dates)
+
+        if page == 1 or page % 10 == 0:
+            print(f"{page}페이지 확인: {dates[-1]} ~ {dates[0]}")
+
+        # 대상 시작 월보다 오래된 거래가 등장하면 수집 완료
+        if dates[-1] < date.fromisoformat(required[0] + "-01"):
+            completed = True
+            break
+
+    # 여기부터는 for문 밖, collect() 함수 안
+
+    if not completed:
+        print(
+            "과거 경계에 아직 도달하지 않았다. "
+            "원본은 작업 폴더에 보관됐다. "
+            "max-pages를 늘려 다시 실행하면 된다."
+        )
+
+        raise IncompleteBackfillError(
+            f"백필 미완료: {page}페이지까지 저장됨. --max-pages를 늘려 재실행하세요"
+        )
+
+    # 종료 월의 최신 방향 경계 확인
+    if newest is None or newest.strftime("%Y-%m") <= required[-1]:
+        raise ValueError("종료 월보다 최신 계약월이 없어 상한 경계를 확인하지 못했다")
+
+    # 모든 페이지를 다시 조회해 처음 수집한 원본과 비교한다.
+    # 단, 제공기관의 동일 시점 스냅샷을 보장하는 것은 아니다.
+    for checked_page in range(1, page + 1):
+        current, _, _ = fetch_page(key, checked_page)
+
+        parse_page(current, checked_page)
+
+        saved_name = f"page_{checked_page:06d}.json"
+
+        if hashlib.sha256(current).hexdigest() != checksums[saved_name]:
+            raise RuntimeError(
+                f"{checked_page}페이지 API 응답 변경: --restart로 처음부터 다시 수집하세요."
+            )
+
+    manifest = {
+        "source": final.parent.name,
+        "source_url": ("https://data.seoul.go.kr/dataList/OA-21276/S/1/datasetView.do"),
+        "base_date": final.name,
+        "collected": final.name,
+        "row_count": row_count,
+        "files": checksums,
+        "source_consistency": "two_pass_checked_not_atomic",
+    }
+
+    (work / "manifest.json").write_text(
+        json.dumps(
+            manifest,
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    # 원본 검증 및 계약월별 정제
+    verified = read_manifest(work)
+    actual = {}
+
+    for month, rows in iter_requested_months(work, verified, required[0], required[-1]):
+        first = date.fromisoformat(f"{month}-01")
+
+        last = date(
+            first.year,
+            first.month,
+            calendar.monthrange(first.year, first.month)[1],
+        )
+
+        cleaned, report = clean_rows(rows, first, last)
+
+        actual[month] = (
+            len(rows),
+            len(cleaned),
+            report.invalid,
+        )
+
+    if set(actual) != set(required):
+        missing = sorted(set(required) - set(actual))
+        raise ValueError(f"계약월 누락: {missing}")
+
+    final.parent.mkdir(parents=True, exist_ok=True)
+
+    # 모든 검증이 완료되면 최종 스냅샷 확정
+    work.rename(final)
+
+    # 최종 manifest에 체크섬이 있으므로 보조 파일 정리
+    for checksum_file in final.glob("page_*.sha256"):
+        checksum_file.unlink()
+
+    print("\n===== 월별 수집 결과 =====")
+
+    for month in required:
+        count, cleaned, invalid = actual[month]
+
+        print(f"{month}: 원본 {count:,}건 / 정제 {cleaned:,}건 / 형식 오류 {invalid}건")
+
+    print(f"\n저장한 원본: {len(checksums)}페이지 / {row_count:,}건")
+
+    print("스냅샷 경로:", final)
+    print("원본 무결성 검사: 통과")
+    print("DB 적재: 미실행")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument("--start-month", required=True)
+    parser.add_argument("--end-month", required=True)
+    parser.add_argument("--max-pages", type=int, default=150)
+    parser.add_argument("--root", type=Path, default=Path("data"))
+    parser.add_argument(
+        "--restart", action="store_true", help="이전 작업을 보관하고 첫 페이지부터 수집"
+    )
+
+    args = parser.parse_args(argv)
+
+    collect(
+        args.start_month,
+        args.end_month,
+        args.max_pages,
+        args.root,
+        restart=args.restart,
+    )
+
+
+if __name__ == "__main__":
+    main()

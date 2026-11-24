@@ -24,6 +24,11 @@ import psycopg
 from sari.data.adm_dong import EXPECTED_DONGS, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.rent_clean import API_KEY, CleanReport, RentRow, clean_rows
+from sari.data.rent_source import (
+    MissingContractMonthsError,
+    iter_requested_months,
+    parse_api_total,
+)
 from sari.data.snapshot import read_file, read_manifest
 from sari.db.env import database_url
 from sari.db.rows import fetch_one
@@ -45,6 +50,7 @@ TYPE_BITS = {"아파트": 1, "오피스텔": 2, "연립다세대": 4, "단독다
 ALL_TYPES = 15
 _OK_CODES = {"INFO-000", "INFO-200"}  # 정상, 해당 데이터 없음
 _PAGE_FILE = re.compile(r"^(\d{4}-\d{2})_\d+\.json$")
+_RAW_BACKFILL_RE = re.compile(r"^seoul-rent-backfill-(\d{4}-\d{2})-(\d{4}-\d{2})$")
 _COLUMNS = (
     "natural_key, contract_month, beop_cd10, housing_type, jibun_main, jibun_sub, floor,"
     " building_name, build_year, area_m2, deposit_man, rent_man, contract_date, new_renewal"
@@ -132,7 +138,11 @@ def _page_rows(name: str, data: bytes) -> tuple[int, list[dict[str, Any]]]:
         raise RentLoadError(
             "total_mismatch", f"{name}: list_total_count가 없어 빠진 페이지를 알 수 없다"
         )
-    return int(payload["list_total_count"]), payload.get("row") or []
+    try:
+        total = parse_api_total(payload["list_total_count"])
+    except ValueError as error:
+        raise RentLoadError("total_mismatch", f"{name}: list_total_count 형식 오류") from error
+    return total, payload.get("row") or []
 
 
 def iter_month_pages(
@@ -143,6 +153,32 @@ def iter_month_pages(
     파일 이름은 처음에 모두 검사한다. 달마다 받은 행 수를 API 총건수(list_total_count)와 맞춰 보고,
     빠진 페이지나 수집 도중 바뀐 총건수는 RentLoadError(total_mismatch)다.
     """
+
+    # 새 백필 수집기의 원본 스냅샷 처리
+    source = str(manifest.get("source", ""))
+    match = _RAW_BACKFILL_RE.fullmatch(source)
+
+    if match:
+        start_month, end_month = match.groups()
+
+        try:
+            # 원본은 모두 검증하고 요청 범위의 월만 적재한다.
+            yield from iter_requested_months(
+                folder,
+                manifest,
+                start_month,
+                end_month,
+            )
+        except MissingContractMonthsError as error:
+            raise RentLoadError(
+                "missing_months",
+                str(error),
+            ) from error
+
+        return
+
+    # 이 아래부터 기존 월별 파일 처리 코드를 유지한다.
+
     names: dict[str, list[str]] = defaultdict(list)
     for name in sorted(manifest["files"]):
         match = _PAGE_FILE.match(name)
@@ -259,7 +295,9 @@ def _check_snapshot(
     manifest: Mapping[str, Any], months: _MonthsLoaded, max_invalid_share: float
 ) -> None:
     """스냅샷 전체 검사. 실패하면 예외를 내서 호출하는 쪽 트랜잭션이 롤백되게 한다."""
-    if months.raw_total != manifest["row_count"]:
+    is_raw_backfill = bool(_RAW_BACKFILL_RE.fullmatch(str(manifest.get("source", ""))))
+
+    if not is_raw_backfill and months.raw_total != manifest["row_count"]:
         raise ValueError(
             f"원본 행 수 {months.raw_total}가 manifest 행 수 {manifest['row_count']}와 다르다"
         )
@@ -285,6 +323,87 @@ def _check_snapshot(
         logger.error("행 수가 최고 기록의 절반 밑이라 교체하지 않은 계약월: %s", months.held)
 
 
+@dataclass(frozen=True)
+class ContractStageResult:
+    """통계 재계산 없이 계약 데이터만 적재한 결과."""
+
+    rows: int
+    replaced: list[str]
+    report: CleanReport
+    source_consistency: str | None = None  # 기존 스냅샷은 원본 일관성 검증 방식을 기록하지 않았다.
+
+
+def _check_snapshot_path(folder: Path, source: str, manifest: Mapping[str, Any]) -> None:
+    # load_unit에 기록할 경로를 건물 적재기가 같은 원본으로 해석할 수 있어야 한다.
+    collected = manifest.get("collected", "")
+    try:
+        canonical_date = date.fromisoformat(collected).isoformat()
+    except (TypeError, ValueError) as error:
+        raise RentLoadError(
+            "snapshot_path", f"manifest 수집일이 잘못됐다: {collected!r}"
+        ) from error
+    expected = ("raw", source, canonical_date)
+    if collected != canonical_date or folder.resolve().parts[-3:] != expected:
+        raise RentLoadError(
+            "snapshot_path", f"스냅샷 경로는 raw/{source}/{canonical_date}여야 한다"
+        )
+
+
+def stage_rent_contracts(
+    conn: psycopg.Connection,
+    snapshot_dir: Path,
+    *,
+    include_blank_flag: bool = False,
+    max_invalid_share: float = MAX_INVALID_SHARE,
+) -> ContractStageResult:
+    """월별 원본을 검증하고 rent_contract/load_unit만 갱신한다.
+
+    12개월 시세 통계가 아직 준비되지 않은 초기 백필 단계용.
+    기존 load_rent()의 통계 재계산 동작은 변경하지 않는다.
+    """
+    snapshot_dir = snapshot_dir.resolve()
+    manifest = read_manifest(snapshot_dir)
+    source = str(manifest.get("source", ""))
+
+    if source != SOURCE and not _RAW_BACKFILL_RE.fullmatch(source):
+        raise RentLoadError(
+            "unexpected_source",
+            f"전월세 수집 스냅샷이 아니다: {source}",
+        )
+
+    _check_snapshot_path(snapshot_dir, source, manifest)
+    if not manifest["files"]:
+        raise RentLoadError("missing_months", "계약월 원본 파일이 없는 스냅샷이다")
+    with conn.transaction():
+        months = _load_months(
+            conn,
+            snapshot_dir,
+            manifest,
+            include_blank_flag,
+        )
+        _check_snapshot(
+            manifest,
+            months,
+            max_invalid_share,
+        )
+
+        # 일부 월만 갱신된 상태를 허용하지 않는다.
+        if months.held:
+            raise RentLoadError(
+                "held_months",
+                f"교체가 보류된 계약월: {months.held}",
+                months.report,
+            )
+
+    consistency = manifest.get("source_consistency")
+    return ContractStageResult(
+        rows=months.rows,
+        replaced=months.replaced,
+        report=months.report,
+        source_consistency=consistency if isinstance(consistency, str) else None,
+    )
+
+
 def load_rent(
     conn: psycopg.Connection,
     snapshot_dir: Path,
@@ -305,6 +424,9 @@ def load_rent(
     RentHeldError(LoadHeldError)를 낸다.
     """
     manifest = read_manifest(snapshot_dir)
+    source = str(manifest.get("source", ""))
+    if _RAW_BACKFILL_RE.fullmatch(source):
+        _check_snapshot_path(snapshot_dir, source, manifest)
     with conn.transaction():
         months = _load_months(conn, snapshot_dir, manifest, include_blank_flag)
         _check_snapshot(manifest, months, max_invalid_share)
@@ -471,16 +593,34 @@ def main(argv: list[str] | None = None) -> None:
     p_load.add_argument("--min-n", type=int, default=MIN_SAMPLE)
     p_load.add_argument("--include-blank-flag", action="store_true")
     p_load.add_argument("--expected-dongs", type=int, default=EXPECTED_DONGS)
+    p_stage = sub.add_parser(
+        "stage-contracts",
+        help="통계 계산 없이 월별 계약 데이터만 DB에 적재",
+    )
+    p_stage.add_argument("snapshot", type=Path)
     args = parser.parse_args(argv)
     # 막힌 달(LoadHeldError)·의심스러운 스냅샷(RentLoadError)은 잡지 않아 종료 코드 1로 끝난다.
     with psycopg.connect(database_url()) as conn:
-        load_rent(
-            conn,
-            args.snapshot,
-            min_n=args.min_n,
-            include_blank_flag=args.include_blank_flag,
-            expected_dongs=args.expected_dongs,
-        )
+        if args.cmd == "stage-contracts":
+            result = stage_rent_contracts(
+                conn,
+                args.snapshot,
+            )
+            print("계약 데이터 적재 완료")
+            print("원본 일관성 (source_consistency):", result.source_consistency or "미기록")
+            print("정제·적재 행 수:", result.rows)
+            print("적재 계약월:", result.replaced)
+            print("중복 제거:", result.report.duplicate)
+            print("형식 오류:", result.report.invalid)
+            print("통계 계산: 미실행")
+        else:
+            load_rent(
+                conn,
+                args.snapshot,
+                min_n=args.min_n,
+                include_blank_flag=args.include_blank_flag,
+                expected_dongs=args.expected_dongs,
+            )
 
 
 if __name__ == "__main__":
