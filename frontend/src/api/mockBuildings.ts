@@ -167,7 +167,7 @@ function reasonText(b: Draft['building'], maxDeposit: number): string {
   const sample = b.recent.small_sample ? ` 최근 거래가 ${b.recent.n}건뿐이라 동 시세와 함께 보세요.` : ''
   const step = expectedStep(b, maxDeposit)
   const estimate = step && b.expected.source !== 'recent_median'
-    ? `보증금 ${won(step.deposit)}원이면 예상 월세는 ${won(step.rent)}원입니다(${EXPECTED_SOURCE_LABELS[b.expected.source]}). `
+    ? `보증금 ${won(step.deposit, 1)}원이면 예상 월세는 ${won(step.rent)}원입니다(${EXPECTED_SOURCE_LABELS[b.expected.source]}). `
     : ''
   return (
     `최근 12개월 월세 중앙값은 ${b.recent.median_rent}만원(보증금 ${b.recent.median_deposit.toLocaleString('ko-KR')}만원)입니다. ` +

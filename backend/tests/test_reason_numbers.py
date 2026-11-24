@@ -220,6 +220,7 @@ def _building_case(
     station_name=STATION_NAME,
     max_deposit=MAX_DEPOSIT,
     prediction_source="model",
+    steps=STEPS,
 ):
     """오피스텔 하나. coords: none = 좌표 없음(동 기준), stale = 좌표만 있고 도보 없음(동 기준),
     building = 좌표와 도보가 있어 건물 기준. 기본은 표본 6건이라 동 시세를 나란히 적는다."""
@@ -263,7 +264,7 @@ def _building_case(
     predictions = None
     if prediction_source is not None:
         predictions = RentPredictions(
-            "2026-08-31", "2026-08-31", {(key, "le33"): Prediction(prediction_source, STEPS)}
+            "2026-08-31", "2026-08-31", {(key, "le33"): Prediction(prediction_source, steps)}
         )
     dong_facts = DongRentFacts(52.0, 1000.0, 812, "dong") if dong_rent else None
     data = CommuteData(_graph(station_name), {ADM: walk}, None)
@@ -351,8 +352,11 @@ def _panel_step(steps, max_deposit):
     # frontend/src/lib/buildings.ts expectedStep의 거울:
     # 보증금 상한 이하에서 가장 높은 단계, 없으면 None.
     # prdAcceptance.test.tsx "expected rent step"이 묶는다(2026-11-23 council).
-    affordable = [s for s in steps if s.deposit <= max_deposit]
-    return max(affordable, key=lambda s: s.deposit) if affordable else None
+    return max(
+        (s for s in reversed(steps) if s.deposit <= max_deposit),
+        key=lambda s: s.deposit,
+        default=None,
+    )
 
 
 @pytest.mark.parametrize("source", ["model", "baseline"])
@@ -364,6 +368,23 @@ def test_building_reason_expected_rent_is_the_panel_expected_rent(source):
     assert spoken
     assert shown is not None
     assert (spoken[1], spoken[2]) == (fmt_num(shown.deposit), fmt_num(shown.rent))
+
+
+@pytest.mark.parametrize("source", ["model", "baseline"])
+@pytest.mark.parametrize(
+    ("cap", "step", "sentence"),
+    [
+        (1000, (500, 65), "보증금 500만원이면 예상 월세는 65만원입니다"),
+        (1001, (1000.25, 60), "보증금 1,000.3만원이면 예상 월세는 60만원입니다"),
+    ],
+)
+def test_raw_deposit_cap_and_duplicate_steps(source, cap, step, sentence):
+    steps = ((500, 65), (1000.04, 59.8), (1000.25, 55), (1000.25, 60))
+    b, _ = _building_case(max_deposit=cap, prediction_source=source, steps=steps)
+    assert [(s.deposit, s.rent) for s in b.expected.steps] == list(steps)
+    shown = _panel_step(b.expected.steps, cap)
+    assert shown is not None and (shown.deposit, shown.rent) == step
+    assert sentence in b.reason.text
 
 
 @pytest.mark.parametrize("source", ["model", "baseline"])
