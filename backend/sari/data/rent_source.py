@@ -43,6 +43,15 @@ def month_range(start_month: str, end_month: str) -> list[str]:
     return months
 
 
+def parse_api_total(value: object) -> int:
+    """OA-21276의 전체 건수는 정수 또는 십진 정수 문자열이다."""
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value)
+    raise ValueError("전체 건수는 정수여야 한다")
+
+
 def parse_api_page(
     body: Any,
     page_number: int,
@@ -63,14 +72,8 @@ def parse_api_page(
         raise ValueError(f"{page_number}페이지 API 오류: {code}")
 
     try:
-        raw_total = payload["list_total_count"]
-        if isinstance(raw_total, str) and re.fullmatch(r"[0-9]+", raw_total.strip()):
-            total = int(raw_total)
-        elif type(raw_total) is int:
-            total = raw_total
-        else:
-            raise ValueError("전체 건수는 정수여야 한다")
-    except (KeyError, TypeError, ValueError) as error:
+        total = parse_api_total(payload["list_total_count"])
+    except (KeyError, ValueError) as error:
         raise ValueError(f"{page_number}페이지 전체 건수 오류") from error
 
     rows = payload.get("row")

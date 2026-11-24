@@ -27,6 +27,7 @@ from sari.data.rent_clean import API_KEY, CleanReport, RentRow, clean_rows
 from sari.data.rent_source import (
     MissingContractMonthsError,
     iter_requested_months,
+    parse_api_total,
 )
 from sari.data.snapshot import read_file, read_manifest
 from sari.db.env import database_url
@@ -137,7 +138,11 @@ def _page_rows(name: str, data: bytes) -> tuple[int, list[dict[str, Any]]]:
         raise RentLoadError(
             "total_mismatch", f"{name}: list_total_count가 없어 빠진 페이지를 알 수 없다"
         )
-    return int(payload["list_total_count"]), payload.get("row") or []
+    try:
+        total = parse_api_total(payload["list_total_count"])
+    except ValueError as error:
+        raise RentLoadError("total_mismatch", f"{name}: list_total_count 형식 오류") from error
+    return total, payload.get("row") or []
 
 
 def iter_month_pages(
