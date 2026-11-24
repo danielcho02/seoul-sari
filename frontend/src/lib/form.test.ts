@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { fieldErrorsFromApi, INITIAL_FORM, parseBuildYear, PRESET_DESTINATIONS, sameField, SERVER_FIELD_ERROR, toRequest, validateForm, type FormValues } from './form'
+import specRaw from '../api/openapi.snapshot.json?raw'
+import { fieldErrorsFromApi, INITIAL_FORM, NUMBER_FIELDS, parseBuildYear, PRESET_DESTINATIONS, sameField, SERVER_FIELD_ERROR, toRequest, validateForm, type FormValues } from './form'
 
 const snu = PRESET_DESTINATIONS[0]
 
@@ -131,5 +132,67 @@ describe('minBuildYear', () => {
   it('compares the field for the open-server-error check', () => {
     expect(sameField(values({ minBuildYear: '2010' }), values({ minBuildYear: '2010' }), 'minBuildYear')).toBe(true)
     expect(sameField(values({ minBuildYear: '2010' }), values({ minBuildYear: '2011' }), 'minBuildYear')).toBe(false)
+  })
+})
+
+// PRD 5.1: 기본값 한 벌, 목적지 필수, 화면 범위는 API 계약 범위 안. 경계값 거절은 위 validateForm 표가 이미 본다.
+describe('PRD 5.1 입력 범위와 기본값', () => {
+  type ApiRange = { minimum?: number; maximum?: number }
+  const schemas = (JSON.parse(specRaw) as { components: { schemas: Record<string, { properties?: Record<string, ApiRange> }> } }).components.schemas
+  // 스키마나 필드 이름이 바뀌면 TypeError 대신 어느 항목이 없는지 말하며 실패한다.
+  function apiRange(schema: string, field: string) {
+    const range = schemas[schema]?.properties?.[field]
+    expect(range, `${schema}.${field} in openapi.snapshot.json`).toBeDefined()
+    expect(range?.minimum, `${schema}.${field}.minimum`).toBeTypeOf('number')
+    expect(range?.maximum, `${schema}.${field}.maximum`).toBeTypeOf('number')
+    return { minimum: range?.minimum ?? NaN, maximum: range?.maximum ?? NaN }
+  }
+
+  it('fixes the defaults in one place: P1 budget, 40-minute commute, weights 40/35/15/10, ≤33㎡, no build year, no destination', () => {
+    expect(INITIAL_FORM).toEqual({
+      destination: null,
+      maxDeposit: '1000',
+      maxRent: '60',
+      maxCommute: '40',
+      weights: { cost: 40, commute: 35, station: 15, amenity: 10 },
+      areaBand: 'le33',
+      minBuildYear: '',
+    })
+  })
+
+  it('cannot request before a destination is chosen, and nothing else is wrong with the defaults', () => {
+    expect(validateForm(INITIAL_FORM)).toEqual({ destination: '목적지를 고르세요.' })
+  })
+
+  it('accepts the Seoul bounding box edges and rejects coordinates just outside each edge', () => {
+    const lat = apiRange('Destination', 'lat')
+    const lng = apiRange('Destination', 'lng')
+    const errorsAt = (lat: number, lng: number) => validateForm(values({ destination: { label: '목적지', lat, lng } }))
+    expect(errorsAt(lat.minimum, lng.minimum)).toEqual({})
+    expect(errorsAt(lat.maximum, lng.maximum)).toEqual({})
+    for (const [y, x] of [
+      [lat.minimum - 0.00001, snu.lng], [lat.maximum + 0.00001, snu.lng],
+      [snu.lat, lng.minimum - 0.00001], [snu.lat, lng.maximum + 0.00001],
+    ]) expect(errorsAt(y, x)).toEqual({ destination: '서울 안의 목적지를 고르세요.' })
+  })
+
+  it('does not need the weights to add up to 100', () => {
+    expect(validateForm(values({ weights: { cost: 1, commute: 1, station: 0, amenity: 0 } }))).toEqual({})
+  })
+
+  it.each([
+    ['maxDeposit', 'Budget', 'max_deposit'],
+    ['maxRent', 'Budget', 'max_rent'],
+    ['maxCommute', 'AreaRequest', 'max_commute_min'],
+  ] as const)('keeps the %s screen range inside the API range of %s.%s', (name, schema, field) => {
+    const screen = NUMBER_FIELDS.find((f) => f.name === name)
+    expect(screen, `NUMBER_FIELDS entry ${name}`).toBeDefined()
+    if (!screen) return
+    const api = apiRange(schema, field)
+    expect(screen.min).toBeGreaterThanOrEqual(api.minimum)
+    expect(screen.max).toBeLessThanOrEqual(api.maximum)
+    // 상수가 실제 검증에 쓰이는지: 경계는 받고 한 칸 밖은 거절한다.
+    for (const [input, ok] of [[screen.min, true], [screen.max, true], [screen.min - 1, false], [screen.max + 1, false]] as const)
+      expect(name in validateForm(values({ [name]: String(input) }))).toBe(!ok)
   })
 })

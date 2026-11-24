@@ -38,13 +38,13 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
   const form = useRef<HTMLFormElement>(null)
   // 클라이언트 검사 오류(errors)와 API가 422로 거절한 칸(serverErrors, App이 그 값을 고치면 뺀다)을 따로 두고 합쳐 보인다.
   // 서버 쪽은 App의 상태에서 바로 내려오므로, 다시 찾아 성공하거나 칸을 고치면 따로 지우지 않아도 사라진다.
-  const [errors, setErrors] = useState<FieldErrors>({})
+  const [errors, setErrors] = useState<FieldErrors>(() => (mode === 'sheet' ? validateForm(values) : {}))
   const shown: FieldErrors = Object.fromEntries(FIELD_ORDER.map((f) => [f, errors[f] ?? serverErrors?.[f]]))
   // 입력 화면(steps)은 서버가 거절한 첫 칸의 단계를 열고 그 칸에 초점을 준다. 시트는 useDialog가 aria-invalid 칸에 준다.
   const firstServerField = FIELD_ORDER.find((f) => serverErrors?.[f])
   const [step, setStep] = useState(() => (mode === 'steps' && firstServerField ? stepOf(firstServerField) : 0))
   const [customOpen, setCustomOpen] = useState(false)
-  const [moreOpen, setMoreOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(!!shown.minBuildYear)
   // 단계가 바뀐 뒤 그 단계(또는 오류 칸)로 초점을 옮긴다. 모바일에서 숨은 단계는 바뀐 다음에야 초점을 받을 수 있다.
   const focusNext = useRef<string | null>(mode === 'steps' ? (firstServerField ?? null) : null)
   const destinationRef = useRef<HTMLInputElement | HTMLSelectElement>(null)

@@ -7,7 +7,7 @@ import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
 import { fromEnvelope } from './api/envelope'
 import { createHttpClient } from './api/httpClient'
-import { createMockRecommend, mockClient, recommendNow, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
+import { createMockRecommend, createMockRecommendBuildings, mockClient, recommendNow, VALIDATION_ERROR_FIXTURE } from './api/mockClient'
 import type { AreaClient, AreaRequest, AreaResponse, RecommendAreas } from './api/types'
 import { SERVER_FIELD_ERROR } from './lib/form'
 import { projectDongs, type DongCollection } from './lib/geo'
@@ -707,6 +707,41 @@ describe('request states', () => {
     await waitFor(() =>
       expect(within(screen.getByRole('group', { name: '조건 넓히기' })).getAllByRole('button')[0]).toHaveTextContent('월세 +10만 → 7곳'),
     )
+  })
+
+  it('returns to an invalid draft build year before applying an existing relaxation chip', async () => {
+    const recommend = vi.fn(createMockRecommend(0))
+    const recommendBuildings = vi.fn(createMockRecommendBuildings(0))
+    const { user } = setup(recommend, { recommendBuildings })
+    await search(user, { ...P1, rent: '42' })
+    const chip = await within(await screen.findByRole('group', { name: '조건 넓히기' }))
+      .findByRole('button', { name: /^월세 \+10만 → 7곳/ })
+    await user.click(screen.getByRole('button', { name: /^조건 바꾸기: / }))
+    const sheet = within(screen.getByRole('dialog', { name: '조건' }))
+    await user.click(sheet.getByRole('button', { name: '더 보기' }))
+    await user.type(sheet.getByRole('textbox', { name: /최소 건축연도/ }), '1899')
+    await user.click(sheet.getByRole('button', { name: '닫기' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(chip)
+
+    const reopened = within(screen.getByRole('dialog', { name: '조건' }))
+    const year = reopened.getByRole('textbox', { name: /최소 건축연도/ })
+    expect(year).toHaveValue('1899')
+    expect(year).toHaveFocus()
+    expect(year).toHaveAccessibleDescription(/1900~/)
+    expect(recommend).toHaveBeenCalledTimes(1)
+    expect(recommendBuildings).not.toHaveBeenCalled()
+
+    await user.clear(year)
+    await user.type(year, '2010')
+    await user.click(reopened.getByRole('button', { name: '결과 보기' }))
+    await user.click(chip)
+    const rail = await railItems()
+    expect(rail).toHaveLength(7)
+    await user.click(rail[0])
+    await waitFor(() => expect(recommendBuildings).toHaveBeenCalledTimes(1))
+    expect(recommendBuildings.mock.calls[0][0]).toMatchObject({ min_build_year: 2010, budget: { max_rent: 52 } })
+    expect(recommend).toHaveBeenCalledTimes(2)
   })
 
   it('keeps a build year changed after the search when a relaxation chip is applied', async () => {

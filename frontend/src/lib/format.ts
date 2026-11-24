@@ -10,6 +10,14 @@ export const FALLBACK_LABELS: Record<RentFallback, string> = {
   seoul: '서울 값(대체)',
 }
 
+// 예산 안 비율(%). 이유 문장은 파이썬 round(share * 100)이라 정확히 .5면 짝수 쪽으로 간다(Math.round는 위로).
+// shortcut: the API sends the share rounded to 4 decimals, so a rare raw value just past .5 can show 1%p off the reason sentence; send an integer percent from the API if that matters.
+export function budgetPercent(share: number): number {
+  const p = share * 100
+  const r = Math.round(p)
+  return Math.abs(p % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r
+}
+
 export const AMENITY_LABELS: Record<string, string> = {
   convenience_store: '편의점',
   cafe: '카페',
