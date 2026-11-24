@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SCORE_FILLS, scoreStep, scoreSteps, stepLabel } from './format'
+import { budgetPercent, SCORE_FILLS, scoreStep, scoreSteps, stepLabel } from './format'
 import { LINE_STYLES } from './lines'
 
 const hue = (hex: string) => {
@@ -57,5 +57,25 @@ describe('score steps within one search', () => {
   it('labels a range in whole points, once when both ends round alike', () => {
     expect(stepLabel([70.2, 72.5])).toBe('70–73')
     expect(stepLabel([80, 80.4])).toBe('80')
+  })
+})
+
+// 예산 안 비율은 이유 문장(파이썬 round(share * 100))과 같은 정수여야 한다. 파이썬은 .5를 짝수 쪽으로, Math.round는 위로 올린다.
+describe('budgetPercent', () => {
+  it.each([
+    [0.46, 46],
+    [0.285, 28], // 28.499999999999996
+    [0.575, 57], // 57.49999999999999
+    [0.425, 42], // 42.5 → 짝수
+    [0.435, 44], // 43.5 → 짝수
+    [0.125, 12],
+    [0.625, 62],
+    [0.005, 0],
+    [0.015, 2],
+    [0.995, 100], // 99.5 → 짝수 100
+    [0, 0],
+    [1, 100],
+  ])('rounds a share of %s to %s like Python', (share, percent) => {
+    expect(budgetPercent(share)).toBe(percent)
   })
 })

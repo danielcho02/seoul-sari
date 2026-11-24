@@ -1968,6 +1968,11 @@ img.media {
   font-variant-numeric: tabular-nums;
 }
 
+/* "예산 안 / 거래 66%"처럼 이 항목이 두 줄로 갈리지 않게 한 덩어리로 줄을 바꾼다. */
+.quality-share {
+  white-space: nowrap;
+}
+
 .basis {
   margin: 12px 16px 0;
   font-size: 14px;

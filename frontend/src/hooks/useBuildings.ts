@@ -5,7 +5,8 @@ import type { ApiError, BuildingDong, BuildingMeta, BuildingRequest, RecommendBu
 export type BuildingsState =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'success'; dongs: BuildingDong[]; meta: BuildingMeta }
+  // maxDeposit = 이 답을 낸 요청의 보증금 상한. 예상 월세 단계를 이유 문장과 같게 고른다.
+  | { status: 'success'; dongs: BuildingDong[]; meta: BuildingMeta; maxDeposit: number }
   | { status: 'error'; error: ApiError }
 
 interface Done {
@@ -44,8 +45,14 @@ export function useBuildings(recommend: RecommendBuildings, request: BuildingReq
       setDone({ key, attempt, state })
     }
     // key에서 다시 만든 요청을 보낸다: 내용이 같은 새 객체가 와도 효과가 다시 돌지 않는다.
-    recommend(JSON.parse(key) as BuildingRequest, controller.signal).then(
-      (res) => settle(res.ok ? { status: 'success', dongs: res.dongs, meta: res.meta } : { status: 'error', error: res.error }),
+    const sent = JSON.parse(key) as BuildingRequest
+    recommend(sent, controller.signal).then(
+      (res) =>
+        settle(
+          res.ok
+            ? { status: 'success', dongs: res.dongs, meta: res.meta, maxDeposit: sent.budget.max_deposit }
+            : { status: 'error', error: res.error },
+        ),
       // 클라이언트는 실패를 결과로 돌려준다. 여기 오는 것은 취소이거나 예상 밖 예외이고, 예외 메시지는 옮기지 않는다.
       () => settle({ status: 'error', error: clientError('network') }),
     )

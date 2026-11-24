@@ -253,6 +253,10 @@ export default function App({ client = mockClient }: Props) {
   function apply(suggestion: Suggestion) {
     // 칩은 지난 지역 검색 때의 값으로 만들었다. 그 뒤 바꾼 건축연도(칩은 넓히지 않는다)는 지금 값을 쓴다.
     const next = { ...suggestion.values, minBuildYear: values.minBuildYear }
+    if (Object.keys(validateForm(next)).length) {
+      setSheet('conditions')
+      return
+    }
     setValues(next)
     run(toRequest(next), next.destination?.label ?? '', next)
   }

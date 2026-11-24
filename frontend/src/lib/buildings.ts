@@ -41,16 +41,17 @@ export const RENT_MODEL_NOTES: Partial<Record<RentModelStatus, string>> = {
   unavailable: '예상 월세 모델을 읽지 못해 모든 예상 월세를 최근 중앙값으로 보여요.',
 }
 
-// 예상 월세 단계 중 최근 보증금 중앙값에 가장 가까운 단계를 대표로 보인다(단계가 하나면 그것).
-export function expectedStep(b: Building): Building['expected']['steps'][number] | undefined {
-  const target = b.recent.median_deposit
+// 예상 월세는 이유 문장(recommend_buildings.reason_text)과 같은 단계를 보인다: 보증금 상한 이하에서 가장 높은 단계.
+// 같은 보증금이면 응답의 마지막 단계, 상한 이하 단계가 없으면 undefined.
+export function expectedStep(b: Pick<Building, 'expected'>, maxDeposit: number): Building['expected']['steps'][number] | undefined {
   return b.expected.steps.reduce<Building['expected']['steps'][number] | undefined>(
-    (best, s) => (!best || Math.abs(s.deposit - target) < Math.abs(best.deposit - target) ? s : best),
+    (best, s) => (s.deposit <= maxDeposit && (!best || s.deposit >= best.deposit) ? s : best),
     undefined,
   )
 }
 
-export const won = (n: number) => `${n.toLocaleString('ko-KR')}만`
+export const won = (n: number, maximumFractionDigits?: number) =>
+  `${n.toLocaleString('ko-KR', { maximumFractionDigits })}만`
 
 // 지도에 찍을 건물 핀. 좌표는 저장된 OA-15818 좌표이거나 브라우저 지오코딩 결과(메모리에만, 데이터 규칙 1)다.
 export interface BuildingPin {

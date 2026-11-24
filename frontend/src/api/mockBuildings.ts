@@ -1,3 +1,4 @@
+import { EXPECTED_SOURCE_LABELS, expectedStep, won } from '../lib/buildings'
 import { STATION_COORDS } from '../lib/stations'
 import { FACTORS } from '../lib/weights'
 import { DONGS, MOCK_META, type DongFixture } from './fixtures'
@@ -158,14 +159,19 @@ function scored(d: Draft, req: BuildingRequest, total: number): Omit<Building, '
   const b = d.building
   const breakdown = { cost: clamp(100 - (b.recent.median_rent - 30) * 2.5), commute: commuteScore(b.commute.minutes), station: d.stationScore, amenity: d.amenityScore }
   const score = Math.round(weighted(breakdown, req.weights, total) * 10) / 10
-  return { ...b, score, breakdown, reason: { text: reasonText(b), source: 'template' } }
+  return { ...b, score, breakdown, reason: { text: reasonText(b, req.budget.max_deposit), source: 'template' } }
 }
 
-function reasonText(b: Draft['building']): string {
+function reasonText(b: Draft['building'], maxDeposit: number): string {
   const basis = b.commute.basis === 'dong' ? '(동 기준)' : ''
   const sample = b.recent.small_sample ? ` 최근 거래가 ${b.recent.n}건뿐이라 동 시세와 함께 보세요.` : ''
+  const step = expectedStep(b, maxDeposit)
+  const estimate = step && b.expected.source !== 'recent_median'
+    ? `보증금 ${won(step.deposit, 1)}원이면 예상 월세는 ${won(step.rent)}원입니다(${EXPECTED_SOURCE_LABELS[b.expected.source]}). `
+    : ''
   return (
     `최근 12개월 월세 중앙값은 ${b.recent.median_rent}만원(보증금 ${b.recent.median_deposit.toLocaleString('ko-KR')}만원)입니다. ` +
+    estimate +
     `${b.station.name}까지 걸어서 ${b.station.walk_min}분${basis}, 목적지까지 ${b.commute.minutes}분${basis} 걸립니다.` +
     sample
   )
