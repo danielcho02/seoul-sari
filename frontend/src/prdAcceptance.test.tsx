@@ -235,6 +235,8 @@ describe('PRD 5.5 근거 수치와 표시', () => {
         const card = within(list.getByRole('heading', { name: new RegExp(candidate.name) }).closest('li')!)
         const term = card.queryByText('예상 월세', { selector: 'dt' })
         const reason = card.getByText(candidate.reason.text)
+        expect(reason).not.toBeVisible()
+        await user.click(card.getByLabelText(`추천 이유: ${candidate.rank}위 ${candidate.name}`))
         expect(reason).toBeVisible()
         if (cap === 400 && source !== 'recent_median') {
           expect(term).toBeNull()
