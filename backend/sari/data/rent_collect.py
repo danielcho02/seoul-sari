@@ -11,10 +11,12 @@ import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from sari.data.rent_clean import API_KEY, clean_rows
+from sari.data.rent_source import parse_api_page
 from sari.data.snapshot import read_snapshot, write_snapshot
 
 PAGE_SIZE = 1000
@@ -22,7 +24,10 @@ MAX_PREVIEW_PAGES = 20
 SOURCE = "seoul-rent-probe"
 
 # 공식 서울시 API 주소
-API_HOST = "http://openapi.seoul.go.kr:8088"
+API_HOST = os.environ.get(
+    "SEOUL_OPEN_API_HOST",
+    "http://openapi.seoul.go.kr:8088",
+)
 
 
 def contract_date(row: dict) -> date:
@@ -41,15 +46,23 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
     parsed = urlsplit(url)
 
     if (
-        parsed.scheme != "http"
+        parsed.scheme not in {"http", "https"}
         or parsed.hostname != "openapi.seoul.go.kr"
-        or parsed.port != 8088
+        or (parsed.port if parsed.port is not None else 443)
+        != (8088 if parsed.scheme == "http" else 443)
         or parsed.username is not None
         or parsed.password is not None
         or parsed.query
         or parsed.fragment
     ):
         raise ValueError("허용되지 않은 서울시 API 주소")
+
+    if parsed.scheme == "http" and os.environ.get("SARI_ALLOW_INSECURE_SEOUL_API") != "1":
+        raise RuntimeError(
+            "서울시 API가 HTTP를 사용합니다. "
+            "인증키 노출 위험을 인지한 로컬 실행에서만 "
+            "SARI_ALLOW_INSECURE_SEOUL_API=1을 설정하세요."
+        )
 
     for attempt in range(1, 4):
         try:
@@ -73,27 +86,10 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
                 time.sleep(2**attempt)
                 continue
 
-            if not isinstance(body, dict):
-                raise RuntimeError(f"{page_number}페이지 응답 구조 오류")
-
-            payload = body.get(API_KEY, {})
-            result = payload.get("RESULT", {})
-
-            if result.get("CODE") != "INFO-000":
-                raise RuntimeError(f"{page_number}페이지 API 오류: {result.get('CODE')}")
-
-            total = int(payload["list_total_count"])
-            rows = payload.get("row", [])
-
-            if not isinstance(rows, list):
-                raise ValueError(f"{page_number}페이지 row 형식 오류")
-
-            expected = min(PAGE_SIZE, total - start + 1)
-
-            if expected <= 0 or len(rows) != expected:
-                raise ValueError(
-                    f"{page_number}페이지 행 수 불일치: 예상 {expected}, 실제 {len(rows)}"
-                )
+            total, rows, _ = parse_api_page(
+                body,
+                page_number,
+            )
 
             return raw, total, rows
 
@@ -103,7 +99,12 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
 
             reason = f"HTTP {error.code}"
 
-        except (TimeoutError, urllib.error.URLError) as error:
+        except (
+            TimeoutError,
+            urllib.error.URLError,
+            IncompleteRead,
+            ConnectionResetError,
+        ) as error:
             reason = type(error).__name__
 
         if attempt == 3:

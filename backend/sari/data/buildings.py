@@ -75,7 +75,10 @@ MAX_DROP_SHARE = 0.05
 MULTI_COMPLEX_MAX_M = 200
 MAX_POINT_CHUNK = 5000  # 한 트랜잭션에서 점수를 낼 좌표 수 상한
 APT_MATCH_TARGET = 0.95  # plan S6a 수락 기준 1(아파트 좌표 매칭률). load는 밑이면 실패한다
-_RENT_SNAPSHOT = re.compile(rf"^raw/{RENT_SOURCE}/\d{{4}}-\d{{2}}-\d{{2}}$")
+_RENT_SNAPSHOT = re.compile(
+    rf"raw/(?:{RENT_SOURCE}|{RENT_SOURCE}-backfill-\d{{4}}-\d{{2}}-\d{{4}}-\d{{2}})"
+    r"/\d{4}-\d{2}-\d{2}"
+)
 
 
 class BuildingLoadError(ValueError):
@@ -132,34 +135,87 @@ def _require_idle(conn: psycopg.Connection) -> None:
 # ── 지번구분: 원본 스냅샷 다시 읽기 ───────────────────────────
 
 
-def _lot_kinds(conn: psycopg.Connection, rent_raw: Path, months: set[str]) -> dict[str, str]:
-    """계약월을 적재한 원본 스냅샷(load_unit)에서 natural_key → 지번구분(LOTNO_SE)."""
+def _lot_kinds(
+    conn: psycopg.Connection,
+    rent_raw: Path,
+    months: set[str],
+) -> dict[str, str]:
+    """계약월 원본에서 natural_key → 지번구분(LOTNO_SE)을 조회한다."""
     units = conn.execute(
         "SELECT unit, snapshot FROM load_unit WHERE source = %s AND unit = ANY(%s)",
         (RENT_SOURCE, sorted(months)),
     ).fetchall()
+
     by_snapshot: dict[str, set[str]] = defaultdict(set)
+
     for unit, snapshot in units:
         by_snapshot[snapshot].add(unit)
+
     kinds: dict[str, str] = {}
+
     for snapshot, wanted in sorted(by_snapshot.items()):
-        if not _RENT_SNAPSHOT.match(snapshot):  # DB 값으로 경로를 만들므로 모양을 확인한다
-            raise BuildingLoadError(
-                "rent_raw_missing", f"원본 스냅샷 경로가 이상하다: {snapshot!r}"
-            )
-        try:
-            manifest = read_manifest(rent_raw / snapshot)
-        except FileNotFoundError as e:
+        if not _RENT_SNAPSHOT.fullmatch(snapshot):
             raise BuildingLoadError(
                 "rent_raw_missing",
-                f"월세 원본 스냅샷이 없다: {rent_raw / snapshot}. --rent-raw에 raw/가 있는"
-                " 폴더를 넘긴다(S3 raw/에서 내려받기).",
-            ) from e
-        # 필요한 계약월 파일만 한 달씩 읽는다(S1b 월별 읽기)
-        files = {n: d for n, d in manifest["files"].items() if n[:7] in wanted}
-        for _, raws in iter_month_pages(rent_raw / snapshot, {**manifest, "files": files}):
+                f"원본 스냅샷 경로가 이상하다: {snapshot!r}",
+            )
+
+        folder = rent_raw / snapshot
+
+        try:
+            manifest = read_manifest(folder)
+        except FileNotFoundError as error:
+            raise BuildingLoadError(
+                "rent_raw_missing",
+                f"월세 원본 스냅샷이 없다: {folder}. --rent-raw에 raw/가 있는 폴더를 넘긴다.",
+            ) from error
+
+        # 경로에 기록된 출처와 manifest의 출처가 같은지 확인
+        source = Path(snapshot).parts[1]
+
+        if manifest.get("source") != source:
+            raise BuildingLoadError(
+                "rent_raw_missing",
+                f"원본 출처 불일치: 경로={source}, manifest={manifest.get('source')}",
+            )
+
+        if source == RENT_SOURCE:
+            # 기존 월별 스냅샷: 필요한 계약월의 파일만 읽는다.
+            files = {
+                name: digest for name, digest in manifest["files"].items() if name[:7] in wanted
+            }
+
+            selected_manifest = {
+                **manifest,
+                "files": files,
+            }
+        else:
+            # 새 백필 스냅샷: page_*.json 전체를 검증해야
+            # 계약월 경계와 원본 완전성을 판단할 수 있다.
+            selected_manifest = manifest
+
+        observed: set[str] = set()
+
+        for month, raws in iter_month_pages(
+            folder,
+            selected_manifest,
+        ):
+            if month not in wanted:
+                continue
+
+            observed.add(month)
+
             for raw in raws:
                 kinds[natural_key(raw)] = str(raw.get(F_LOT_KIND) or "")
+
+        missing = wanted - observed
+
+        if missing:
+            raise BuildingLoadError(
+                "rent_raw_missing",
+                f"원본 스냅샷에서 적재월을 찾지 못했다: {sorted(missing)}",
+            )
+
     return kinds
 
 

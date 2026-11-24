@@ -271,15 +271,20 @@ def parse_bus_stops(raw: bytes) -> tuple[list[PointRow], dict[str, int]]:
     }
 
     def classify(rec: dict[str, str]) -> str | None:
-        # 유형 열이 없는 이전 CSV는 기존 동작을 유지한다.
+        # 유형 열이 없는 구형 CSV는 기존처럼 허용한다.
         if type_column is None:
             return "bus_stop"
 
         stop_type = rec["stop_type"].strip()
 
+        # 구형 '노드 ID' 형식에서는 유형이 선택 정보다.
+        if id_column == "노드 ID" and not stop_type:
+            return "bus_stop"
+
         if stop_type == "한강선착장":
             return None
 
+        # 신형 NODE_ID 형식에서는 빈 유형도 오류다.
         if stop_type not in allowed_types:
             raise ValueError(f"예상하지 못한 정류소타입: {stop_type!r}")
 

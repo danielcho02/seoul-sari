@@ -8,48 +8,32 @@ import os
 from datetime import date
 from pathlib import Path
 
-from sari.data.rent_clean import API_KEY, clean_rows
-from sari.data.rent_collect import contract_date, fetch_page
-from sari.data.rent_source import iter_complete_months
+from sari.data.rent_clean import clean_rows
+from sari.data.rent_collect import fetch_page
+from sari.data.rent_source import (
+    iter_requested_months,
+    month_range,
+    parse_api_page,
+)
 from sari.data.snapshot import read_manifest
 
 
+class IncompleteBackfillError(RuntimeError):
+    """수집이 미완료되어 재개가 필요한 상태."""
+
+
 def months_between(start: str, end: str) -> list[str]:
-    first = date.fromisoformat(f"{start}-01")
-    last = date.fromisoformat(f"{end}-01")
+    months = month_range(start, end)
 
-    if first > last or last >= date.today().replace(day=1):
-        raise ValueError("시작 월 <= 종료 월 < 이번 달이어야 한다")
+    if date.fromisoformat(f"{end}-01") >= date.today().replace(day=1):
+        raise ValueError("종료 월은 이번 달보다 이전이어야 한다")
 
-    result = []
-    year, month = first.year, first.month
-
-    while (year, month) <= (last.year, last.month):
-        result.append(f"{year:04d}-{month:02d}")
-        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
-
-    return result
+    return months
 
 
-def parse_page(raw: bytes, page: int):
-    body = json.loads(raw)[API_KEY]
-
-    if body["RESULT"]["CODE"] != "INFO-000":
-        raise ValueError(f"{page}페이지 API 오류")
-
-    total = int(body["list_total_count"])
-    rows = body["row"]
-
-    expected = min(1000, total - (page - 1) * 1000)
-
-    if expected <= 0 or len(rows) != expected:
-        raise ValueError(f"{page}페이지 행 수 오류")
-
-    dates = [contract_date(row) for row in rows]
-
-    if any(a < b for a, b in zip(dates, dates[1:], strict=False)):
-        raise ValueError(f"{page}페이지 날짜 순서 오류")
-
+def parse_page(raw: bytes, page: int) -> tuple[int, list[date]]:
+    """공통 API 페이지 검증 규칙을 적용한다."""
+    total, _, dates = parse_api_page(json.loads(raw), page)
     return total, dates
 
 
@@ -69,7 +53,7 @@ def collect(
 
     source = f"seoul-rent-backfill-{start_month}-{end_month}"
 
-    work = root / "raw" / ".rent-backfill-work" / source / collected
+    work = root / "raw" / ".rent-backfill-work" / source
     final = root / "raw" / source / collected
 
     if final.exists():
@@ -84,7 +68,7 @@ def collect(
     # 재개 시 첫 페이지가 이전 실행과 같은지 확인
     cached_first = work / "page_000001.json"
 
-    if cached_first.exists():
+    if cached_first.exists() and cached_first.with_suffix(".sha256").exists():
         live, _, _ = fetch_page(key, 1)
 
         if live != cached_first.read_bytes():
@@ -107,41 +91,34 @@ def collect(
         path = work / f"page_{page:06d}.json"
         checksum_path = path.with_suffix(".sha256")
 
+        raw: bytes | None = None
+
         if path.exists():
-            # 기존 페이지를 재사용할 때 체크섬 검증
-            if not checksum_path.exists():
-                raise RuntimeError(
-                    f"{page}페이지 체크섬 기록이 없습니다. "
-                    "검증되지 않은 캐시는 재사용할 수 없습니다."
-                )
+            if checksum_path.exists():
+                raw = path.read_bytes()
+                expected_hash = checksum_path.read_text(encoding="ascii").strip()
 
-            raw = path.read_bytes()
+                if hashlib.sha256(raw).hexdigest() != expected_hash:
+                    raise RuntimeError(f"{page}페이지 체크섬 불일치")
+            else:
+                # JSON 저장 후 체크섬 기록 전에 중단된 경우
+                # 미검증 파일은 다시 수집한다.
+                path.unlink()
 
-            expected_hash = checksum_path.read_text(encoding="ascii").strip()
-
-            actual_hash = hashlib.sha256(raw).hexdigest()
-
-            if actual_hash != expected_hash:
-                raise RuntimeError(
-                    f"{page}페이지 체크섬 불일치: 저장된 원본이 변경되었거나 손상되었습니다."
-                )
-
-        else:
-            # 새로운 페이지를 API에서 수집
+        if raw is None:
             raw, _, _ = fetch_page(key, page)
 
-            # 임시 파일에 저장한 뒤 원본 파일 확정
             part = path.with_suffix(".part")
             part.write_bytes(raw)
             part.replace(path)
 
-            # 체크섬을 별도 파일로 기록
             digest = hashlib.sha256(raw).hexdigest()
-
             checksum_part = checksum_path.with_name(checksum_path.name + ".part")
-            checksum_part.write_text(digest, encoding="ascii")
+            checksum_part.write_text(
+                digest,
+                encoding="ascii",
+            )
             checksum_part.replace(checksum_path)
-
         # 신규 페이지와 캐시 페이지 모두 검증
         total, dates = parse_page(raw, page)
 
@@ -176,44 +153,26 @@ def collect(
             "원본은 작업 폴더에 보관됐다. "
             "max-pages를 늘려 다시 실행하면 된다."
         )
-        return
+
+        raise IncompleteBackfillError(
+            f"백필 미완료: {page}페이지까지 저장됨. --max-pages를 늘려 재실행하세요"
+        )
 
     # 종료 월의 최신 방향 경계 확인
     if newest is None or newest.strftime("%Y-%m") <= end_month:
         raise ValueError("종료 월보다 최신 계약월이 없어 상한 경계를 확인하지 못했다")
 
-    # 수집 종료 시 첫 페이지 변경 여부 재검사
-    live, _, _ = fetch_page(key, 1)
-
-    if hashlib.sha256(live).hexdigest() != checksums["page_000001.json"]:
-        raise RuntimeError("수집 중 API 첫 페이지가 변경됐다. 최종 스냅샷 확정을 보류한다.")
-
-    # 수집 완료 직전 일부 페이지를 다시 요청해 변경 여부 검사
-    checkpoints = {page}
-
-    # 중간 페이지도 검사
-    if page > 2:
-        checkpoints.add(page // 2)
-
-    # 긴 백필에서는 25페이지 간격으로 추가 검사
-    checkpoints.update(range(25, page, 25))
-
-    # 첫 페이지는 위에서 이미 검사함
-    checkpoints.discard(1)
-
-    for checked_page in sorted(checkpoints):
+    # 모든 페이지를 다시 조회해 처음 수집한 원본과 비교한다.
+    # 단, 제공기관의 동일 시점 스냅샷을 보장하는 것은 아니다.
+    for checked_page in range(1, page + 1):
         current, _, _ = fetch_page(key, checked_page)
 
-        saved_name = f"page_{checked_page:06d}.json"
-        saved_hash = checksums[saved_name]
-        current_hash = hashlib.sha256(current).hexdigest()
+        parse_page(current, checked_page)
 
-        if current_hash != saved_hash:
-            raise RuntimeError(
-                f"{checked_page}페이지 API 응답 변경: "
-                "수집 도중 서버 데이터가 변경됐을 수 있습니다. "
-                "스냅샷 확정을 중단합니다."
-            )
+        saved_name = f"page_{checked_page:06d}.json"
+
+        if hashlib.sha256(current).hexdigest() != checksums[saved_name]:
+            raise RuntimeError(f"{checked_page}페이지 API 응답 변경: 스냅샷 확정 중단")
 
     manifest = {
         "source": source,
@@ -222,6 +181,7 @@ def collect(
         "collected": collected,
         "row_count": row_count,
         "files": checksums,
+        "source_consistency": "two_pass_checked_not_atomic",
     }
 
     (work / "manifest.json").write_text(
@@ -237,10 +197,7 @@ def collect(
     verified = read_manifest(work)
     actual = {}
 
-    for month, rows in iter_complete_months(work, verified):
-        if month not in required:
-            continue
-
+    for month, rows in iter_requested_months(work, verified, start_month, end_month):
         first = date.fromisoformat(f"{month}-01")
 
         last = date(

@@ -17,27 +17,112 @@ from typing import Any
 from sari.data.rent_clean import API_KEY, clean_rows
 from sari.data.snapshot import read_file, read_manifest
 
+PAGE_SIZE = 1000
 PAGE_RE = re.compile(r"page_(\d+)\.json")
+
+
+class MissingContractMonthsError(ValueError):
+    """원본은 검증했지만 요청한 계약월의 양쪽 경계를 확인하지 못했다."""
+
+
+def month_range(start_month: str, end_month: str) -> list[str]:
+    """양끝 포함 월 목록."""
+    first = date.fromisoformat(f"{start_month}-01")
+    last = date.fromisoformat(f"{end_month}-01")
+
+    if first > last:
+        raise ValueError("시작 월이 종료 월보다 늦다")
+
+    months = []
+    year, month = first.year, first.month
+
+    while (year, month) <= (last.year, last.month):
+        months.append(f"{year:04d}-{month:02d}")
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+
+    return months
+
+
+def parse_api_page(
+    body: Any,
+    page_number: int,
+) -> tuple[int, list[dict[str, Any]], list[date]]:
+    """수집기·백필·판독기 공통 페이지 검증."""
+
+    if page_number < 1:
+        raise ValueError(f"페이지 번호는 1부터 시작한다: {page_number}")
+
+    if not isinstance(body, dict) or not isinstance(body.get(API_KEY), dict):
+        raise ValueError(f"{page_number}페이지 API 응답 구조 오류")
+
+    payload = body[API_KEY]
+    result = payload.get("RESULT")
+
+    if not isinstance(result, dict) or result.get("CODE") != "INFO-000":
+        code = result.get("CODE") if isinstance(result, dict) else None
+        raise ValueError(f"{page_number}페이지 API 오류: {code}")
+
+    try:
+        total = int(payload["list_total_count"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{page_number}페이지 전체 건수 오류") from error
+
+    rows = payload.get("row")
+
+    if not isinstance(rows, list):
+        raise ValueError(f"{page_number}페이지 row 형식 오류")
+
+    expected = min(
+        PAGE_SIZE,
+        total - (page_number - 1) * PAGE_SIZE,
+    )
+
+    if expected <= 0 or len(rows) != expected:
+        raise ValueError(f"{page_number}페이지 행 수 불일치: 예상 {expected}, 실제 {len(rows)}")
+
+    dates = []
+
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"{page_number}페이지 거래 행 형식 오류")
+
+        try:
+            raw = str(row["CTRT_DAY"]).replace("-", "")
+            day = date.fromisoformat(f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}")
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"{page_number}페이지 계약일 오류") from error
+
+        dates.append(day)
+
+    if any(a < b for a, b in zip(dates, dates[1:], strict=False)):
+        raise ValueError(f"{page_number}페이지 계약일 순서 역전")
+
+    return total, rows, dates
 
 
 def iter_complete_months(
     folder: Path,
     manifest: Mapping[str, Any],
 ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
-    """계약일 내림차순 원본에서 양쪽 경계가 확인된 달만 반환한다."""
+    """양쪽 경계가 확인된 계약월만 반환한다."""
 
     pages = []
 
     for name in manifest["files"]:
         match = PAGE_RE.fullmatch(name)
+
         if match is None:
             raise ValueError(f"예상하지 않은 원본 파일명: {name}")
+
         pages.append((int(match.group(1)), name))
 
     pages.sort()
 
     if not pages:
         raise ValueError("원본 페이지가 없다")
+
+    if pages[0][0] != 1:
+        raise ValueError(f"첫 페이지는 1이어야 한다: {pages[0][0]}")
 
     for (a, _), (b, _) in zip(pages, pages[1:], strict=False):
         if b != a + 1:
@@ -51,27 +136,19 @@ def iter_complete_months(
     current_rows = []
     seen_newer_month = False
 
-    for _, name in pages:
+    for page_number, name in pages:
         body = json.loads(read_file(folder, manifest, name))
-        payload = body[API_KEY]
 
-        if payload["RESULT"]["CODE"] != "INFO-000":
-            raise ValueError(f"{name}: 정상적인 API 응답이 아니다")
-
-        total = int(payload["list_total_count"])
+        total, rows, dates = parse_api_page(body, page_number)
 
         if expected_total is None:
             expected_total = total
         elif total != expected_total:
             raise ValueError("페이지 간 API 전체 건수가 다르다")
 
-        rows = payload["row"]
         raw_count += len(rows)
 
-        for row in rows:
-            value = str(row["CTRT_DAY"]).replace("-", "")
-            day = date.fromisoformat(f"{value[:4]}-{value[4:6]}-{value[6:8]}")
-
+        for row, day in zip(rows, dates, strict=True):
             if previous_date is not None and day > previous_date:
                 raise ValueError(f"{name}: 계약일 순서 역전")
 
@@ -82,8 +159,6 @@ def iter_complete_months(
                 current_month = month
 
             elif month != current_month:
-                # 더 오래된 월로 이동할 때 이전 월을 확정한다.
-                # 최초 월은 시작 경계를 확인하지 못했으므로 제외한다.
                 if seen_newer_month:
                     yield current_month, current_rows
 
@@ -96,7 +171,33 @@ def iter_complete_months(
     if raw_count != manifest["row_count"]:
         raise ValueError(f"manifest 행 수 불일치: {manifest['row_count']} != {raw_count}")
 
-    # 마지막 월은 더 이전 월이 등장하지 않았으므로 반환하지 않는다.
+    # 마지막 계약월은 과거 방향 경계가 확인되지
+    # 않았으므로 반환하지 않는다.
+
+
+def iter_requested_months(
+    folder: Path,
+    manifest: Mapping[str, Any],
+    start_month: str,
+    end_month: str,
+) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    """전체 원본을 검증하면서 요청한 완전한 월만 반환한다."""
+
+    expected = set(month_range(start_month, end_month))
+    observed: set[str] = set()
+
+    for month, rows in iter_complete_months(folder, manifest):
+        if month in expected:
+            if month in observed:
+                raise ValueError(f"중복 계약월: {month}")
+
+            observed.add(month)
+            yield month, rows
+
+    missing = sorted(expected - observed)
+
+    if missing:
+        raise MissingContractMonthsError(f"계약월 누락: {missing}")
 
 
 def inspect_snapshot(folder: Path) -> None:
