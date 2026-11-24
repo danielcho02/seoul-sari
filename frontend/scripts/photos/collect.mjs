@@ -12,8 +12,9 @@
 // --force로 다시 모으면 후보 순서가 바뀔 수 있어 그 동의 작은 사진·한 장 모음을 지운다(번호가 어긋나지 않게).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { arg, commons, dongs, fileInfoQuery, outsideRepo, plainText, sameName, sleep, sparql } from './common.mjs'
-import { circleFor, inside, locationOf } from './geo.mjs'
+import { arg, dongs, outsideRepo, plainText, sameName, sparql } from './common.mjs'
+import { categoryFiles, fileInfo, geoFiles } from './collect-commons.mjs'
+import { inside, locationOf } from './geo.mjs'
 import { licenceVerdict } from './license.mjs'
 import { authorOf, fileTitle } from './safe.mjs'
 
@@ -28,7 +29,6 @@ const PHOTO = /\.(jpe?g|png|webp|tiff?)$/i
 const RATIO = 16 / 10
 const MIN_CROP_WIDTH = 960
 const croppable = (w, h) => Math.min(w, h * RATIO) >= MIN_CROP_WIDTH
-const MAX_CATEGORY_FILES = 2000
 const PRIORITY = { manual: 0, 'wikidata-p18': 1, 'commons-category': 2, 'commons-geo': 3, 'commons-search': 4 }
 
 async function wikidataDongs() {
@@ -51,42 +51,6 @@ async function wikidataDongs() {
   }))
   writeFileSync(cache, JSON.stringify(items, null, 1))
   return items
-}
-
-// 분류의 파일을 500개씩 끝까지 받는다(상한을 넘으면 truncated로 알린다).
-async function categoryFiles(cat) {
-  const titles = []
-  let cont = {}
-  do {
-    const res = await commons({ action: 'query', list: 'categorymembers', cmtitle: `Category:${cat}`, cmtype: 'file', cmlimit: '500', ...cont })
-    titles.push(...(res.query?.categorymembers ?? []).map((m) => m.title))
-    cont = res.continue?.cmcontinue ? { cmcontinue: res.continue.cmcontinue } : {}
-    await sleep(150)
-  } while (cont.cmcontinue && titles.length < MAX_CATEGORY_FILES)
-  return { titles, truncated: Boolean(cont.cmcontinue) }
-}
-
-async function geoFiles(geometry) {
-  const { lat, lng, radius } = circleFor(geometry)
-  const res = await commons({ action: 'query', list: 'geosearch', gscoord: `${lat}|${lng}`, gsradius: String(radius), gsnamespace: '6', gslimit: '500' })
-  const all = res.query?.geosearch ?? []
-  return { titles: all.filter((h) => inside([h.lon, h.lat], geometry)).map((h) => h.title), capped: all.length === 500 }
-}
-
-// 파일 정보(라이선스·저작자·크기·판)를 50개씩 묻는다.
-async function fileInfo(titles) {
-  const pages = []
-  for (let i = 0; i < titles.length; i += 50) {
-    const res = await commons(fileInfoQuery(titles.slice(i, i + 50)))
-    // 한 번에 다 오지 않았으면(좌표·파일 정보가 잘림) 빠진 정보로 판정하지 않고 멈춘다.
-    if (res.continue) throw new Error(`파일 정보가 한 번에 다 오지 않음(continue: ${Object.keys(res.continue).join(',')})`)
-    const asked = new Map()
-    for (const n of res.query?.normalized ?? []) asked.set(n.to, n.from)
-    for (const r of res.query?.redirects ?? []) asked.set(r.to, asked.get(r.from) ?? r.from)
-    pages.push(...(res.query?.pages ?? []).map((p) => ({ ...p, asked: asked.get(p.title) ?? p.title })))
-    await sleep(150)
-  }
-  return pages
 }
 
 function toCandidate(page, sources) {
@@ -183,5 +147,4 @@ for (const d of targets) {
   rmSync(join(out, 'sheets', `${d.adm_cd10}.jpg`), { force: true })
   writeFileSync(file, JSON.stringify(record, null, 1))
   console.log(`${d.name}: 후보 ${candidates.length} (wikidata ${items.length}, 경계 안 ${geo.titles.length}${geo.capped ? '+' : ''})`)
-  await sleep(150)
 }
