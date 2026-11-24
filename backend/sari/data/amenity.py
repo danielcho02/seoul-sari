@@ -22,6 +22,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import psycopg
@@ -390,6 +391,7 @@ def _load(
     manifest, files = read_snapshot(snapshot_dir)
     if manifest["source"] != source:
         raise ValueError(f"스냅샷 출처 {manifest['source']!r}가 {source!r}가 아니다")
+    base_date = date.fromisoformat(manifest["base_date"])
     rows, dropped = [], Counter()
     for raw in files.values():
         part, part_dropped = parse(raw)
@@ -456,7 +458,7 @@ def _load(
         if table == "amenity":
             _check_first_amenity_load(previous, incoming, dropped, parsed, allow_empty_category)
         plan = plan_unit_replacements(previous, incoming)
-        params = {"source": source, "units": plan.replace, "base_date": manifest["base_date"]}
+        params = {"source": source, "units": plan.replace, "base_date": base_date}
         # 보류 단위의 행은 쓰지 않는다. 지우기·넣기 모두 남은 s3_stage만 본다.
         conn.execute("DELETE FROM s3_stage WHERE NOT (unit = ANY(%(units)s))", params)
         conn.execute(target["delete"], params)

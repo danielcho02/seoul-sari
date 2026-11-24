@@ -48,7 +48,7 @@ def prepare_one(
     base_date: str,
 ):
     # 기준일은 원본 파일의 실제 기준일을 사용한다.
-    date.fromisoformat(base_date)
+    base_date = date.fromisoformat(base_date).isoformat()
 
     raw = path.read_bytes()
     total = count_csv_rows(raw)
@@ -88,7 +88,7 @@ def prepare_one(
         if (
             manifest.get("source") != source
             or manifest.get("source_url") != source_url
-            or manifest.get("base_date") != base_date
+            or date.fromisoformat(manifest["base_date"]).isoformat() != base_date
             or manifest.get("collected") != collected.isoformat()
             or manifest.get("row_count") != total
             or set(saved) != {"source.csv"}

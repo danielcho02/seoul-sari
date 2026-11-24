@@ -10,6 +10,7 @@ from sari.data.rent_clean import API_KEY
 from sari.data.rent_source import (
     iter_complete_months,
     iter_requested_months,
+    parse_api_page,
 )
 from sari.data.snapshot import (
     read_manifest,
@@ -97,6 +98,21 @@ def test_rejects_invalid_date_used_as_month_boundary(tmp_path):
 
     with pytest.raises(ValueError, match="1페이지 계약일 오류"):
         list(iter_month_pages(folder, read_manifest(folder)))
+
+
+@pytest.mark.parametrize("total", [True, 1.0, 1.7, "1.7", None])
+def test_api_page_rejects_non_integer_total(total):
+    body = json.loads(make_page(["20261120"], 1))
+    body[API_KEY]["list_total_count"] = total
+    with pytest.raises(ValueError, match="전체 건수 오류"):
+        parse_api_page(body, 1)
+
+
+def test_api_page_accepts_decimal_integer_string():
+    body = json.loads(make_page(["20261120"], 1))
+    body[API_KEY]["list_total_count"] = "1"
+    total, _, _ = parse_api_page(body, 1)
+    assert total == 1
 
 
 def test_rejects_short_pages(tmp_path):
