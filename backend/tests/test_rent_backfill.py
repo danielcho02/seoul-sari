@@ -3,6 +3,7 @@
 import json
 from datetime import date
 from http.client import IncompleteRead
+from unittest.mock import Mock
 
 import pytest
 
@@ -427,6 +428,21 @@ def test_http_requires_explicit_opt_in(monkeypatch):
         rent_collect.fetch_page("fake-key", 1)
 
 
+def test_https_redirect_stops_without_a_second_request(monkeypatch):
+    monkeypatch.setattr(rent_collect, "API_HOST", "https://openapi.seoul.go.kr")
+    monkeypatch.delenv("SARI_ALLOW_INSECURE_SEOUL_API", raising=False)
+    redirect = Mock(code=302, msg="Found")
+    redirect.info.return_value = {"location": "http://openapi.seoul.go.kr:8088/"}
+    transport = Mock(side_effect=[redirect])
+    monkeypatch.setattr(rent_collect.urllib.request.AbstractHTTPHandler, "do_open", transport)
+
+    with pytest.raises(RuntimeError, match="1페이지 HTTP 오류: 302") as caught:
+        rent_collect.fetch_page("fake-key", 1)
+
+    transport.assert_called_once()
+    assert "fake-key" not in str(caught.value)
+
+
 def test_incomplete_read_retries(monkeypatch, pages):
     """응답 본문 읽기 실패 이후 정상 응답이면 재시도 성공."""
     monkeypatch.setenv(
@@ -469,8 +485,8 @@ def test_incomplete_read_retries(monkeypatch, pages):
             return pages[1][0]
 
     monkeypatch.setattr(
-        rent_collect.urllib.request,
-        "urlopen",
+        rent_collect._OPENER,
+        "open",
         lambda *args, **kwargs: Response(),
     )
 

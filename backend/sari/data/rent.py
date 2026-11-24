@@ -325,6 +325,7 @@ class ContractStageResult:
     rows: int
     replaced: list[str]
     report: CleanReport
+    source_consistency: str | None = None  # 기존 스냅샷은 원본 일관성 검증 방식을 기록하지 않았다.
 
 
 def stage_rent_contracts(
@@ -369,10 +370,12 @@ def stage_rent_contracts(
                 months.report,
             )
 
+    consistency = manifest.get("source_consistency")
     return ContractStageResult(
         rows=months.rows,
         replaced=months.replaced,
         report=months.report,
+        source_consistency=consistency if isinstance(consistency, str) else None,
     )
 
 
@@ -576,6 +579,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.snapshot,
             )
             print("계약 데이터 적재 완료")
+            print("원본 일관성 (source_consistency):", result.source_consistency or "미기록")
             print("정제·적재 행 수:", result.rows)
             print("적재 계약월:", result.replaced)
             print("중복 제거:", result.report.duplicate)
