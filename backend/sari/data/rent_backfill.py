@@ -2,11 +2,16 @@
 
 import argparse
 import calendar
+import errno
 import hashlib
 import json
 import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from uuid import uuid4
 
 from sari.data.rent_clean import clean_rows
 from sari.data.rent_collect import fetch_page
@@ -37,12 +42,35 @@ def parse_page(raw: bytes, page: int) -> tuple[int, list[date]]:
     return total, dates
 
 
+@contextmanager
+def _work_lock(work: Path) -> Iterator[None]:
+    """같은 기간의 작업 폴더를 옮기거나 쓰는 동안 잠근다. 프로세스 종료 시 OS가 해제한다."""
+    work.parent.mkdir(parents=True, exist_ok=True)
+    with work.with_suffix(".lock").open("a+b") as lock:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            raise RuntimeError(f"같은 기간의 백필이 이미 실행 중이다: {work}") from error
+        yield
+
+
 def collect(
     start_month: str,
     end_month: str,
     max_pages: int,
     root: Path,
-):
+    *,
+    restart: bool = False,
+) -> None:
     required = months_between(start_month, end_month)
 
     if not 1 <= max_pages <= 3500:
@@ -56,11 +84,21 @@ def collect(
     work = root / "raw" / ".rent-backfill-work" / source
     final = root / "raw" / source / collected
 
-    if final.exists():
-        raise FileExistsError(f"이미 확정된 스냅샷: {final}")
+    with _work_lock(work):
+        if final.exists():
+            raise FileExistsError(f"이미 확정된 스냅샷: {final}")
 
-    work.mkdir(parents=True, exist_ok=True)
+        if restart and work.exists():
+            archive = root / "raw" / ".rent-backfill-abandoned" / source / uuid4().hex
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            work.rename(archive)
+            print("이전 백필 작업 보관 경로:", archive)
 
+        work.mkdir(exist_ok=True)
+        _collect_pages(required, max_pages, key, work, final)
+
+
+def _collect_pages(required: list[str], max_pages: int, key: str, work: Path, final: Path) -> None:
     # 이전 실행에서 남은 미완성 임시 파일 제거
     for part in work.glob("*.part"):
         part.unlink()
@@ -73,7 +111,7 @@ def collect(
 
         if live != cached_first.read_bytes():
             raise RuntimeError(
-                "수집 재개 전에 API 첫 페이지가 변경됐다. 기존 데이터와 혼합하지 않는다."
+                "수집 재개 전에 API 첫 페이지가 변경됐다. --restart로 처음부터 다시 수집하세요."
             )
 
         print("기존 첫 페이지 확인: 재개 가능")
@@ -159,7 +197,7 @@ def collect(
         )
 
     # 종료 월의 최신 방향 경계 확인
-    if newest is None or newest.strftime("%Y-%m") <= end_month:
+    if newest is None or newest.strftime("%Y-%m") <= required[-1]:
         raise ValueError("종료 월보다 최신 계약월이 없어 상한 경계를 확인하지 못했다")
 
     # 모든 페이지를 다시 조회해 처음 수집한 원본과 비교한다.
@@ -172,13 +210,15 @@ def collect(
         saved_name = f"page_{checked_page:06d}.json"
 
         if hashlib.sha256(current).hexdigest() != checksums[saved_name]:
-            raise RuntimeError(f"{checked_page}페이지 API 응답 변경: 스냅샷 확정 중단")
+            raise RuntimeError(
+                f"{checked_page}페이지 API 응답 변경: --restart로 처음부터 다시 수집하세요."
+            )
 
     manifest = {
-        "source": source,
+        "source": final.parent.name,
         "source_url": ("https://data.seoul.go.kr/dataList/OA-21276/S/1/datasetView.do"),
-        "base_date": collected,
-        "collected": collected,
+        "base_date": final.name,
+        "collected": final.name,
         "row_count": row_count,
         "files": checksums,
         "source_consistency": "two_pass_checked_not_atomic",
@@ -197,7 +237,7 @@ def collect(
     verified = read_manifest(work)
     actual = {}
 
-    for month, rows in iter_requested_months(work, verified, start_month, end_month):
+    for month, rows in iter_requested_months(work, verified, required[0], required[-1]):
         first = date.fromisoformat(f"{month}-01")
 
         last = date(
@@ -241,19 +281,27 @@ def collect(
     print("DB 적재: 미실행")
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
 
     parser.add_argument("--start-month", required=True)
     parser.add_argument("--end-month", required=True)
     parser.add_argument("--max-pages", type=int, default=150)
     parser.add_argument("--root", type=Path, default=Path("data"))
+    parser.add_argument(
+        "--restart", action="store_true", help="이전 작업을 보관하고 첫 페이지부터 수집"
+    )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     collect(
         args.start_month,
         args.end_month,
         args.max_pages,
         args.root,
+        restart=args.restart,
     )
+
+
+if __name__ == "__main__":
+    main()

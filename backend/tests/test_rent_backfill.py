@@ -263,6 +263,56 @@ def test_changed_middle_server_page_rejects_completion(tmp_path, monkeypatch, pa
     assert calls[2] == 2
 
 
+@pytest.mark.parametrize(("changed", "day"), [(1, "20261120"), (2, "20261015")])
+def test_restart_archives_stale_work_and_collects_stable_source(
+    tmp_path, monkeypatch, pages, changed, day
+):
+    fetch = Mock(side_effect=lambda key, page: pages[page])
+    monkeypatch.setattr(rent_backfill, "fetch_page", fetch)
+    with pytest.raises(rent_backfill.IncompleteBackfillError):
+        rent_backfill.collect(START, END, 2, tmp_path)
+
+    pages[changed] = make_page(day, "9")
+    with pytest.raises(RuntimeError, match="--restart"):
+        rent_backfill.collect(START, END, 4, tmp_path)
+    work, final = paths(tmp_path)
+    previous = {p.name: p.read_bytes() for p in work.iterdir()}
+
+    fetch.reset_mock()
+    rent_backfill.main(
+        [
+            "--start-month",
+            START,
+            "--end-month",
+            END,
+            "--max-pages",
+            "4",
+            "--root",
+            str(tmp_path),
+            "--restart",
+        ]
+    )
+    assert [call.args[1] for call in fetch.call_args_list] == [1, 2, 3, 4, 1, 2, 3, 4]
+    assert (final / f"page_{changed:06d}.json").read_bytes() == pages[changed][0]
+    (archive,) = (tmp_path / "raw" / ".rent-backfill-abandoned" / SOURCE).iterdir()
+    assert {p.name: p.read_bytes() for p in archive.iterdir()} == previous
+
+    with pytest.raises(FileExistsError, match="이미 확정된 스냅샷"):
+        rent_backfill.collect(START, END, 4, tmp_path, restart=True)
+
+
+def test_restart_during_collection_leaves_active_work_in_place(tmp_path, monkeypatch, pages):
+    def fetch(key, page):
+        if page == 2:
+            with pytest.raises(RuntimeError, match="이미 실행 중"):
+                rent_backfill.collect(START, END, 4, tmp_path, restart=True)
+        return pages[page]
+
+    monkeypatch.setattr(rent_backfill, "fetch_page", fetch)
+    rent_backfill.collect(START, END, 4, tmp_path)
+    assert not (tmp_path / "raw" / ".rent-backfill-abandoned").exists()
+
+
 # -------------------------------------------------------
 # 3. 전체 페이지 재확인
 # -------------------------------------------------------

@@ -1,6 +1,7 @@
 """전월세 원본 백필 → 실제 PostgreSQL 계약 적재 통합 테스트."""
 
 import json
+import shutil
 from datetime import date
 from io import BytesIO
 
@@ -115,6 +116,33 @@ def test_incomplete_month_rolls_back(migrated_db, tmp_path):
         count = conn.execute("SELECT count(*) FROM rent_contract").fetchone()[0]
 
         assert count == 0
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        f"renamed/{SOURCE}/{COLLECTED}",
+        f"raw/seoul-rent/{COLLECTED}",
+        f"raw/{SOURCE}/2026-11-22",
+    ],
+)
+def test_renamed_snapshot_preserves_staged_contracts_and_units(migrated_db, tmp_path, relative):
+    folder = make_snapshot(tmp_path)
+    renamed = shutil.copytree(folder, tmp_path / relative)
+
+    with psycopg.connect(migrated_db) as conn:
+        stage_rent_contracts(conn, folder)
+        contracts = "SELECT * FROM rent_contract ORDER BY natural_key"
+        units = "SELECT * FROM load_unit ORDER BY source, unit"
+        before_contracts = conn.execute(contracts).fetchall()
+        before_units = conn.execute(units).fetchall()
+
+        with pytest.raises(RentLoadError) as caught:
+            stage_rent_contracts(conn, renamed)
+
+        assert caught.value.code == "snapshot_path"
+        assert conn.execute(contracts).fetchall() == before_contracts
+        assert conn.execute(units).fetchall() == before_units
 
 
 def test_corrupted_snapshot_rolls_back(migrated_db, tmp_path):

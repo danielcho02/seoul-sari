@@ -91,6 +91,14 @@ def test_request_only_old_month(tmp_path):
     assert [month for month, _ in staged] == ["2026-09"]
 
 
+def test_rejects_invalid_date_used_as_month_boundary(tmp_path):
+    data = make_page(["2026-11-20", "2026-10-15", "2026-09-15", "202608311"], 4)
+    folder = make_snapshot(tmp_path, {"page_000001.json": data}, 4)
+
+    with pytest.raises(ValueError, match="1페이지 계약일 오류"):
+        list(iter_month_pages(folder, read_manifest(folder)))
+
+
 def test_rejects_short_pages(tmp_path):
     """API 총건수 4000, 각 페이지 1건이면 거부."""
 

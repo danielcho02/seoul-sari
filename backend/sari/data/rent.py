@@ -340,6 +340,7 @@ def stage_rent_contracts(
     12개월 시세 통계가 아직 준비되지 않은 초기 백필 단계용.
     기존 load_rent()의 통계 재계산 동작은 변경하지 않는다.
     """
+    snapshot_dir = snapshot_dir.resolve()
     manifest = read_manifest(snapshot_dir)
     source = str(manifest.get("source", ""))
 
@@ -347,6 +348,19 @@ def stage_rent_contracts(
         raise RentLoadError(
             "unexpected_source",
             f"전월세 수집 스냅샷이 아니다: {source}",
+        )
+
+    # load_unit에 기록할 경로를 건물 적재기가 같은 원본으로 해석할 수 있어야 한다.
+    collected = manifest.get("collected", "")
+    try:
+        canonical_date = date.fromisoformat(collected).isoformat()
+    except (TypeError, ValueError) as error:
+        raise RentLoadError(
+            "snapshot_path", f"manifest 수집일이 잘못됐다: {collected!r}"
+        ) from error
+    if collected != canonical_date or snapshot_dir.parts[-3:] != ("raw", source, canonical_date):
+        raise RentLoadError(
+            "snapshot_path", f"스냅샷 경로는 raw/{source}/{canonical_date}여야 한다"
         )
 
     with conn.transaction():

@@ -1,6 +1,7 @@
 import contextlib
 import sys
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import psycopg
@@ -531,6 +532,25 @@ def test_legacy_bus_csv_without_type_column():
     assert dropped == {}
 
 
+@pytest.mark.parametrize(
+    ("id_header", "expected_ids", "bad_rows"),
+    [("노드 ID", ["100"], 1), ("NODE_ID", [], 2)],
+)
+def test_bus_csv_row_ending_at_y_coordinate(id_header, expected_ids, bad_rows):
+    raw = csv_bytes(
+        [id_header, *BUS_HEADER[1:]],
+        [
+            ["100", "01001", "정류소A", "126.98", "37.58"],
+            ["101", "01002", "정류소B", "127.00"],
+        ],
+    )
+
+    rows, dropped = parse_bus_stops(raw)
+
+    assert [row.source_id for row in rows] == expected_ids
+    assert dropped == {"bad_row": bad_rows}
+
+
 def test_current_bus_csv_rejects_blank_stop_type():
     """신형 NODE_ID CSV는 정류소 유형이 필수다."""
     header = ["NODE_ID", *BUS_HEADER[1:]]
@@ -662,6 +682,39 @@ def test_local_facilities_retry_after_bus_failure(tmp_path, monkeypatch):
     # 수정한 버스 파일은 정상 저장된다.
     assert bus_files["source.csv"] == bus_raw
     assert bus_manifest["source"] == BUS_FILE_SOURCE
+
+
+def test_local_facilities_retry_after_interrupted_snapshot_write(tmp_path, monkeypatch):
+    path = tmp_path / "sbiz.csv"
+    raw = sbiz_csv(_local_sbiz_rows())
+    path.write_bytes(raw)
+    target = tmp_path / "raw" / SBIZ_SOURCE / date.today().isoformat()
+    options = {
+        "root": tmp_path,
+        "path": path,
+        "source": SBIZ_SOURCE,
+        "source_url": SBIZ_URL,
+        "base_date": "2026-06-30",
+    }
+    write_text = Path.write_text
+
+    def interrupt_manifest_write(file, *args, **kwargs):
+        if file.name == "manifest.json":
+            assert file.with_name("source.csv").read_bytes() == raw
+            raise KeyboardInterrupt
+        return write_text(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", interrupt_manifest_write)
+        with pytest.raises(KeyboardInterrupt):
+            prepare_one(**options)
+
+    assert not target.exists()
+    assert prepare_one(**options) == target
+    manifest, files = read_snapshot(target)
+    assert manifest["row_count"] == len(_local_sbiz_rows())
+    assert files == {"source.csv": raw}
+    assert set(target.parent.iterdir()) == {target}
 
 
 def test_local_facilities_refuses_changed_existing_snapshot(

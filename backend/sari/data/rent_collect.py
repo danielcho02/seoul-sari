@@ -10,12 +10,12 @@ import os
 import time
 import urllib.error
 import urllib.request
-from datetime import date, datetime
+from datetime import date
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from sari.data.rent_clean import API_KEY, clean_rows
+from sari.data.rent_clean import API_KEY, clean_rows, parse_contract_date
 from sari.data.rent_source import parse_api_page
 from sari.data.snapshot import read_snapshot, write_snapshot
 
@@ -37,11 +37,6 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
-
-
-def contract_date(row: dict) -> date:
-    value = str(row["CTRT_DAY"]).replace("-", "")
-    return datetime.strptime(value, "%Y%m%d").date()
 
 
 def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
@@ -148,7 +143,7 @@ def collect_preview(page_count: int, root: Path):
         elif total != api_total:
             raise ValueError("수집 도중 API 전체 건수가 변경됐다. 이번 스냅샷을 저장하지 않는다.")
 
-        dates = [contract_date(row) for row in rows]
+        dates = [parse_contract_date(row) for row in rows]
 
         # 최신 계약일순 정렬이 유지되는지 검사한다.
         if any(a < b for a, b in zip(dates, dates[1:], strict=False)):
@@ -184,8 +179,8 @@ def collect_preview(page_count: int, root: Path):
     manifest, saved_files = read_snapshot(folder)
 
     # 여러 페이지에 걸친 신규 계약·중복 정제 검사
-    first = min(contract_date(row) for row in all_rows)
-    last = max(contract_date(row) for row in all_rows)
+    first = min(parse_contract_date(row) for row in all_rows)
+    last = max(parse_contract_date(row) for row in all_rows)
     cleaned, report = clean_rows(all_rows, first, last)
 
     print("\n===== 수집·저장 검증 결과 =====")
