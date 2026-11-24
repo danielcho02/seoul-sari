@@ -99,6 +99,38 @@ describe('BuildingList', () => {
     expect(buildingBasis).not.toHaveTextContent('동 기준')
   })
 
+  // 선언 줄이기(council 2026-11-23): "동 기준"은 값마다 남기되 알약이 아니라 값 옆 작은 글로 둔다(값 칸 <dd> 안, 스크린리더가 값과 함께 읽는다).
+  it('writes "동 기준" as small inline text inside the value cell, not as a pill tag', () => {
+    setup(success())
+    const dd = within(item('관악 스카이뷰')).getByText('통근', { selector: 'dt' }).nextElementSibling!
+    // 요소 자체의 글은 문구 그대로다(괄호는 CSS가 붙인다). 알약(.tag)이 아니다.
+    const note = within(dd as HTMLElement).getByText('동 기준')
+    expect(note).not.toHaveClass('tag')
+    expect(note).toHaveClass('basis-note')
+  })
+
+  // 이유 문장은 접어 둔다. 동 상세의 '근거'와 겹치지 않게 요약 글은 '추천 이유'다. 숫자는 필드와 맞아야 하니 문장 자체는 DOM에 남는다.
+  it('folds the reason sentence behind a 추천 이유 summary and opens it on click', async () => {
+    const state = success()
+    const { user } = setup(state)
+    const b = state.dongs[0].buildings.find((x) => x.name === '관악 청솔')!
+    const li = item('관악 청솔')
+    const reason = within(li).getByText(b.reason.text)
+    expect(reason).not.toBeVisible()
+    await user.click(within(li).getByText('추천 이유'))
+    expect(reason).toBeVisible()
+  })
+
+  it('gives same-name buildings different accessible reason labels by rank', () => {
+    const state = success()
+    const [first, second] = state.dongs[0].buildings
+    second.name = first.name
+    setup(state)
+
+    expect(screen.getByLabelText(`추천 이유: ${first.rank}위 ${first.name}`)).toHaveTextContent('추천 이유')
+    expect(screen.getByLabelText(`추천 이유: ${second.rank}위 ${second.name}`)).toHaveTextContent('추천 이유')
+  })
+
   it('puts the sample count next to the dong rent when the sample is small', () => {
     setup(success())
     const small = item('114-3')
@@ -112,7 +144,17 @@ describe('BuildingList', () => {
     expect(screen.getByText(/후보 건물이 원래 적어요/)).toBeInTheDocument()
     const funnel = screen.getByRole('list', { name: '후보가 줄어든 단계' })
     const steps = within(funnel).getAllByRole('listitem')
-    expect(steps.map((li) => li.textContent)).toEqual([expect.stringMatching(/후보 건물.*3.*여기서 5개 미만/), expect.stringMatching(/선호 면적.*3/), expect.stringMatching(/예산.*3/), expect.stringMatching(/건축연도.*3/), expect.stringMatching(/통근.*3/)])
+    // 모든 단계가 3이라 줄어든 곳이 없다. 첫 단계(모자라진 곳)만 남는다.
+    expect(steps.map((li) => li.textContent)).toEqual([expect.stringMatching(/후보 건물.*3.*여기서 5개 미만/)])
+  })
+
+  it('shows only the first step, the short step and steps whose count dropped', () => {
+    const state = success()
+    const funnel = { buildings: 10, area_band: 8, budget: 4, build_year: 4, commute: 3 }
+    const dongs = state.dongs.map((d) => (d.adm_cd10 === NANGOK ? { ...d, shortage_reason: 'FEW_IN_BUDGET' as const, funnel } : d))
+    setup({ ...state, dongs }, NANGOK)
+    const steps = within(screen.getByRole('list', { name: '후보가 줄어든 단계' })).getAllByRole('listitem')
+    expect(steps.map((li) => li.textContent)).toEqual(['후보 건물 10', '선호 면적 8', '예산 4 여기서 5개 미만', '통근 3'])
   })
 
   it('shows the empty case with its reason when no building is left', () => {
