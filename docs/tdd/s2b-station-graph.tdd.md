@@ -154,4 +154,4 @@
 - 수집기(범위 밖)로 `raw/seoul-station-master`, `raw/seoul-timetable`(역 × 평일 × 방향), `raw/seoul-metro-coords`, `raw/seoul-metro-intervals` 스냅샷을 만든다.
 - 15099316·15057802 실제 열 이름을 확인하고 `sources.py` 상수를 고친다.
 - `uv run python -m sari.commute.build <폴더...> --dong-walk`로 고립 역 0, 배차 없는 노선, 좌표 불일치, 못 찾은 역명 보고를 확인한다.
-- 정확도 평가(`docs/eval/commute-accuracy.md`, 보정 10쌍·시험 20쌍).
+- 정확도 점검(`docs/eval/commute-accuracy.md`, 내부 일관성 + 자기 보고 10쌍, 카카오맵 앱 대조 없음, plan S2).
