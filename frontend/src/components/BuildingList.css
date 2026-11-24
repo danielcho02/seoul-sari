@@ -1,5 +1,5 @@
 /* S6b 건물 후보 목록과 건물 핀. app.css보다 먼저 들어올 수 있어(App이 main.tsx의 app.css보다 먼저 불린다)
-   app.css 규칙을 덮는 곳은 클래스 둘로 쓴다(.tag.tag-basis, .stage-alert.buildings-alert, .pins.building-pins). */
+   app.css 규칙을 덮는 곳은 클래스 둘로 쓴다(.basis.building-basis, .stage-alert.buildings-alert, .pins.building-pins). */
 
 /* ── 건물 후보(S6b) ─────────────────────── */
 .buildings {
@@ -187,17 +187,28 @@
   background: var(--accent-soft);
 }
 
-.tag.tag-basis {
-  margin-left: 4px;
-  border: 1px solid var(--control);
-  background: none;
-  color: var(--text);
+/* "동 기준"은 값 옆 작은 글. 글 자체는 문구 그대로 두고 괄호만 CSS로 붙인다(색은 위 .building-facts small). */
+/* small 기본 크기(약 10.8px)는 모바일에서 너무 작다. "(동 / 기준)"처럼 갈리지 않게 한 덩어리로 줄을 바꾼다. */
+.basis-note {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
-.building-reason {
-  margin: 8px 0 0;
+.basis-note::before {
+  content: '(';
+}
+
+.basis-note::after {
+  content: ')';
+}
+
+/* 이유 문장: 동 상세의 .basis(접이식)를 카드 안 너비에 맞춘다. */
+.basis.building-basis {
+  margin: 4px 0 0;
+}
+
+.basis.building-basis p {
   font-size: 13px;
-  text-wrap: pretty;
 }
 
 /* 건물 핀: 동 핀(알약) 위 층의 번호 원. 고르면 강조색으로 채운다. */
