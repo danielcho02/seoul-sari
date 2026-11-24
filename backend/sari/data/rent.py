@@ -328,6 +328,22 @@ class ContractStageResult:
     source_consistency: str | None = None  # 기존 스냅샷은 원본 일관성 검증 방식을 기록하지 않았다.
 
 
+def _check_snapshot_path(folder: Path, source: str, manifest: Mapping[str, Any]) -> None:
+    # load_unit에 기록할 경로를 건물 적재기가 같은 원본으로 해석할 수 있어야 한다.
+    collected = manifest.get("collected", "")
+    try:
+        canonical_date = date.fromisoformat(collected).isoformat()
+    except (TypeError, ValueError) as error:
+        raise RentLoadError(
+            "snapshot_path", f"manifest 수집일이 잘못됐다: {collected!r}"
+        ) from error
+    expected = ("raw", source, canonical_date)
+    if collected != canonical_date or folder.resolve().parts[-3:] != expected:
+        raise RentLoadError(
+            "snapshot_path", f"스냅샷 경로는 raw/{source}/{canonical_date}여야 한다"
+        )
+
+
 def stage_rent_contracts(
     conn: psycopg.Connection,
     snapshot_dir: Path,
@@ -350,19 +366,7 @@ def stage_rent_contracts(
             f"전월세 수집 스냅샷이 아니다: {source}",
         )
 
-    # load_unit에 기록할 경로를 건물 적재기가 같은 원본으로 해석할 수 있어야 한다.
-    collected = manifest.get("collected", "")
-    try:
-        canonical_date = date.fromisoformat(collected).isoformat()
-    except (TypeError, ValueError) as error:
-        raise RentLoadError(
-            "snapshot_path", f"manifest 수집일이 잘못됐다: {collected!r}"
-        ) from error
-    if collected != canonical_date or snapshot_dir.parts[-3:] != ("raw", source, canonical_date):
-        raise RentLoadError(
-            "snapshot_path", f"스냅샷 경로는 raw/{source}/{canonical_date}여야 한다"
-        )
-
+    _check_snapshot_path(snapshot_dir, source, manifest)
     with conn.transaction():
         months = _load_months(
             conn,
@@ -413,6 +417,9 @@ def load_rent(
     RentHeldError(LoadHeldError)를 낸다.
     """
     manifest = read_manifest(snapshot_dir)
+    source = str(manifest.get("source", ""))
+    if _RAW_BACKFILL_RE.fullmatch(source):
+        _check_snapshot_path(snapshot_dir, source, manifest)
     with conn.transaction():
         months = _load_months(conn, snapshot_dir, manifest, include_blank_flag)
         _check_snapshot(manifest, months, max_invalid_share)

@@ -126,7 +126,10 @@ def test_incomplete_month_rolls_back(migrated_db, tmp_path):
         f"raw/{SOURCE}/2026-11-22",
     ],
 )
-def test_renamed_snapshot_preserves_staged_contracts_and_units(migrated_db, tmp_path, relative):
+@pytest.mark.parametrize("load", [stage_rent_contracts, rent.load_rent])
+def test_renamed_snapshot_preserves_staged_contracts_and_units(
+    migrated_db, tmp_path, relative, load
+):
     folder = make_snapshot(tmp_path)
     renamed = shutil.copytree(folder, tmp_path / relative)
 
@@ -138,7 +141,7 @@ def test_renamed_snapshot_preserves_staged_contracts_and_units(migrated_db, tmp_
         before_units = conn.execute(units).fetchall()
 
         with pytest.raises(RentLoadError) as caught:
-            stage_rent_contracts(conn, renamed)
+            load(conn, renamed)
 
         assert caught.value.code == "snapshot_path"
         assert conn.execute(contracts).fetchall() == before_contracts
