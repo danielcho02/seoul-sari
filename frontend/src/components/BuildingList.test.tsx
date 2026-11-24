@@ -121,6 +121,16 @@ describe('BuildingList', () => {
     expect(reason).toBeVisible()
   })
 
+  it('gives same-name buildings different accessible reason labels by rank', () => {
+    const state = success()
+    const [first, second] = state.dongs[0].buildings
+    second.name = first.name
+    setup(state)
+
+    expect(screen.getByLabelText(`추천 이유: ${first.rank}위 ${first.name}`)).toHaveTextContent('추천 이유')
+    expect(screen.getByLabelText(`추천 이유: ${second.rank}위 ${second.name}`)).toHaveTextContent('추천 이유')
+  })
+
   it('puts the sample count next to the dong rent when the sample is small', () => {
     setup(success())
     const small = item('114-3')
