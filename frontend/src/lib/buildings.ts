@@ -1,4 +1,4 @@
-import type { Basis, Building, BuildingType, ExpectedSource, Funnel, RentModelStatus, ShortageReason } from '../api/types'
+import type { Basis, BuildingType, ExpectedSource, Funnel, RentModelStatus, ShortageReason } from '../api/types'
 
 // S6b 건물 후보 화면 문구. 계약 값(영문 코드)을 화면 말로 바꾼다.
 
@@ -39,15 +39,6 @@ export const SHORTAGE: Record<ShortageReason, { step: keyof Funnel | null; text:
 
 export const RENT_MODEL_NOTES: Partial<Record<RentModelStatus, string>> = {
   unavailable: '예상 월세 모델을 읽지 못해 모든 예상 월세를 최근 중앙값으로 보여요.',
-}
-
-// 예상 월세는 이유 문장(recommend_buildings.reason_text)과 같은 단계를 보인다: 보증금 상한 이하에서 가장 높은 단계.
-// 같은 보증금이면 응답의 마지막 단계, 상한 이하 단계가 없으면 undefined.
-export function expectedStep(b: Pick<Building, 'expected'>, maxDeposit: number): Building['expected']['steps'][number] | undefined {
-  return b.expected.steps.reduce<Building['expected']['steps'][number] | undefined>(
-    (best, s) => (s.deposit <= maxDeposit && (!best || s.deposit >= best.deposit) ? s : best),
-    undefined,
-  )
 }
 
 export const won = (n: number, maximumFractionDigits?: number) =>

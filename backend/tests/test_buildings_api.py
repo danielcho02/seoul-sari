@@ -463,6 +463,7 @@ def test_without_an_s7a_export_expected_is_the_recent_median(api):
     assert got["expected"] == {
         "source": "recent_median",
         "steps": [{"deposit": 640.0, "rent": 44.0}],
+        "shown": {"deposit": 640.0, "rent": 44.0},
     }
 
 

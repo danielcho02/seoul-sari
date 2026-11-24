@@ -5,8 +5,7 @@ import type { ApiError, BuildingDong, BuildingMeta, BuildingRequest, RecommendBu
 export type BuildingsState =
   | { status: 'idle' }
   | { status: 'loading' }
-  // maxDeposit = 이 답을 낸 요청의 보증금 상한. 예상 월세 단계를 이유 문장과 같게 고른다.
-  | { status: 'success'; dongs: BuildingDong[]; meta: BuildingMeta; maxDeposit: number }
+  | { status: 'success'; dongs: BuildingDong[]; meta: BuildingMeta }
   | { status: 'error'; error: ApiError }
 
 interface Done {
@@ -50,7 +49,7 @@ export function useBuildings(recommend: RecommendBuildings, request: BuildingReq
       (res) =>
         settle(
           res.ok
-            ? { status: 'success', dongs: res.dongs, meta: res.meta, maxDeposit: sent.budget.max_deposit }
+            ? { status: 'success', dongs: res.dongs, meta: res.meta }
             : { status: 'error', error: res.error },
         ),
       // 클라이언트는 실패를 결과로 돌려준다. 여기 오는 것은 취소이거나 예상 밖 예외이고, 예외 메시지는 옮기지 않는다.

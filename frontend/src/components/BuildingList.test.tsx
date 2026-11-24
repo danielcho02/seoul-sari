@@ -16,7 +16,7 @@ const REQ: BuildingRequest = toBuildingRequest(AREA, [CHEONGNYONG, NANGOK], null
 function success(req: BuildingRequest = REQ): Extract<BuildingsState, { status: 'success' }> {
   const res = recommendBuildingsNow(req)
   if (!res.success) throw new Error('목업이 실패했다')
-  return { status: 'success', dongs: res.data.dongs, meta: res.meta, maxDeposit: req.budget.max_deposit }
+  return { status: 'success', dongs: res.data.dongs, meta: res.meta }
 }
 
 function setup(state: BuildingsState, admCd10 = CHEONGNYONG, selectedId: string | null = null) {
@@ -55,15 +55,17 @@ describe('BuildingList', () => {
     expect(li).toHaveTextContent(/최근 12개월 월세 중앙값/)
   })
 
-  // 이유 문장처럼 보증금 상한 이하 단계가 없으면 예상 월세 줄도 없다(PRD 5.5, council 2026-11-23).
-  it('shows the expected-rent step at or under the deposit cap, and hides the row when no step fits', () => {
+  // 예상 월세 줄은 서버가 고른 expected.shown을 그대로 보이고, null이면 줄이 없다(PRD 5.5, #95).
+  it('shows expected.shown as the expected-rent row, and hides the row when it is null', () => {
     const state = success()
-    const { unmount } = render(
-      <BuildingList state={{ ...state, maxDeposit: 1000 }} admCd10={CHEONGNYONG} selectedId={null} onSelect={vi.fn()} onRetry={vi.fn()} />,
-    )
-    expect(item('관악 청솔')).toHaveTextContent(/예상 월세월 [\d.]+만 \(보증금 1,000만\)/)
+    const building = state.dongs[0].buildings.find((b) => b.name === '관악 청솔')!
+    building.expected.shown = { deposit: 1000.25, rent: 60 }
+    const { unmount } = render(<BuildingList state={state} admCd10={CHEONGNYONG} selectedId={null} onSelect={vi.fn()} onRetry={vi.fn()} />)
+    const row = within(item('관악 청솔')).getByText('예상 월세', { selector: 'dt' }).nextElementSibling
+    expect(row).toHaveTextContent('월 60만 (보증금 1,000.3만) 학습 모델')
     unmount()
-    setup({ ...state, maxDeposit: 0 })
+    building.expected.shown = null
+    setup(state)
     expect(within(item('관악 청솔')).queryByText('예상 월세')).toBeNull()
   })
 
@@ -71,21 +73,6 @@ describe('BuildingList', () => {
     setup(success())
     const panel = screen.getByRole('list', { name: '건물 후보 목록' })
     for (const label of ['학습 모델', '기준선', '최근 중앙값']) expect(within(panel).getAllByText(new RegExp(label)).length).toBeGreaterThan(0)
-  })
-
-  it.each([
-    [1000, '월 65만 (보증금 500만)'],
-    [1001, '월 60만 (보증금 1,000.3만)'],
-  ] as const)('applies the cap %i before rounding and uses the last duplicate step', (cap, shown) => {
-    const state = success()
-    const building = state.dongs[0].buildings.find((b) => b.name === '관악 청솔')!
-    building.expected.steps = [
-      { deposit: 500, rent: 65 }, { deposit: 1000.04, rent: 59.8 },
-      { deposit: 1000.25, rent: 55 }, { deposit: 1000.25, rent: 60 },
-    ]
-    setup({ ...state, maxDeposit: cap })
-    const row = within(item('관악 청솔')).getByText('예상 월세', { selector: 'dt' }).nextElementSibling
-    expect(row).toHaveTextContent(shown)
   })
 
   it('marks dong-basis commute, station and amenities as "동 기준" in text, and building-basis ones not', () => {

@@ -1,4 +1,4 @@
-import { EXPECTED_SOURCE_LABELS, expectedStep, won } from '../lib/buildings'
+import { EXPECTED_SOURCE_LABELS, won } from '../lib/buildings'
 import { STATION_COORDS } from '../lib/stations'
 import { FACTORS } from '../lib/weights'
 import { DONGS, MOCK_META, type DongFixture } from './fixtures'
@@ -66,6 +66,8 @@ const guOf = (name: string) => name.split(' ')[0]
 
 interface Draft {
   building: Omit<Building, 'rank' | 'score' | 'breakdown' | 'reason'>
+  // 건물 보증금 p75(지어낸 값). 예상 월세 단계 상한에 쓴다(shownStep).
+  depositP75: number
   year: number | null
   stationScore: number | null
   amenityScore: number | null
@@ -85,6 +87,7 @@ function draft(dong: DongFixture, t: Template, i: number, band: AreaBand, legs: 
   const basis = t.located ? ('building' as const) : ('dong' as const)
   const [store, cafe, clinic] = dong.amenity
   return {
+    depositP75: roundTo(deposit * 1.5, 50),
     year: t.year,
     stationScore: t.located ? clamp(100 - walk * 6) : dong.stationScore,
     amenityScore: t.located && dong.amenityScore !== null ? clamp(dong.amenityScore + 5) : dong.amenityScore,
@@ -122,11 +125,24 @@ function recentOf(t: Template, i: number, rent: number, deposit: number): Buildi
 }
 
 // model·baseline은 보증금 단계 5개(전환율 5.5%로 월세를 낮춘다), recent_median은 최근 중앙값 한 단계.
+// shown은 요청의 보증금 상한을 알아야 해서 scored가 채운다.
 function expected(source: ExpectedSource, rent: number, deposit: number): Building['expected'] {
-  if (source === 'recent_median') return { source, steps: [{ deposit, rent }] }
+  if (source === 'recent_median') return { source, steps: [{ deposit, rent }], shown: null }
   const bump = source === 'baseline' ? 1 : 0
   const steps = [500, 1000, 2000, 3000, 5000].map((d) => ({ deposit: d, rent: Math.max(1, Math.round(rent + bump + ((deposit - d) * 5.5) / 100 / 12)) }))
-  return { source, steps }
+  return { source, steps, shown: null }
+}
+
+// sari.recommend_buildings.shown_step의 목업 거울(#95, PRD 5.5). 실제 값은 API가 정한다.
+const QUANTILE_SAMPLE = 5
+function shownStep(d: Draft, maxDeposit: number): Building['expected']['shown'] {
+  const { expected: e, recent } = d.building
+  const affordable = e.steps.filter((s) => s.deposit <= maxDeposit)
+  if (!affordable.length) return null
+  if (e.source === 'recent_median') return affordable[affordable.length - 1]
+  const q = recent.n >= QUANTILE_SAMPLE ? d.depositP75 : recent.median_deposit
+  const under = affordable.filter((s) => s.deposit <= q)
+  return under.length ? under[under.length - 1] : affordable[0]
 }
 
 const FUNNEL_REASONS: [keyof Funnel, ShortageReason][] = [
@@ -159,13 +175,14 @@ function scored(d: Draft, req: BuildingRequest, total: number): Omit<Building, '
   const b = d.building
   const breakdown = { cost: clamp(100 - (b.recent.median_rent - 30) * 2.5), commute: commuteScore(b.commute.minutes), station: d.stationScore, amenity: d.amenityScore }
   const score = Math.round(weighted(breakdown, req.weights, total) * 10) / 10
-  return { ...b, score, breakdown, reason: { text: reasonText(b, req.budget.max_deposit), source: 'template' } }
+  const withShown = { ...b, expected: { ...b.expected, shown: shownStep(d, req.budget.max_deposit) } }
+  return { ...withShown, score, breakdown, reason: { text: reasonText(withShown), source: 'template' } }
 }
 
-function reasonText(b: Draft['building'], maxDeposit: number): string {
+function reasonText(b: Draft['building']): string {
   const basis = b.commute.basis === 'dong' ? '(동 기준)' : ''
   const sample = b.recent.small_sample ? ` 최근 거래가 ${b.recent.n}건뿐이라 동 시세와 함께 보세요.` : ''
-  const step = expectedStep(b, maxDeposit)
+  const step = b.expected.shown
   const estimate = step && b.expected.source !== 'recent_median'
     ? `보증금 ${won(step.deposit, 1)}원이면 예상 월세는 ${won(step.rent)}원입니다(${EXPECTED_SOURCE_LABELS[b.expected.source]}). `
     : ''

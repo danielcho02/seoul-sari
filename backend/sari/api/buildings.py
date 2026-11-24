@@ -64,6 +64,7 @@ from sari.recommend_buildings import (
     reason_text,
     run_funnel,
     shortage_reason,
+    shown_step,
     unknown_dongs,
 )
 from sari.recommend_buildings import DongRent as DongRentFacts
@@ -165,6 +166,7 @@ def _building(
     walk = _walk_of(c, commute)
     station = commute.graph.stations[cm.nearest_station]
     source, steps = _expected(row, req.area_band, predictions)
+    shown = shown_step(source, steps, s, req.budget.max_deposit)
     return Building(
         rank=position,
         building_id=row.key,
@@ -188,6 +190,9 @@ def _building(
             source=source,
             # 패널도 보증금 원값으로 상한을 비교하고, 고른 뒤에만 반올림한다.
             steps=[ExpectedStep(deposit=d, rent=round(v, 1)) for d, v in steps],
+            shown=None
+            if shown is None
+            else ExpectedStep(deposit=shown[0], rent=round(shown[1], 1)),
         ),
         station=BuildingStation(
             id=station.id,
@@ -210,7 +215,7 @@ def _building(
             {k: round_or_none(r.breakdown[k]) for k in FACTORS}
         ),
         reason=Reason(
-            text=reason_text(r, station.name, dong_rent, (source, steps), req.budget.max_deposit),
+            text=reason_text(r, station.name, dong_rent, (source, shown)),
             source="template",
         ),
     )

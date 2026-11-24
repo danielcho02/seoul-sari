@@ -308,6 +308,11 @@ class Expected(BaseModel):
         "없어 최근 중앙값(단계 하나)"
     )
     steps: list[ExpectedStep] = Field(description="보증금 오름차순")
+    shown: ExpectedStep | None = Field(
+        description="이유 문장과 화면이 보이는 단계 하나(PRD 5.5). model·baseline은 "
+        "min(보증금 상한, 건물 보증금 p75(표본 5건 미만이면 p50)) 이하 가장 높은 단계, 없으면 "
+        "상한 이하 가장 낮은 단계. 상한이 모든 단계보다 낮으면 null"
+    )
 
 
 class BuildingStation(BaseModel):
