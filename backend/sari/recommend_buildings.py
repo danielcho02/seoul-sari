@@ -52,6 +52,7 @@ ShortageReason = Literal[
 
 MIN_CANDIDATES = 5  # plan S6b 수락 기준: 동마다 예산 안 후보 5개 이상. 모자라면 이유를 붙인다
 SMALL_SAMPLE = 10  # 건물 표본이 이보다 적으면 small_sample(동 시세와 나란히 본다, 설정값)
+QUANTILE_SAMPLE = 5  # 예상 월세 단계 상한(#95): 표본이 이보다 적으면 보증금 p75 대신 p50
 BUILDING_TYPES: dict[BuildingType, str] = {
     "apartment": "아파트",
     "officetel": "오피스텔",
@@ -82,6 +83,7 @@ class BandStats:
     rent_p50: float
     rent_p75: float
     deposit_p50: float
+    deposit_p75: float
     n: int
     latest_contract: date
     build_year: int | None
@@ -252,6 +254,27 @@ def rank_buildings(
     return sorted(ranked, key=lambda r: (-r.score, r.candidate.row.key))
 
 
+def shown_step(
+    source: ExpectedSource, steps: Sequence[tuple[float, float]], stats: BandStats, max_deposit: int
+) -> tuple[float, float] | None:
+    """이유 문장과 화면이 보이는 예상 월세 단계 하나(#95, PRD 5.5). steps는 보증금 오름차순.
+
+    model·baseline은 min(보증금 상한, 건물 보증금 p75) 이하에서 가장 높은 단계다. 거래된 적 없는
+    높은 보증금으로 외삽하지 않으려는 상한이고, 표본이 QUANTILE_SAMPLE건보다 적으면 p50을 쓴다.
+    그런 단계가 없으면 상한 이하에서 가장 낮은 단계(보증금이 낮은 원룸이 흔하다), 그것도 없으면
+    None.
+    recent_median은 단계 하나라 상한 이하면 그 단계다. 같은 보증금이면 응답의 마지막 단계.
+    """
+    affordable = [s for s in steps if s[0] <= max_deposit]
+    if not affordable:
+        return None
+    if source == "recent_median":
+        return affordable[-1]
+    q = stats.deposit_p75 if stats.n >= QUANTILE_SAMPLE else stats.deposit_p50
+    under = [s for s in affordable if s[0] <= q]
+    return under[-1] if under else affordable[0]
+
+
 _SCOPE = {"dong": "동", "gu": "구", "seoul": "서울"}
 _SCORE_NAME = {"station": "교통", "amenity": "생활편의"}
 _EXPECTED_NAME = {"model": "학습 모델", "baseline": "기준선(환산월세 중앙값)"}
@@ -261,8 +284,7 @@ def reason_text(
     r: RankedBuilding,
     station_name: str,
     dong_rent: DongRent | None,
-    expected: tuple[ExpectedSource, Sequence[tuple[float, float]]],
-    max_deposit: int,
+    expected: tuple[ExpectedSource, tuple[float, float] | None],
 ) -> str:
     """계산된 수치만으로 만든 문장. 수치 밖의 판단(좋다·싸다 등)은 넣지 않는다."""
     c = r.candidate
@@ -282,10 +304,9 @@ def reason_text(
                 f"표본이 {s.n}건뿐이라 {scope} 시세(월세 중앙값 {rent}만원,"
                 f" 보증금 {deposit}만원, {dong_rent.n}건)와 함께 보세요."
             )
-    source, steps = expected
-    affordable = [(d, rent) for d, rent in steps if d <= max_deposit]
-    if source in _EXPECTED_NAME and affordable:
-        deposit, rent = affordable[-1]
+    source, shown = expected  # shown = shown_step(...)
+    if source in _EXPECTED_NAME and shown is not None:
+        deposit, rent = shown
         # 패널의 Intl.NumberFormat처럼 보증금은 십진수 기준으로 반올림한다.
         shown_deposit = Decimal(str(deposit)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
         deposit_text = f"{shown_deposit:,f}".removesuffix(".0")
@@ -327,8 +348,8 @@ def reason_text(
 BUILDING_SQL = """
 SELECT bd.adm_cd10, b.building_key, b.display_name, b.housing_type, b.beop_cd10, b.san,
        b.main_no, b.sub_no, d.gu_name, m.beop_name, ST_Y(b.geom), ST_X(b.geom),
-       s.rent_p25, s.rent_p50, s.rent_p75, s.deposit_p50, s.n, s.latest_contract, s.build_year,
-       s.area_m2_p50,
+       s.rent_p25, s.rent_p50, s.rent_p75, s.deposit_p50, s.deposit_p75, s.n, s.latest_contract,
+       s.build_year, s.area_m2_p50,
        w.ids, w.mins, w.km, coalesce(sc.graph_sha256 = %(sha)s, false),
        sc.building_key IS NOT NULL, sc.amenity_score, sc.transit_score, sc.amenity_counts
 FROM building_dong bd
@@ -403,13 +424,13 @@ def fetch_building_rows(
     out: dict[str, list[BuildingRow]] = defaultdict(list)
     for row in conn.execute(BUILDING_SQL, params).fetchall():
         (adm, key, name, htype, beop, san, main_no, sub_no, gu, beop_name, lat, lng,
-         r25, r50, r75, d50, n, latest, build_year, area, ids, mins, km, fresh,
+         r25, r50, r75, d50, d75, n, latest, build_year, area, ids, mins, km, fresh,
          has_score, amenity, transit, counts) = row  # fmt: skip
         point = None if lat is None else (float(lat), float(lng))
         stats = None
         if n is not None:
-            stats = BandStats(float(r25), float(r50), float(r75), float(d50), n, latest,
-                              build_year, _float(area))  # fmt: skip
+            stats = BandStats(float(r25), float(r50), float(r75), float(d50), float(d75), n,
+                              latest, build_year, _float(area))  # fmt: skip
         walk = None
         usable = point is not None and ids and fresh and all(i in known_stations for i in ids)
         if usable and point is not None:

@@ -6,7 +6,6 @@ import {
   BUILDING_TYPE_LABELS,
   DONG_BASIS_LABEL,
   EXPECTED_SOURCE_LABELS,
-  expectedStep,
   FUNNEL_LABELS,
   isDongBasis,
   RENT_MODEL_NOTES,
@@ -58,7 +57,7 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
           </button>
         </div>
       )}
-      {state.status === 'success' && dong && <Candidates dong={dong} meta={state.meta} maxDeposit={state.maxDeposit} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
+      {state.status === 'success' && dong && <Candidates dong={dong} meta={state.meta} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
     </section>
   )
 }
@@ -89,13 +88,12 @@ function BuildingsError({ error, onRetry, onEditConditions }: { error: ApiError;
 interface CandidatesProps {
   dong: BuildingDong
   meta: BuildingMeta
-  maxDeposit: number
   selectedId: string | null
   missingPins?: ReadonlySet<string>
   onSelect: (buildingId: string) => void
 }
 
-function Candidates({ dong, meta, maxDeposit, selectedId, missingPins, onSelect }: CandidatesProps) {
+function Candidates({ dong, meta, selectedId, missingPins, onSelect }: CandidatesProps) {
   const note = RENT_MODEL_NOTES[meta.sources.rent_model_status]
   const list = useRef<HTMLUListElement>(null)
   // 지도 핀으로 고르면 그 행이 보이게 스크롤한다(움직임 줄이기면 바로).
@@ -116,7 +114,6 @@ function Candidates({ dong, meta, maxDeposit, selectedId, missingPins, onSelect 
               key={b.building_id}
               building={b}
               dong={dong}
-              maxDeposit={maxDeposit}
               selected={b.building_id === selectedId}
               noPin={!!missingPins?.has(b.building_id)}
               onSelect={onSelect}
@@ -151,13 +148,12 @@ function Shortage({ dong, minCandidates }: { dong: BuildingDong; minCandidates: 
 interface ItemProps {
   building: Building
   dong: BuildingDong
-  maxDeposit: number
   selected: boolean
   noPin: boolean
   onSelect: (buildingId: string) => void
 }
 
-function BuildingItem({ building: b, dong, maxDeposit, selected, noPin, onSelect }: ItemProps) {
+function BuildingItem({ building: b, dong, selected, noPin, onSelect }: ItemProps) {
   return (
     <li className={selected ? 'building is-selected' : 'building'} data-building={b.building_id}>
       <h4 className="building-name">
@@ -169,7 +165,7 @@ function BuildingItem({ building: b, dong, maxDeposit, selected, noPin, onSelect
         {BUILDING_TYPE_LABELS[b.type]} · {b.address}
         {noPin && <span className="tag">지도 핀 없음</span>}
       </p>
-      <Facts building={b} dong={dong} maxDeposit={maxDeposit} />
+      <Facts building={b} dong={dong} />
       <details className="basis building-basis">
         <summary aria-label={`추천 이유: ${b.rank}위 ${b.name}`}>추천 이유</summary>
         <p>{b.reason.text}</p>
@@ -180,21 +176,21 @@ function BuildingItem({ building: b, dong, maxDeposit, selected, noPin, onSelect
 
 const BasisTag = ({ basis }: { basis: Basis }) => (isDongBasis(basis) ? <small className="basis-note">{DONG_BASIS_LABEL}</small> : null)
 
-type FactsProps = { building: Building; dong: BuildingDong; maxDeposit: number }
+type FactsProps = { building: Building; dong: BuildingDong }
 
-function Facts({ building, dong, maxDeposit }: FactsProps) {
+function Facts({ building, dong }: FactsProps) {
   return (
     <dl className="building-facts">
-      <RentFacts building={building} dong={dong} maxDeposit={maxDeposit} />
+      <RentFacts building={building} dong={dong} />
       <PlaceFacts building={building} />
     </dl>
   )
 }
 
-// 값: 최근 실거래, (작은 표본이면) 동 시세, 예상 월세(보증금 상한 이하 가장 높은 단계)와 그 출처.
-function RentFacts({ building: b, dong, maxDeposit }: FactsProps) {
+// 값: 최근 실거래, (작은 표본이면) 동 시세, 예상 월세(서버가 고른 expected.shown, 이유 문장과 같은 단계)와 그 출처.
+function RentFacts({ building: b, dong }: FactsProps) {
   const { recent } = b
-  const step = expectedStep(b, maxDeposit)
+  const step = b.expected.shown
   return (
     <>
       <div>
