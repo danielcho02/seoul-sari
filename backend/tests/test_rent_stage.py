@@ -7,9 +7,9 @@ import psycopg
 import pytest
 
 from sari.data.buildings import _lot_kinds
-from sari.data.rent import RentLoadError, stage_rent_contracts
+from sari.data.rent import RentLoadError, iter_month_pages, stage_rent_contracts
 from sari.data.rent_clean import API_KEY, natural_key
-from sari.data.snapshot import write_snapshot
+from sari.data.snapshot import read_manifest, write_snapshot
 from tests.test_rent_clean import raw_row
 
 SOURCE = "seoul-rent-backfill-2026-09-2026-10"
@@ -23,20 +23,18 @@ def make_snapshot(tmp_path, *, include_older=True):
     if include_older:
         days.append("20260831")
 
-    files = {}
+    # 합성 데이터 전체를 정상적인 API 페이지 하나로 구성한다.
+    rows = [raw_row(CTRT_DAY=day) for day in days]
 
-    for page, day in enumerate(days, start=1):
-        row = raw_row(CTRT_DAY=day)
-
-        body = {
-            API_KEY: {
-                "RESULT": {"CODE": "INFO-000"},
-                "list_total_count": 2711776,
-                "row": [row],
-            }
+    body = {
+        API_KEY: {
+            "RESULT": {"CODE": "INFO-000"},
+            "list_total_count": len(rows),
+            "row": rows,
         }
+    }
 
-        files[f"page_{page:06d}.json"] = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    files = {"page_000001.json": json.dumps(body, ensure_ascii=False).encode("utf-8")}
 
     return write_snapshot(
         root=tmp_path,
@@ -45,8 +43,21 @@ def make_snapshot(tmp_path, *, include_older=True):
         files=files,
         source_url="https://data.seoul.go.kr/",
         base_date=COLLECTED.isoformat(),
-        row_count=len(days),
+        row_count=len(rows),
     )
+
+
+def test_backfill_fixture_has_valid_page_and_month_boundaries(tmp_path):
+    """테스트용 스냅샷도 실제 API 페이지 검증을 통과해야 한다."""
+    folder = make_snapshot(tmp_path)
+    manifest = read_manifest(folder)
+
+    months = list(iter_month_pages(folder, manifest))
+
+    assert [(month, len(rows)) for month, rows in months] == [
+        ("2026-10", 1),
+        ("2026-09", 1),
+    ]
 
 
 def test_real_db_load_and_reload_is_idempotent(migrated_db, tmp_path):
@@ -109,8 +120,7 @@ def test_corrupted_snapshot_rolls_back(migrated_db, tmp_path):
     folder = make_snapshot(tmp_path)
 
     # manifest 작성 이후 원본 변경
-    (folder / "page_000002.json").write_bytes(b"corrupted")
-
+    (folder / "page_000001.json").write_bytes(b"corrupted")
     with psycopg.connect(migrated_db) as conn:
         with pytest.raises(ValueError, match="sha256"):
             stage_rent_contracts(conn, folder)
