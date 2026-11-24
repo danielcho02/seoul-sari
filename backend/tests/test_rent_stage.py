@@ -132,6 +132,40 @@ def test_stage_cli_refuses_empty_monthly_snapshot_without_changing_db(
         assert [conn.execute(query).fetchall() for query in queries] == before
 
 
+@pytest.mark.parametrize("bad_total", [True, 1.9])
+def test_stage_refuses_non_integer_monthly_total_and_preserves_db(migrated_db, tmp_path, bad_total):
+    rows = [raw_row(CTRT_DAY="20260915"), raw_row(CTRT_DAY="20260916")]
+    good_page = api_page(rows)
+    bad_page = json.loads(api_page(rows[:1]))
+    bad_page[API_KEY]["list_total_count"] = bad_total
+
+    def snapshot(collected, page, rows):
+        return write_snapshot(
+            root=tmp_path,
+            source=rent.SOURCE,
+            collected=collected,
+            files={"2026-09_0001.json": page},
+            source_url="https://data.seoul.go.kr/",
+            base_date=collected.isoformat(),
+            row_count=rows,
+        )
+
+    good = snapshot(COLLECTED, good_page, 2)
+    bad = snapshot(date(2026, 11, 24), json.dumps(bad_page).encode("utf-8"), 1)
+    with psycopg.connect(migrated_db) as conn:
+        assert stage_rent_contracts(conn, good).rows == 2
+        contracts = "SELECT * FROM rent_contract ORDER BY natural_key"
+        units = "SELECT * FROM load_unit ORDER BY source, unit"
+        expected_contracts = conn.execute(contracts).fetchall()
+        expected_units = conn.execute(units).fetchall()
+
+        with pytest.raises(RentLoadError, match="list_total_count 형식 오류"):
+            stage_rent_contracts(conn, bad)
+
+        assert conn.execute(contracts).fetchall() == expected_contracts
+        assert conn.execute(units).fetchall() == expected_units
+
+
 def test_incomplete_month_rolls_back(migrated_db, tmp_path):
     folder = make_snapshot(
         tmp_path,
