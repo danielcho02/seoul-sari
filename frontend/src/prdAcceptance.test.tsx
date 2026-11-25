@@ -6,8 +6,7 @@ import guRaw from '../public/data/gu_20260701.geojson?raw'
 import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
 import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
-import type { Area, AreaMeta, AreaResult, Building, BuildingResult, RecommendAreas } from './api/types'
-import { expectedStep } from './lib/buildings'
+import type { Area, AreaMeta, AreaResult, BuildingResult, RecommendAreas } from './api/types'
 import { AMENITY_LABELS, budgetPercent, FALLBACK_LABELS } from './lib/format'
 
 // PRD 5장 완료 조건을 화면 통합으로 본다(#59). 규칙 문구는 docs/PRD.md가 이 describe 이름을 인용한다.
@@ -204,22 +203,9 @@ describe('PRD 5.5 근거 수치와 표시', () => {
     await within(detail).findByRole('list', { name: '건물 후보 목록' })
   })
 
-  // 패널의 예상 월세 = 이유 문장과 같은 단계: 사용자 보증금 상한 이하에서 가장 높은 단계(council 2026-11-23).
-  // backend/tests/test_reason_numbers.py의 _panel_step이 이 규칙의 파이썬 거울이다.
+  // 패널의 예상 월세 = 이유 문장과 같은 단계 = 응답의 expected.shown(PRD 5.5, #95).
+  // 단계를 고르는 규칙은 서버(sari.recommend_buildings.shown_step)가 정하고 backend/tests/test_reason_numbers.py가 묶는다.
   describe('expected rent step', () => {
-    const steps = [{ deposit: 3000, rent: 44.9 }, { deposit: 500, rent: 61.7 }, { deposit: 1000, rent: 56.8 }, { deposit: 5000, rent: 35.2 }]
-    const b = { recent: { median_deposit: 1200 }, expected: { source: 'model', steps } } as Building
-    it.each([
-      [3500, { deposit: 3000, rent: 44.9 }],
-      [1000, { deposit: 1000, rent: 56.8 }],
-      [50_000, { deposit: 5000, rent: 35.2 }],
-    ])('cap %i picks the highest step at or under it, whatever the step order', (cap, step) => {
-      expect(expectedStep(b, cap)).toEqual(step)
-    })
-    it('has no step when the cap is under every step, so the row is hidden like the sentence', () => {
-      expect(expectedStep(b, 499)).toBeUndefined()
-    })
-
     it.each([3500, 400])('shows matching mock card rows and reasons for a deposit cap of %i', async (cap) => {
       const { user, buildings } = setup()
       await search(user, cap)
@@ -238,14 +224,14 @@ describe('PRD 5.5 근거 수치와 표시', () => {
         expect(reason).not.toBeVisible()
         await user.click(card.getByLabelText(`추천 이유: ${candidate.rank}위 ${candidate.name}`))
         expect(reason).toBeVisible()
-        if (cap === 400 && source !== 'recent_median') {
+        const step = candidate.expected.shown
+        if (cap === 400 && source !== 'recent_median') expect(step).toBeNull()
+        if (!step) {
           expect(term).toBeNull()
           expect(reason).not.toHaveTextContent('예상 월세')
           continue
         }
-        const deposit = source === 'recent_median' ? candidate.recent.median_deposit : 3000
-        const step = candidate.expected.steps.find((s) => s.deposit === deposit)!
-        const amount = deposit.toLocaleString('ko-KR')
+        const amount = step.deposit.toLocaleString('ko-KR')
         expect(term).toBeVisible()
         expect(term!.nextElementSibling).toHaveTextContent(`월 ${step.rent}만 (보증금 ${amount}만) ${label}`)
         if (source === 'recent_median') expect(reason).not.toHaveTextContent('예상 월세')

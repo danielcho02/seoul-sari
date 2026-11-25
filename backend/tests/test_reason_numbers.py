@@ -6,7 +6,7 @@
 그 문장 조각으로 걷어낸다(표본 수 12건과 섞이지 않게). 동·역 이름 속 숫자(사당2동, 을지로3가)는
 이름의 일부라 규칙 (가)의 대상이 아니므로 수치를 뽑기 전에 이름을 먼저 걷어낸다. DB 없이 돈다.
 
-건물 이유는 학습 모델·기준선에 예산 안 단계가 있을 때만 예상 월세를 덧붙인다.
+건물 이유는 학습 모델·기준선에 보여 줄 단계(expected.shown)가 있을 때만 예상 월세를 덧붙인다.
 """
 
 import re
@@ -183,7 +183,7 @@ def test_area_reason_rounds_the_budget_share_half_to_even(share, percent):
 
 # ── 건물 추천 ──────────────────────────────────────────────
 
-# S7a 예상 월세 (보증금, 월세). 보증금 상한 3,500이면 이유 문장은 3,000 단계를 쓴다.
+# S7a 예상 월세 (보증금, 월세). 보증금 상한 3,500·p75 4,000이면 이유 문장은 3,000 단계를 쓴다.
 STEPS = ((500.0, 61.7), (1000.0, 56.8), (3000.0, 44.9), (5000.0, 35.2))
 MAX_DEPOSIT = 3500
 ADM = "1162059500"
@@ -221,10 +221,12 @@ def _building_case(
     max_deposit=MAX_DEPOSIT,
     prediction_source="model",
     steps=STEPS,
+    deposit_p50=300.0,
+    deposit_p75=4000.0,
 ):
     """오피스텔 하나. coords: none = 좌표 없음(동 기준), stale = 좌표만 있고 도보 없음(동 기준),
     building = 좌표와 도보가 있어 건물 기준. 기본은 표본 6건이라 동 시세를 나란히 적는다."""
-    stats = BandStats(53.5, 55.0, 58.5, 300.0, n, date(2026, 8, 3), 2016, 29.8)
+    stats = BandStats(53.5, 55.0, 58.5, deposit_p50, deposit_p75, n, date(2026, 8, 3), 2016, 29.8)
     walk = DongWalk(37.48, 126.95, (("S1", 6.2),), 0.55)
     basis = "building" if coords == "building" else "dong"
     row = BuildingRow(
@@ -327,8 +329,9 @@ def test_building_reason_numbers_come_from_fields(kwargs, constants, note):
     sample_patterns, sample_expected = _small_sample_sentence(b, dong)
     trip_patterns, trip_expected = _trip("station", b.station, b.commute)
 
-    # 이유 문장은 보증금 상한 이하 가장 높은 단계를 쓴다(응답 expected.steps 중 한 단계)
-    step = [s for s in b.expected.steps if s.deposit <= MAX_DEPOSIT][-1]
+    # 이유 문장은 응답 expected.shown 단계를 쓴다
+    step = b.expected.shown
+    assert step is not None
     expected = [
         ("recent.n", str(b.recent.n)),
         ("recent.median_rent", fmt_num(b.recent.median_rent)),
@@ -348,26 +351,57 @@ def test_building_reason_numbers_come_from_fields(kwargs, constants, note):
         assert "동 대표점" not in text
 
 
-def _panel_step(steps, max_deposit):
-    # frontend/src/lib/buildings.ts expectedStep의 거울:
-    # 보증금 상한 이하에서 가장 높은 단계, 없으면 None.
-    # prdAcceptance.test.tsx "expected rent step"이 묶는다(2026-11-23 council).
-    return max(
-        (s for s in reversed(steps) if s.deposit <= max_deposit),
-        key=lambda s: s.deposit,
-        default=None,
-    )
-
-
 @pytest.mark.parametrize("source", ["model", "baseline"])
-def test_building_reason_expected_rent_is_the_panel_expected_rent(source):
+def test_building_reason_expected_rent_is_the_shown_step(source):
     b, _ = _building_case(prediction_source=source)
     spoken = re.search(r"보증금 ([\d,.]+)만원이면 예상 월세는 ([\d,.]+)만원입니다", b.reason.text)
-    shown = _panel_step(b.expected.steps, MAX_DEPOSIT)
+    shown = b.expected.shown
 
     assert spoken
     assert shown is not None
     assert (spoken[1], spoken[2]) == (fmt_num(shown.deposit), fmt_num(shown.rent))
+
+
+# #95: limit = min(보증금 상한, 건물 보증금 p75(표본 5건 미만이면 p50)) 이하 가장 높은 단계.
+# 그런 단계가 없으면 가장 낮은 단계(상한 이하일 때), 상한이 모든 단계보다 낮으면 없음.
+ALL_STEPS = ((500.0, 61.7), (1000.0, 56.8), (2000.0, 50.1), (3000.0, 44.9), (5000.0, 35.2))
+
+
+@pytest.mark.parametrize("source", ["model", "baseline"])
+@pytest.mark.parametrize(
+    ("cap", "n", "p50", "p75", "deposit"),
+    [
+        (5000, 6, 300.0, 800.0, 500.0),
+        (3500, 6, 300.0, 2400.0, 2000.0),
+        (3500, 6, 300.0, 4000.0, 3000.0),
+        (1000, 6, 200.0, 300.0, 500.0),  # 상한 이하 단계는 있는데 p75 아래 단계가 없다
+        (3500, 6, 300.0, 2000.0, 2000.0),  # p75 = 단계("limit 이하"는 포함)
+        (3000, 6, 300.0, 4000.0, 3000.0),  # 상한 = 단계
+        (500, 6, 200.0, 300.0, 500.0),  # 상한 = 500(규칙 3의 max_deposit ≥ 500)
+        (3500, 4, 1200.0, 4000.0, 1000.0),  # 표본 5건 미만이면 p75 대신 p50
+        (3500, 5, 1200.0, 4000.0, 3000.0),
+        (400, 6, 300.0, 4000.0, None),  # 상한이 가장 낮은 단계보다 낮다
+    ],
+)
+def test_shown_step_is_capped_by_the_building_deposit_quantile(source, cap, n, p50, p75, deposit):
+    b, _ = _building_case(
+        max_deposit=cap,
+        n=n,
+        deposit_p50=p50,
+        deposit_p75=p75,
+        prediction_source=source,
+        steps=ALL_STEPS,
+    )
+    assert [(s.deposit, s.rent) for s in b.expected.steps] == list(ALL_STEPS)
+    if deposit is None:
+        assert b.expected.shown is None
+        assert "예상 월세" not in b.reason.text
+        return
+    rent = dict(ALL_STEPS)[deposit]
+    assert b.expected.shown is not None
+    assert (b.expected.shown.deposit, b.expected.shown.rent) == (deposit, rent)
+    sentence = f"보증금 {fmt_num(deposit)}만원이면 예상 월세는 {fmt_num(rent)}만원입니다"
+    assert sentence in b.reason.text
 
 
 @pytest.mark.parametrize("source", ["model", "baseline"])
@@ -382,7 +416,7 @@ def test_raw_deposit_cap_and_duplicate_steps(source, cap, step, sentence):
     steps = ((500, 65), (1000.04, 59.8), (1000.25, 55), (1000.25, 60))
     b, _ = _building_case(max_deposit=cap, prediction_source=source, steps=steps)
     assert [(s.deposit, s.rent) for s in b.expected.steps] == list(steps)
-    shown = _panel_step(b.expected.steps, cap)
+    shown = b.expected.shown
     assert shown is not None and (shown.deposit, shown.rent) == step
     assert sentence in b.reason.text
 
@@ -393,6 +427,7 @@ def test_building_reason_omits_expected_rent_below_first_step(source):
     b, _ = _building_case(max_deposit=cap, prediction_source=source)
     assert b.recent.median_deposit <= cap < min(step.deposit for step in b.expected.steps)
     assert b.expected.source == source
+    assert b.expected.shown is None
     assert "예상 월세" not in b.reason.text
 
 
@@ -401,4 +436,15 @@ def test_recent_median_step_is_available_without_an_expected_rent_sentence():
     assert b.expected.source == "recent_median"
     (step,) = b.expected.steps
     assert (step.deposit, step.rent) == (b.recent.median_deposit, b.recent.median_rent)
+    assert b.expected.shown == step
+    assert "예상 월세" not in b.reason.text
+
+
+def test_recent_median_step_above_the_deposit_cap_is_not_shown():
+    # 깔때기(in_budget)는 이 상태를 막지만 #95 규칙의 경계라 직접 고정한다.
+    b, _ = _building_case(prediction_source=None, max_deposit=200, deposit_p50=300.0)
+    assert b.expected.source == "recent_median"
+    (step,) = b.expected.steps
+    assert step.deposit == 300.0
+    assert b.expected.shown is None
     assert "예상 월세" not in b.reason.text
