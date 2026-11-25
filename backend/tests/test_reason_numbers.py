@@ -438,3 +438,13 @@ def test_recent_median_step_is_available_without_an_expected_rent_sentence():
     assert (step.deposit, step.rent) == (b.recent.median_deposit, b.recent.median_rent)
     assert b.expected.shown == step
     assert "예상 월세" not in b.reason.text
+
+
+def test_recent_median_step_above_the_deposit_cap_is_not_shown():
+    # 깔때기(in_budget)는 이 상태를 막지만 #95 규칙의 경계라 직접 고정한다.
+    b, _ = _building_case(prediction_source=None, max_deposit=200, deposit_p50=300.0)
+    assert b.expected.source == "recent_median"
+    (step,) = b.expected.steps
+    assert step.deposit == 300.0
+    assert b.expected.shown is None
+    assert "예상 월세" not in b.reason.text
