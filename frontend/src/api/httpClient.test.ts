@@ -300,6 +300,8 @@ describe('createHttpClient — buildings', () => {
     ...(['recent', 'station', 'commute', 'amenity', 'expected', 'reason', 'name'] as const).map((field) => [`a building without ${field}`, withBuilding((b) => ({ ...b, [field]: undefined }))] as [string, string]),
     ['a building whose stored location is not a number pair', withBuilding((b) => ({ ...b, location: { lat: '37.5', lng: 127 } }))],
     ['a building whose expected steps are not a list', withBuilding((b) => ({ ...b, expected: { source: 'model', steps: {} } }))],
+    ['a building whose expected.shown is malformed', withBuilding((b) => ({ ...b, expected: { ...(b.expected as object), shown: { deposit: 1000 } } }))],
+    ['a building without expected.shown', withBuilding((b) => ({ ...b, expected: { ...(b.expected as object), shown: undefined } }))],
     ['a dong whose funnel is missing a step', withDong((d) => ({ ...d, funnel: { buildings: 1 } }))],
     // 계약 밖 부족 사유·동 시세 모양은 그리다 멈추게 하므로 받지 않는다(santa 리뷰).
     ['a dong with an unknown shortage reason', withDong((d) => ({ ...d, shortage_reason: 'FEW_SOMETHING' }))],

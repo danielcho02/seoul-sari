@@ -272,7 +272,7 @@ function sparseBuildings(req: BuildingRequest): BuildingResponse {
         ...d,
         rent: i === 0 ? null : d.rent,
         commute: i === 0 ? null : d.commute,
-        buildings: d.buildings.map((b) => ({ ...b, area_m2: null, build_year: null, amenity: { ...b.amenity, counts: { ...b.amenity.counts, clinic: null } } })),
+        buildings: d.buildings.map((b) => ({ ...b, area_m2: null, build_year: null, expected: { ...b.expected, shown: null }, amenity: { ...b.amenity, counts: { ...b.amenity.counts, clinic: null } } })),
       })),
     },
     meta: {

@@ -983,7 +983,8 @@ S10b(후속)는 두 추천 API의 `weights`에 선택 항목 `safety`(기본 0)�
             "area_band": "le33", "area_m2": 24.5, "build_year": 2015,
             "recent": { "median_rent": 55, "median_deposit": 1000, "rent_p25": 50, "rent_p75": 60,
                         "n": 6, "latest_contract": "2026-08-12", "small_sample": true },
-            "expected": { "source": "recent_median", "steps": [{ "deposit": 1000, "rent": 55 }] },
+            "expected": { "source": "recent_median", "steps": [{ "deposit": 1000, "rent": 55 }],
+                          "shown": { "deposit": 1000, "rent": 55 } },
             "station": { "id": "…", "name": "낙성대", "lines": ["2"], "walk_min": 6, "distance_m": 380,
                          "far_from_station": false, "basis": "building" },
             "commute": { "minutes": 24, "transfers": 1, "mode": "subway", "basis": "building" },
@@ -1010,6 +1011,7 @@ S10b(후속)는 두 추천 API의 `weights`에 선택 항목 `safety`(기본 0)�
 - `commute.basis`·`station.basis`: 좌표가 저장된 건물(D1: OA-15818 아파트)은 `building_station_walk`로 새로 계산한 `building`, 나머지는 동 대표점 값인 `dong`이다. 화면은 `dong`을 "동 기준"으로 밝힌다. `location`은 저장된 좌표뿐이고, 없으면 프런트가 `address`로 브라우저에서 지오코딩해 표시만 한다(규칙 1).
 - `recent.small_sample`(표본 10건 미만)이면 같은 동의 `rent`(같은 유형·면적 구간의 S1b 동 시세)와 나란히 보여 준다.
 - `expected.source`: S7a 내보내기가 있으면 `model`·`baseline`(보증금 단계별), 없으면 `recent_median`(최근 중앙값 한 단계). `meta.sources.rent_model`이 어느 내보내기를 썼는지, `rent_model_status`(`ok`·`not_configured`·`unavailable`)가 설정은 있는데 읽지 못했는지를 밝힌다. 0 이하라 잘린 예측 단계(`extrapolated`)는 보여 주지 않는다.
+- `expected.shown`(#95): 이유 문장과 화면이 쓰는 단계 하나이고, `expected.steps`는 모든 단계를 그대로 보낸다. `model`·`baseline`은 `limit = min(보증금 상한, 그 건물 × 요청 면적 구간의 최근 12개월 보증금 p75)` 이하에서 가장 높은 단계다(표본 5건 미만이면 p75 대신 p50). 그런 단계가 없으면 상한 이하에서 가장 낮은 단계(500만원)이고, 상한이 모든 단계보다 낮으면(500만원 미만) `null`이다. `recent_median`은 단계 하나라 상한 이하면 그 단계, 아니면 `null`이다. 예: 상한 5,000·p75 800 → 500, 상한 3,500·p75 2,400 → 2,000, 상한 3,500·p75 4,000 → 3,000, 상한 1,000·p75 300 → 500, 상한 400 → `null`.
 - `score`·`breakdown`은 같은 요청의 모든 후보 건물 안 백분위의 가중합이다(S4와 같은 방식). 여러 대상 동에 걸친 건물(공유 법정동)은 동마다 나오지만 백분위에서는 같은 값을 한 번만 센다. `meta.candidates`는 동별 `candidates`의 합이다.
 
 `POST /v1/explanations`: 입력 `{"items": [{"id": "…", "facts": {"adm_cd10": "1111051500", "station_id": "…", "median_rent": 55, "commute_min": 34, "walk_min": 6, "budget_fit_share": 0.42}}]}`(항목 최대 10개), 출력 `{"items": [{"id": "…", "text": "…", "source": "llm" | "template"}]}`. `facts`에는 범위가 정해진 숫자와 알려진 코드 값만 들어간다.
@@ -1065,3 +1067,4 @@ S4·S5·S6b 수락 기준에서 쓰는 고정 입력이다. 목적지는 역 좌
 | 2026-11-23 | S10a·S10b 리뷰 반영. 원천 좌표계 판별 보류 기준, 페이지·ID 완전성, 오류율과 동일 개소 검증, 600m 경계 테스트, 안심 결측 시 요청 전체의 기본 중요도 적용과 API·화면 안내를 명시 | (이 PR) |
 | 2026-11-24 | 남은 작업 2인 분담(danielcho02·ysiyeon) 반영: 1장 규칙 6 시연 계정을 ysiyeon으로, 2장 담당자, 4장 S10a·S10b·S10c·D8 이슈 번호(#88·#93·#94·#87)와 마일스톤 M1~M3(시연 12-27), S7b·S9 보류. 리뷰 반영: 6장 D8 #87, 배포본 측정 담당 구분(계정이 필요한 측정 = ysiyeon, 공개 URL 측정 = danielcho02), 협업자 명단, D8 기한을 #87과 같은 12-01로 | (이 PR) |
 | 2026-11-24 | D8 결정(B, 외부 링크, #87) 기록: 0장 요약, 4장 S10c 결정 대기 해제, S10c 산출물·선행. S2 카카오맵 앱 대조를 하지 않기로 한 팀 확인(#12, council 4표) 반영: 1장 규칙 5, S2 정확도 점검(내부 일관성 + 자기 보고 10쌍, 외부 정확도는 K5), D6 마지막 줄, 8장 위험표. PRD 6장·8장 문구를 맞춤. 리뷰 반영: 같은 판단을 S9에 적용(1장 규칙 5, S9 수락 기준), S8a 순환 평가 한계를 D6에 맞춤, 0장 D8 문장, `docs/tdd` S2 남은 일 두 줄, S2·PRD 8장의 K5 문구를 kpi-protocol 3.3(판정 없이 보고)에 맞춤, D8 근거 문단의 PRD 6장 인용을 결정 전 문구로 표시 | (이 PR) |
+| 2026-11-24 | 부록 A 건물 응답에 `expected.shown`(#95)을 더함: 이유 문장과 화면이 쓰는 단계 하나, `limit = min(보증금 상한, 건물 × 면적 구간 보증금 p75(5건 미만이면 p50))` 이하 가장 높은 단계, 없으면 가장 낮은 단계, 상한이 모든 단계보다 낮으면 `null`. `expected.steps`는 그대로 | (이 PR) |
