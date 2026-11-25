@@ -188,7 +188,7 @@ def _building(
         ),
         expected=Expected(
             source=source,
-            # 패널도 보증금 원값으로 상한을 비교하고, 고른 뒤에만 반올림한다.
+            # shown_step이 보증금 원값으로 상한을 비교해 고르고, 응답에 넣을 때만 반올림한다.
             steps=[ExpectedStep(deposit=d, rent=round(v, 1)) for d, v in steps],
             shown=None
             if shown is None

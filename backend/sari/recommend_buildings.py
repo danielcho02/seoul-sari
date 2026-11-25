@@ -263,7 +263,9 @@ def shown_step(
     높은 보증금으로 외삽하지 않으려는 상한이고, 표본이 QUANTILE_SAMPLE건보다 적으면 p50을 쓴다.
     그런 단계가 없으면 상한 이하에서 가장 낮은 단계(보증금이 낮은 원룸이 흔하다), 그것도 없으면
     None.
-    recent_median은 단계 하나라 상한 이하면 그 단계다. 같은 보증금이면 응답의 마지막 단계.
+    recent_median은 단계 하나라 상한 이하면 그 단계다.
+    같은 보증금 단계가 여럿이면 "가장 높은 단계"와 recent_median은 마지막 것,
+    "가장 낮은 단계"는 첫 것이다.
     """
     affordable = [s for s in steps if s[0] <= max_deposit]
     if not affordable:
