@@ -188,7 +188,7 @@ def _building(
         ),
         expected=Expected(
             source=source,
-            # shown_step이 보증금 원값으로 상한을 비교해 고르고, 응답에 넣을 때만 반올림한다.
+            # 보증금은 shown_step이 비교한 값 그대로 보내고, 월세만 여기서 반올림한다.
             steps=[ExpectedStep(deposit=d, rent=round(v, 1)) for d, v in steps],
             shown=None
             if shown is None
