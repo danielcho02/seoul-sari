@@ -52,12 +52,14 @@ def seeded_dsn():
     from sari.db.migrate import apply_migrations
 
     dsn = _create_database()
-    with psycopg.connect(dsn) as conn:
-        apply_migrations(conn)
-        fx.seed(conn)
-        bx.seed_buildings(conn)
-    yield dsn
-    _drop_database(dsn)
+    try:
+        with psycopg.connect(dsn) as conn:
+            apply_migrations(conn)
+            fx.seed(conn)
+            bx.seed_buildings(conn)
+        yield dsn
+    finally:
+        _drop_database(dsn)
 
 
 @pytest.fixture(scope="module")
@@ -150,7 +152,7 @@ def test_counts_equal_the_buildings_api_for_the_same_request(seeded_dsn, monkeyp
             assert [d.reason for d in dongs] == [d["shortage_reason"] for d in res]
             assert persona.id == name
     finally:
-        app.dependency_overrides.clear()
+        app.dependency_overrides.pop(get_commute_store, None)
 
 
 def test_main_prints_each_dong_and_the_total(seeded_dsn, monkeypatch, capsys):
@@ -163,3 +165,18 @@ def test_main_prints_each_dong_and_the_total(seeded_dsn, monkeypatch, capsys):
     assert "P1 관악구 서원동 1162064500: 후보 5개" in out
     assert "P3 종로구 사직동 1111053000: 후보 0개 (FEW_BUILDINGS)" in out
     assert "8/9곳에서 후보 5개 이상" in out
+
+
+def test_main_fails_with_one_line_when_the_db_is_not_configured(monkeypatch, capsys):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("PGHOST", raising=False)
+
+    assert bc.main() == 1
+    assert "측정 실패: DATABASE_URL" in capsys.readouterr().err
+
+
+def test_main_fails_when_no_dong_is_ranked(monkeypatch, capsys):
+    monkeypatch.setattr(bc, "_measure_all", lambda: (0, 0))
+
+    assert bc.main() == 1
+    assert "상위 동이 0곳" in capsys.readouterr().err
