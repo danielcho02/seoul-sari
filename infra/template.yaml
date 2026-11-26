@@ -133,7 +133,7 @@ Resources:
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.api.main.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       VpcConfig:
@@ -182,7 +182,7 @@ Resources:
   MigrateFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.db.migrate.handler
       Timeout: 120
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
@@ -267,7 +267,7 @@ Resources:
   LoadFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.jobs.load_handler.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       MemorySize: !Ref LoaderMemorySize
@@ -315,7 +315,7 @@ Resources:
   CollectFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.jobs.collect_handler.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       Timeout: 900

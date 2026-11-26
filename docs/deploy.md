@@ -30,6 +30,7 @@ aws sts get-caller-identity
 ```bash
 cd infra
 env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
+python prepare_lambda_source.py
 sam build
 sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
 ```
@@ -199,3 +200,38 @@ aws lambda invoke --function-name <CollectFunctionName> --cli-binary-format raw-
 ## 비용 메모
 
 S0 스택은 요청이 없으면 거의 0원이다(Lambda·HTTP API·S3·CloudFront 모두 사용량 과금). RDS가 들어오는 S1a부터 상시 과금이 생긴다(`docs/plan.md` 8장). 수집·적재 부분은 CloudWatch 알람 3개(개당 월 약 $0.10)와 S3 보관 용량 정도다.
+
+
+## 7. Windows PowerShell에서 SAM 빌드
+
+프로젝트 루트에서 실행한다.
+
+```powershell
+uv venv --python 3.12 --seed .\infra\.venv
+.\infra\.venv\Scripts\Activate.ps1
+
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
+python .\infra\prepare_lambda_source.py
+
+Push-Location .\infra
+sam build --no-cached
+Pop-Location
+
+deactivate
+```
+
+기존 `.aws-sam/build.toml`을 읽는 중 UnicodeDecodeError가
+발생하면, 해당 파일을 백업한 뒤 다시 빌드한다.
+
+```powershell
+# infra 폴더에서 실행
+Rename-Item .\.aws-sam\build.toml `
+    "build.toml.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+
+sam build --no-cached
+```
+
+SAM 빌드에는 원본 데이터가 포함되지 않아야 하며,
+빌드 결과물의 `data/` 폴더 포함 여부를 확인한다.
