@@ -8,13 +8,13 @@ import random
 from typing import Any
 
 from sari.eval import protocol
-from sari.eval.baselines import BASELINES
+from sari.eval.baselines import AUX_BASELINES, BASELINES
 from sari.eval.fare import FareConfig
 from sari.eval.kpi import Outcome, PersonaResult, summarize
-from sari.eval.participant_kpi import analyze
-from sari.eval.participants import Participant, expected_order
+from sari.eval.participant_kpi import Validity, analyze
+from sari.eval.participants import TOOLS, Candidate, Participant, expected_order
 from sari.eval.personas import Persona
-from sari.eval.protocol import Settings
+from sari.eval.protocol import N_CANDIDATES, TASK_LIMIT_MIN, Settings
 
 EXAMPLE_SEED = 20261103  # docs/eval/kpi-report.example.md를 만든 시드
 N_PERSONAS = 100
@@ -50,7 +50,7 @@ def _outcome(rng: random.Random, cost: float, minutes: float) -> Outcome:
 
 
 def synthetic_results(seed: int, n: int = N_PERSONAS) -> list[PersonaResult]:
-    """페르소나 n명 × (엔진 + 기준선 4개)의 가짜 결과. 빈 추천도 일부 섞는다."""
+    """페르소나 n명 × (엔진 + 기준선 6개)와 상위 5 목록의 가짜 결과. 빈 추천·빈 목록도 섞는다."""
     rng = random.Random(seed)  # noqa: S311 - 재현 가능한 합성 데이터(암호 용도 아님)
     results = []
     for i in range(n):
@@ -65,13 +65,20 @@ def synthetic_results(seed: int, n: int = N_PERSONAS) -> list[PersonaResult]:
             if rng.random() < 0.05
             else _outcome(rng, base_cost + rng.gauss(1, 4), base_min + rng.gauss(-6, 6))
         }
-        for b in BASELINES:
+        for b in (*BASELINES, *AUX_BASELINES):
             arms[b] = (
                 None
                 if rng.random() < 0.08
                 else _outcome(rng, base_cost + rng.gauss(0, 5), base_min + rng.gauss(0, 8))
             )
-        results.append(PersonaResult(persona, arms))
+        top = {
+            key: tuple(
+                _outcome(rng, base_cost + rng.gauss(dc, 5), base_min + rng.gauss(dm, 8))
+                for _ in range(rng.choice((0, 3, 5, 5, 5)))
+            )
+            for key, dc, dm in (("engine", 1, -6), ("rent", -4, 6), ("commute", 4, -10))
+        }
+        results.append(PersonaResult(persona, arms, top))
     return results
 
 
@@ -83,28 +90,46 @@ def synthetic_summary(seed: int) -> dict[str, Any]:
     return summary
 
 
+def _task_run(
+    rng: random.Random, minutes: float
+) -> tuple[float, bool, tuple[Candidate | None, ...], tuple[bool | None, ...]]:
+    """한 도구의 가짜 과제 기록. 15분을 넘으면 미완료(15분)이고 뒤 칸 일부를 비운다."""
+    done = minutes <= TASK_LIMIT_MIN
+    picked = N_CANDIDATES if done else rng.randint(0, N_CANDIDATES - 1)
+    candidates = tuple(
+        ("합성구", f"합성{i}동") if i <= picked else None for i in range(1, N_CANDIDATES + 1)
+    )
+    judged = tuple(None if c is None else rng.random() < 0.85 for c in candidates)
+    return (minutes if done else TASK_LIMIT_MIN), done, candidates, judged
+
+
 def synthetic_participants(seed: int, n: int = N_PARTICIPANTS) -> tuple[Participant, ...]:
     """번호대로 순서를 돈 가짜 참가자 n명. 마지막 한 명은 집 정보를 비운다."""
     rng = random.Random(seed)  # noqa: S311 - 재현 가능한 합성 데이터(암호 용도 아님)
     people = []
     for i in range(1, n + 1):
         pid = f"P{i:02d}"
-        b = round(rng.uniform(5, 15), 1)
+        b = round(rng.uniform(3, 9), 1)
+        a_minutes, a_done, a_cands, a_self = _task_run(rng, round(b + abs(rng.gauss(5, 4)), 1))
+        b_minutes, b_done, b_cands, b_self = _task_run(rng, b)
         has_home = i < n
         people.append(
             Participant(
                 id=pid,
                 order=expected_order(pid),
-                a_minutes=round(max(1.0, b + rng.gauss(6, 5)), 1),
-                b_minutes=b,
-                a_choice_dong="합성동",
-                b_choice_dong="합성동",
+                a_minutes=a_minutes,
+                b_minutes=b_minutes,
+                a_completed=a_done,
+                b_completed=b_done,
+                a_candidates=a_cands,
+                b_candidates=b_cands,
+                a_self=a_self,
+                b_self=b_self,
                 a_satisfaction=rng.randint(2, 4),
                 b_satisfaction=rng.randint(3, 5),
                 sus=tuple(
                     rng.randint(3, 5) if q % 2 == 0 else rng.randint(1, 3) for q in range(10)
                 ),
-                judged=(rng.random() < 0.75, rng.random() < 0.8, rng.random() < 0.7, True),
                 home_gu="합성구" if has_home else None,
                 home_dong="합성동" if has_home else None,
                 commute_station="합성역" if has_home else None,
@@ -125,11 +150,31 @@ def synthetic_model_minutes(people: tuple[Participant, ...], seed: int) -> dict[
     }
 
 
+def synthetic_validity(people: tuple[Participant, ...], seed: int) -> Validity:
+    """가짜 판정 스크립트 결과(참가자 판정과 대체로 같고 가끔 다르다). DB를 읽지 않는다."""
+    rng = random.Random(seed + 2)  # noqa: S311 - 재현 가능한 합성 데이터(암호 용도 아님)
+    return {
+        p.id: {
+            t: tuple(
+                None if j is None else (j if rng.random() < 0.9 else not j)
+                for j in getattr(p, f"{t}_self")
+            )
+            for t in TOOLS
+        }
+        for p in people
+    }
+
+
+SYNTHETIC_VALID_DONGS = {"T1": 23, "T2": 31}  # 가짜 과제별 유효 동 수(모두 5곳 이상)
+
+
 def synthetic_analysis(seed: int) -> dict[str, Any]:
     people = synthetic_participants(seed)
     return analyze(
         people,
         synthetic_model_minutes(people, seed),
+        validity=synthetic_validity(people, seed),
+        valid_dongs=SYNTHETIC_VALID_DONGS,
         n_boot=N_BOOT,
         seed=protocol.BOOT_SEED,
         satisfaction_min=SATISFACTION_MIN,

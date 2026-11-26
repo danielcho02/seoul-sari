@@ -431,6 +431,12 @@ def test_a_summary_from_before_the_audit_fields_still_renders(summary, analysis)
     assert "기준선 ④ 속도 ?km/h" in render(s, analysis, synthetic=True)
 
 
+def test_a_summary_without_the_auxiliary_tables_still_renders(summary, analysis):
+    s = {k: v for k, v in summary.items() if k not in ("aux_baselines", "top5")}
+
+    assert "#57 이전 실행" in render(s, analysis, synthetic=True)
+
+
 def test_cli_template_creates_missing_folders(tmp_path):
     out = tmp_path / "new" / "participants.csv"
 

@@ -1,5 +1,6 @@
-"""S8a 시뮬레이션 실행기: 페르소나 → 엔진 1위·기준선 4개 → KPI 1~3 → 요약·CSV/JSON·차트 명세.
-S8b 하위 명령: 참가자 원자료 검증, 보고서 렌더링(아래 "S8b" 절).
+"""S8a 시뮬레이션 실행기: 페르소나 → 엔진 1위·기준선 6개(헤드라인 ①~④, 보조 ⑤⑥)·상위 5 목록
+→ KPI 1·2·조건 충족률 → 요약·CSV/JSON·차트 명세.
+S8b 하위 명령: 참가자 원자료 검증, 보고서 렌더링(K2 판정 스크립트 포함, 아래 "S8b" 절).
 
 uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
     DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK는 API와 같다(읽기 전용 연결로만 읽는다).
@@ -38,21 +39,26 @@ from sari.eval.baselines import (
     cheapest_near_gu,
     cheapest_on_line,
     cheapest_within_commute_radius,
+    commute_sorted,
+    in_budget,
     nearest_in_budget,
+    rent_sorted,
 )
 from sari.eval.charts import THEMES, chart_specs, participant_chart_specs
 from sari.eval.fare import shortest_km_to
 from sari.eval.kpi import ARMS, Outcome, PersonaResult, outcome, summarize
-from sari.eval.participant_kpi import analyze
+from sari.eval.participant_kpi import Validity, analyze
 from sari.eval.participants import (
     COLUMNS,
+    TOOLS,
     Participant,
     ParticipantDataError,
     expected_order,
     load_participants,
+    task_of,
 )
 from sari.eval.personas import Budget, Persona, generate, resolve_destinations, seed_digest
-from sari.eval.protocol import Settings
+from sari.eval.protocol import TOP_N, Settings, Task
 from sari.eval.report import render
 from sari.eval.synthetic import synthetic_analysis, synthetic_summary
 from sari.recommend import (
@@ -162,15 +168,15 @@ def data_vintage(conn: psycopg.Connection) -> dict[str, Any]:
     }
 
 
-def engine_pick(
+def engine_ranking(
     facts: Mapping[str, AreaFacts],
     commutes: Mapping[str, CommuteResult],
     p: Persona,
     weights: Mapping[str, float],
-) -> str | None:
-    """API와 같은 하드 필터·가중합 순위의 1위. 하드 필터를 통과한 동이 없으면 None(실패)."""
+) -> list[str]:
+    """API와 같은 하드 필터·가중합 순위(1위가 엔진 팔). 통과한 동이 없으면 빈 목록(실패)."""
     candidates, _ = hard_filter(facts, commutes, p.max_commute_min, MIN_BUDGET_SHARE)
-    return rank(candidates, weights)[0].candidate.facts.adm_cd10 if candidates else None
+    return [r.candidate.facts.adm_cd10 for r in rank(candidates, weights)] if candidates else []
 
 
 def _line_dongs(world: World, station: str) -> set[str]:
@@ -198,12 +204,21 @@ def evaluate(
         if src.rate_pct is None:  # 엔진의 주거비 점수가 조용히 예산 비율만으로 바뀐다
             raise ValueError(f"엔진 전환율이 없다({p.area_band}). R-ONE 전환율을 먼저 적재한다")
         dest_gu = world.station_dong[p.station][0][:5]
+        # ⑤⑥·상위 5 목록은 통근 값이 있는 동만 본다(값 없는 동 하나로 검증용 실행이 멈추지 않게)
+        minutes = {c: r.minutes for c, r in batch.dongs.items() if math.isfinite(r.minutes)}
+        lists = {
+            "engine": engine_ranking(facts, batch.dongs, p, s.weights),
+            "rent": rent_sorted(p, facts, minutes),
+            "commute": commute_sorted(p, facts, minutes),
+        }
         picks = {
-            "engine": engine_pick(facts, batch.dongs, p, s.weights),
+            "engine": next(iter(lists["engine"]), None),
             "B1": nearest_in_budget(p, facts, points),
             "B2": cheapest_near_gu(facts, world.gu_neighbors[dest_gu]),
             "B3": cheapest_on_line(p, facts, _line_dongs(world, p.station)),
             "B4": cheapest_within_commute_radius(p, facts, points),
+            "B5": next(iter(lists["rent"]), None),
+            "B6": next(iter(lists["commute"]), None),
         }
         km = shortest_km_to(world.graph, p.station)
         arms: dict[str, Outcome | None] = {}
@@ -215,7 +230,15 @@ def evaluate(
                 arms[arm] = None
             else:
                 arms[arm] = outcome(code, p, rent, batch.dongs[code], km, s)
-        results.append(PersonaResult(p, arms))
+        top = {
+            key: tuple(
+                outcome(code, p, rent, batch.dongs[code], km, s)
+                for code in codes[:TOP_N]
+                if (rent := facts[code].rent) is not None  # 세 목록 모두 시세가 있는 동만 담는다
+            )
+            for key, codes in lists.items()
+        }
+        results.append(PersonaResult(p, arms, top))
     return results
 
 
@@ -386,6 +409,63 @@ def participant_model_minutes(
     return out
 
 
+def candidate_validity(
+    conn: psycopg.Connection,
+    data: CommuteData,
+    people: Sequence[Participant],
+    tasks: Mapping[str, Task],
+) -> tuple[Validity, dict[str, int]]:
+    """K2 판정 스크립트(#56 2행). 과제마다 유효 동 = 그 동의 보증금·월세 중앙값이 둘 다 예산 안
+    (시뮬레이션과 같은 값, 표본이 적으면 구·서울 대체값)이고 통근 모델 ≤ 최대 통근인 동.
+
+    참가자가 고른 후보는 (구, 행정동) 이름으로 찾고 그 도구로 푼 과제(순서 번호)로 판정한다.
+    이름이 2026-07-01 기준 행정동에 없으면 멈춘다(원자료를 고친다). 과제별 유효 동 수도 돌려준다
+    (#56 3행: 5곳 미만이면 그 과제를 K2에서 뺀다). 판정 결과는 메모리에서 집계에만 쓴다.
+    """
+    codes = {(gu, dong): code for gu, dong, code in conn.execute(_DONG_NAMES)}
+    unknown = sorted(
+        {
+            p.id
+            for p in people
+            for t in TOOLS
+            for c in getattr(p, f"{t}_candidates")
+            if c is not None and c not in codes
+        }
+    )
+    if unknown:
+        raise ValueError(
+            f"후보 구·행정동 이름이 adm_dong(2026-07-01 기준)에 없는 참가자: {unknown}"
+        )
+    valid: dict[str, set[str]] = {}
+    for name, task in tasks.items():
+        try:
+            station = resolve_destinations(data.graph, [task.station or ""])[0]
+        except ValueError as err:
+            raise ValueError(f"과제 {name}의 목적지 역({task.station}): {err}") from None
+        facts, _ = fetch_area_facts(
+            conn, task.area_band, ALL_HOUSING_TYPES, task.max_deposit, task.max_rent
+        )
+        commutes = commute_minutes(data.graph, station.lat, station.lng, data.dongs).dongs
+        valid[name] = {
+            code
+            for code, f in facts.items()
+            if in_budget(f.rent, task)
+            and code in commutes
+            and commutes[code].minutes <= task.max_commute_min
+        }
+    validity = {
+        p.id: {
+            t: tuple(
+                None if c is None else codes[c] in valid[task_of(p.order, t)]
+                for c in getattr(p, f"{t}_candidates")
+            )
+            for t in TOOLS
+        }
+        for p in people
+    }
+    return validity, {name: len(v) for name, v in valid.items()}
+
+
 def _load_checked(path: Path) -> tuple[Participant, ...]:
     try:
         return load_participants(path)
@@ -393,11 +473,19 @@ def _load_checked(path: Path) -> tuple[Participant, ...]:
         raise SystemExit(str(err)) from None
 
 
-def _model_minutes(people: Sequence[Participant]) -> dict[str, float | None]:
+def _participant_inputs(
+    people: Sequence[Participant],
+) -> tuple[dict[str, float | None], Validity | None, dict[str, int] | None]:
+    """통근 모델 값(K5)과 K2 판정 스크립트 결과. 과제 목적지 역이 하나라도 미정이면 K2 스크립트
+    판정은 None(보류)이고, 집·통근을 적은 참가자도 없으면 DB를 열지 않는다."""
+    reported = any(p.commute_minutes is not None for p in people)
+    judge = all(task.station is not None for task in protocol.TASKS.values())
+    if not reported and not judge:
+        return {}, None, None
     if "DATABASE_URL" not in os.environ:
         raise SystemExit(
-            "참가자가 집·통근을 적어 통근 모델 값이 필요하다: DATABASE_URL(·SARI_COMMUTE_GRAPH·"
-            "SARI_DONG_WALK)을 API와 같게 둔다"
+            "참가자 통근 모델 값·K2 판정 스크립트에 DB가 필요하다: DATABASE_URL"
+            "(·SARI_COMMUTE_GRAPH·SARI_DONG_WALK)을 API와 같게 둔다"
         )
     graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
     walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
@@ -405,9 +493,13 @@ def _model_minutes(people: Sequence[Participant]) -> dict[str, float | None]:
         conn.read_only = True
         data = load_commute_data(graph_path, walk_path, rep_points(conn))
         try:
-            return participant_model_minutes(conn, data, people)
+            model = participant_model_minutes(conn, data, people) if reported else {}
+            if not judge:
+                return model, None, None
+            validity, valid_dongs = candidate_validity(conn, data, people, protocol.TASKS)
         except ValueError as err:
             raise SystemExit(str(err)) from None
+    return model, validity, valid_dongs
 
 
 def _report_main(argv: Sequence[str]) -> int:
@@ -435,10 +527,12 @@ def _report_main(argv: Sequence[str]) -> int:
         analysis = None
         if args.participants is not None:
             people = _load_checked(args.participants)
-            reported = any(p.commute_minutes is not None for p in people)
+            model, validity, valid_dongs = _participant_inputs(people)
             analysis = analyze(
                 people,
-                _model_minutes(people) if reported else {},
+                model,
+                validity=validity,
+                valid_dongs=valid_dongs,
                 n_boot=protocol.N_BOOT,
                 seed=protocol.BOOT_SEED,
                 satisfaction_min=protocol.SATISFACTION_MIN,

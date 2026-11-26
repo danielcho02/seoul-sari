@@ -12,7 +12,6 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from sari.eval.baselines import BASELINES, LABELS
-from sari.eval.kpi import CONDITIONS
 
 SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json"
 FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
@@ -40,11 +39,13 @@ THEMES = {
 Fmt = Callable[[float], str]
 
 
-def _row(name: str, stat: Mapping[str, Any], fmt: Fmt, scale: float = 1.0) -> dict | None:
-    """값이 없는 행(짝이 하나도 없음)은 0으로 그리지 않고 뺀다."""
-    if stat["mean"] is None:
+def _row(
+    name: str, stat: Mapping[str, Any] | None, fmt: Fmt, scale: float = 1.0, key: str = "mean"
+) -> dict | None:
+    """값이 없는 행(짝이 하나도 없음, 판정 보류)은 0으로 그리지 않고 뺀다. key = 점 추정값."""
+    if stat is None or stat[key] is None:
         return None
-    est = stat["mean"] * scale
+    est = stat[key] * scale
     lo, hi = (v * scale for v in stat["ci"])
     label = f"{fmt(est)} ({fmt(lo)}~{fmt(hi)})"
     return {"row": name, "estimate": est, "lo": lo, "hi": hi, "label": label}
@@ -157,7 +158,8 @@ def _pp(v: float) -> str:
 
 
 def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, dict[str, Any]]:
-    """기준 시나리오(R-ONE 고정 전환율)의 지배 비율과 KPI 1~3 차이(엔진 − 기준선) 차트 4개."""
+    """기준 시나리오(R-ONE 고정 전환율)의 지배 비율과 KPI 1·2·조건 충족률 차이(엔진 − 기준선①~④)
+    차트 4개. 보조 기준선 ⑤⑥은 보고서 표로만 낸다(판정 없음)."""
     t = THEMES[theme]
     rone = summary["rone"]
     n = summary["n_personas"]
@@ -174,7 +176,7 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
     return {
         "dominance": _spec(
             t,
-            "엔진 1위가 기준선보다 KPI 1~3 어느 것도 나쁘지 않은 페르소나 비율",
+            "엔진 1위가 기준선보다 KPI 1·2·조건 충족률 어느 것도 나쁘지 않은 페르소나 비율",
             sub + " · 빈 추천은 실패로 센다",
             "지배 비율",
             rows("dominance", _pct) + [_row("네 기준선 모두", rone["all"]["dominance"], _pct)],
@@ -184,9 +186,9 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
         ),
         "kpi1": _spec(
             t,
-            "KPI 1 월 실질 주거비 차이(엔진 − 기준선)",
+            "KPI 1 월 추정 주거비 차이(엔진 − 기준선)",
             sub + f" · 오른쪽 기준선은 허용 폭 +{margin}만원",
-            "월 실질 주거비 차이(만원, 음수면 엔진이 싸다)",
+            "월 추정 주거비 차이(만원, 음수면 엔진이 싸다)",
             rows("kpi1", _man) + [_row("가장 싼 기준선", rone["cheapest"]["kpi1"], _man)],
             [0, *([margin] if margin is not None else [])],
             zero_scale,
@@ -200,12 +202,12 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
             [0],
             zero_scale,
         ),
-        "kpi3": _spec(
+        "cond_rate": _spec(
             t,
-            "KPI 3 조건 충족률 차이(엔진 − 기준선)",
+            "조건 충족률 차이(엔진 − 기준선, 시뮬레이션 보조 지표)",
             sub + " · 통근 조건 제외(엔진 자신의 필터라서)",
             "조건 충족률 차이(%p, 양수면 엔진이 더 많이 충족)",
-            rows("kpi3", _pp, 100.0),
+            rows("cond_rate", _pp, 100.0),
             [0],
             zero_scale,
         ),
@@ -213,9 +215,7 @@ def chart_specs(summary: Mapping[str, Any], theme: str = "light") -> dict[str, d
 
 
 PARTICIPANT_TABLE = "보고서 3장 표"
-CONDITION_LABELS = dict(
-    zip(CONDITIONS, ("최대 보증금", "최대 월세", "최대 통근", "선호 면적"), strict=True)
-)
+TOOL_NAMES = {"b": "우리 서비스", "a": "기존 방식"}
 
 
 def _score(v: float) -> str:
@@ -229,27 +229,45 @@ def _sus(v: float) -> str:
 def participant_chart_specs(
     analysis: Mapping[str, Any], theme: str = "light"
 ) -> dict[str, dict[str, Any]]:
-    """참가자 분석(participant_kpi.analyze) 차트 4개: KPI 4 차이, 만족도, SUS, KPI 3 참가자 판정.
+    """참가자 분석(participant_kpi.analyze) 차트 4개: K1 단축률, K2 과제 성공률, 만족도, SUS.
 
-    기준값(X_s·X_sus)이 정해져 있으면 그 자리에 기준선을 긋고, 미정이면 긋지 않는다.
+    목표(K1 50%, K2 90%)와 기준값(X_s·X_sus)이 정해져 있으면 그 자리에 기준선을 긋고, 미정이면
+    긋지 않는다. K2 스크립트 판정이 보류면 그 행을 그리지 않는다.
     """
     t = THEMES[theme]
     sub = (
         f"참가자 {analysis['n']}명 · 점은 평균, 선은 부트스트랩 95% 신뢰구간 · 설명적 결과"
         " (참가자 수가 적어 구간이 넓다)"
     )
-    sat, sus = analysis["satisfaction"], analysis["sus"]
-    sat_min, sus_min = analysis["settings"]["satisfaction_min"], analysis["settings"]["sus_min"]
-    judged = analysis["kpi3_judged"]
+    st = analysis["settings"]
+    sat, sus, k2 = analysis["satisfaction"], analysis["sus"], analysis["k2"]
+    sat_min, sus_min = st["satisfaction_min"], st["sus_min"]
     return {
-        "kpi4": _spec(
+        "k1": _spec(
             t,
-            "KPI 4 탐색시간 차이(기존 방식 − 우리 서비스)",
-            sub,
-            "탐색시간 차이(분, 양수면 서비스가 빠르다)",
-            [_row("기존 − 서비스", analysis["kpi4"], _minutes)],
-            [0],
+            "K1 탐색 시간 단축률(1 − 서비스 시간 ÷ 기존 방식 시간)",
+            f"참가자 {analysis['n']}명 · 점은 참가자별 단축률의 중앙값, 선은 부트스트랩 95% 구간"
+            f"(부록) · 기준선은 목표 {st['k1_target']:.0%}",
+            "단축률 중앙값(양수면 서비스가 빠르다)",
+            [_row("단축률 중앙값", analysis["k1"]["reduction"], _pct, key="median")],
+            [0, st["k1_target"]],
             {"zero": True},
+            ".0%",
+            table=PARTICIPANT_TABLE,
+        ),
+        "k2": _spec(
+            t,
+            "K2 과제 성공률: 고른 후보 3곳 가운데 예산·통근 조건을 모두 맞는 비율",
+            sub + f" · 기준선은 서비스 목표 {st['k2_target']:.0%}",
+            "과제 성공률",
+            [
+                _row(f"{TOOL_NAMES[tool]}({who})", k2[key][tool], _pct)
+                for key, who in (("script", "스크립트 판정"), ("self", "참가자 판정"))
+                for tool in TOOL_NAMES
+            ],
+            [st["k2_target"]],
+            {"domain": [0, 1]},
+            ".0%",
             table=PARTICIPANT_TABLE,
         ),
         "satisfaction": _spec(
@@ -267,23 +285,12 @@ def participant_chart_specs(
         ),
         "sus": _spec(
             t,
-            "우리 서비스 SUS 점수",
+            "K4 우리 서비스 SUS 점수",
             sub + ("" if sus_min is None else f" · 기준선은 X_sus = {sus_min}"),
             "SUS 평균(0~100)",
             [_row("SUS", sus, _sus)],
             [] if sus_min is None else [sus_min],
             {"domain": [0, 100]},
-            table=PARTICIPANT_TABLE,
-        ),
-        "kpi3_judged": _spec(
-            t,
-            "KPI 3 참가자 판정: 서비스 1위가 조건에 맞다고 한 비율",
-            sub + " · 판정 없이 보고",
-            '"맞다" 비율',
-            [_row(CONDITION_LABELS[c], judged[c], _pct) for c in CONDITION_LABELS],
-            [],
-            {"domain": [0, 1]},
-            ".0%",
             table=PARTICIPANT_TABLE,
         ),
     }
