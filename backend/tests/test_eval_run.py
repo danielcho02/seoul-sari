@@ -599,3 +599,20 @@ def test_cli_report_stops_cleanly_on_an_unknown_home_dong(cli, tmp_path):
 
     with pytest.raises(SystemExit, match="P01"):
         run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", "r.md"])
+
+
+def test_candidate_validity_counts_a_commute_equal_to_the_limit_as_valid(seeded_dsn):
+    from sari.commute.calc import commute_minutes
+
+    st = resolve_destinations(GRAPH, ["서울대입구"])[0]
+    limit = commute_minutes(GRAPH, st.lat, st.lng, COMMUTE.dongs).dongs["1162059500"].minutes
+    people = [_person("P01", None, None, None, None)]  # 기존 방식(a) 첫 칸 = 청룡동
+
+    def first_slot(max_commute):
+        tasks = {t: _task("서울대입구", 100_000, 10_000, max_commute) for t in ("T1", "T2")}
+        with psycopg.connect(seeded_dsn) as conn:
+            validity, _ = run.candidate_validity(conn, COMMUTE, people, tasks)
+        return validity["P01"]["a"][0]
+
+    assert first_slot(limit) is True  # ≤ 최대 통근
+    assert first_slot(limit - 0.5) is False

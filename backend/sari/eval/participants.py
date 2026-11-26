@@ -242,6 +242,8 @@ def _parse_tool(row: _Row, t: str) -> Tool:
         row._bad(f"{t}_cand1~{N_CANDIDATES}", "같은 동을 두 번 고를 수 없다")
     if completed and len(picked) < N_CANDIDATES:
         row._bad(f"{t}_completed", f"완료(1)면 후보 {N_CANDIDATES}곳을 모두 적는다(못 고르면 0)")
+    if not completed and len(picked) == N_CANDIDATES:
+        row._bad(f"{t}_completed", f"후보 {N_CANDIDATES}곳을 다 골랐으면 완료(1)다")
     if not completed and minutes != TASK_LIMIT_MIN:
         row._bad(f"{t}_minutes", f"미완료(0)면 시간 제한 {TASK_LIMIT_MIN:g}분으로 적는다")
     satisfaction = row.integer(f"{t}_satisfaction", 1, 5)

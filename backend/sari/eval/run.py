@@ -382,6 +382,14 @@ def _claim_heldout(digest: str) -> None:
 _DONG_NAMES = "SELECT gu_name, dong_name, adm_cd10::text FROM adm_dong"
 
 
+def _dong_codes(conn: psycopg.Connection) -> dict[tuple[str | None, str | None], str]:
+    rows = [((gu, dong), code) for gu, dong, code in conn.execute(_DONG_NAMES)]
+    codes = dict(rows)
+    if len(codes) != len(rows):  # 같은 구·동 이름이 둘이면 어느 동인지 모른다
+        raise ValueError("adm_dong에 같은 (구, 행정동) 이름이 둘 이상 있다")
+    return codes
+
+
 def participant_model_minutes(
     conn: psycopg.Connection, data: CommuteData, people: Sequence[Participant]
 ) -> dict[str, float | None]:
@@ -392,7 +400,7 @@ def participant_model_minutes(
     "모델이 값을 내지 못한 참가자"로 센다. 오류·경고에 역 칸의 글을 옮겨 적지 않는다.
     """
     reported = [p for p in people if p.commute_minutes is not None]
-    codes = {(gu, dong): code for gu, dong, code in conn.execute(_DONG_NAMES)}
+    codes = _dong_codes(conn)
     unknown = sorted(p.id for p in reported if (p.home_gu, p.home_dong) not in codes)
     if unknown:
         raise ValueError(f"구·행정동 이름이 adm_dong(2026-07-01 기준)에 없는 참가자: {unknown}")
@@ -429,7 +437,7 @@ def candidate_validity(
     이름이 2026-07-01 기준 행정동에 없으면 멈춘다(원자료를 고친다). 과제별 유효 동 수도 돌려준다
     (#56 3행: 5곳 미만이면 그 과제를 K2에서 뺀다). 판정 결과는 메모리에서 집계에만 쓴다.
     """
-    codes = {(gu, dong): code for gu, dong, code in conn.execute(_DONG_NAMES)}
+    codes = _dong_codes(conn)
     unknown = sorted(
         {
             p.id
