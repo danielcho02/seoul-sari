@@ -37,6 +37,7 @@ describe('DetailPanel 생활안전지도 링크', () => {
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(link).toHaveAccessibleName(/새 창에서 열림/)
+    expect(link).toHaveAccessibleDescription(/동 위치가 아닌 첫 화면/)
   })
 
   it('shows the source, reference-only wording and that it opens the front page, without judgment words', () => {
@@ -44,7 +45,9 @@ describe('DetailPanel 생활안전지도 링크', () => {
     const note = screen.getByText(/출처: 경찰청/)
     expect(note).toHaveTextContent('참고용 외부 정보')
     expect(note).toHaveTextContent('동 위치가 아닌 첫 화면')
-    // 기관·서비스 이름(생활안전지도)을 뺀 나머지에 판단어가 없어야 한다.
-    expect(note.textContent!.replaceAll('생활안전지도', '')).not.toMatch(/안전|위험/)
+    // 링크 이름과 안내문에서 서비스 이름(생활안전지도)을 뺀 나머지에 판단어가 없어야 한다.
+    const link = screen.getByRole('link', { name: /생활안전지도/ })
+    const words = `${link.textContent} ${note.textContent}`.replaceAll('생활안전지도', '')
+    expect(words).not.toMatch(/안전|위험/)
   })
 })
