@@ -382,3 +382,36 @@ def test_analysis_needs_participants():
             (), {}, validity=None, valid_dongs=None, n_boot=100, seed=1,
             satisfaction_min=None, sus_min=None,
         )  # fmt: skip
+
+
+# ── 경계값(리뷰 지적) ────────────────────────────────────────
+
+
+def test_a_task_with_exactly_five_valid_dongs_stays_in_k2():
+    assert _analyze(valid_dongs={"T1": 5, "T2": 9})["k2"]["excluded_tasks"] == []
+
+
+def test_when_every_task_is_left_out_k2_has_no_decision():
+    a = _analyze(valid_dongs={"T1": 4, "T2": 4})
+
+    assert a["k2"]["excluded_tasks"] == ["T1", "T2"]
+    assert a["decisions"]["k2_met"] is None
+
+
+def test_k2_boundary_is_exactly_90_percent_even_with_float_error():
+    from sari.eval.participant_kpi import _k2_met
+
+    def met(service):
+        return _k2_met({"script": {"b": {"mean": service}, "a": {"mean": 0.5}}})
+
+    assert met(0.9) is True
+    assert met(0.9 - 1e-12) is True  # 부동소수 오차 수준은 같은 값으로 본다
+    assert met(0.899) is False
+
+
+def test_k1_boundary_is_exactly_50_percent_even_with_float_error():
+    from sari.eval.participant_kpi import _at_least
+
+    assert _at_least(1 - 0.7 / 1.4, 0.5) is True
+    assert _at_least(0.5 - 1e-12, 0.5) is True  # 부동소수 오차 수준은 같은 값으로 본다
+    assert _at_least(0.499, 0.5) is False

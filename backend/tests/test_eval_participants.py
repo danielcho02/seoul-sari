@@ -314,3 +314,12 @@ def test_a_cp949_file_gives_a_clear_error(tmp_path):
 
     with pytest.raises(ParticipantDataError, match="UTF-8"):
         load_participants(path)
+
+
+def test_a_task_marked_incomplete_cannot_have_all_three_candidates():
+    with pytest.raises(ParticipantDataError, match="a_completed"):
+        parse_participants(_csv([_row(a_completed="0", a_minutes="15")]))
+
+
+def test_a_completed_task_may_take_exactly_the_time_limit():
+    assert parse_participants(_csv([_row(a_minutes="15")]))[0].a_minutes == 15.0

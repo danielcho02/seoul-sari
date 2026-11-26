@@ -212,11 +212,17 @@ def _k2_met(k2: Mapping[str, Any]) -> bool | None:
     service, existing = k2["script"]["b"], k2["script"]["a"]
     if service is None or existing is None or None in (service["mean"], existing["mean"]):
         return None
-    return service["mean"] >= K2_TARGET and service["mean"] > existing["mean"]
+    s, e = _exact(service["mean"]), _exact(existing["mean"])
+    return s >= K2_TARGET and s > e
+
+
+def _exact(value: float) -> float:
+    # k/3 비율 평균의 부동소수 오차(0.8999…)가 경계 판정을 뒤집지 않게 한다
+    return round(value, 9)
 
 
 def _at_least(value: float | None, threshold: float | None) -> bool | None:
-    return None if value is None or threshold is None else value >= threshold
+    return None if value is None or threshold is None else _exact(value) >= threshold
 
 
 def analyze(
