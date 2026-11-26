@@ -204,15 +204,23 @@ def evaluate(
         if src.rate_pct is None:  # 엔진의 주거비 점수가 조용히 예산 비율만으로 바뀐다
             raise ValueError(f"엔진 전환율이 없다({p.area_band}). R-ONE 전환율을 먼저 적재한다")
         dest_gu = world.station_dong[p.station][0][:5]
-        # ⑤⑥·상위 5 목록은 통근 값이 있는 동만 본다(값 없는 동 하나로 검증용 실행이 멈추지 않게)
-        minutes = {c: r.minutes for c, r in batch.dongs.items() if math.isfinite(r.minutes)}
+        km = shortest_km_to(world.graph, p.station)
+        # ⑤⑥·상위 5 목록은 통근 값과 운임 거리가 다 나오는 동만 본다. 가장 가까운 역은 승차역이
+        # 아니라 통근 값이 있어도 운임 거리가 없을 수 있다. 보조 계산 하나로 (검증용) 실행이 멈추지
+        # 않게 한다. 헤드라인 팔(엔진 1위, ①~④)은 지금처럼 값이 없으면 멈춘다.
+        minutes = {
+            c: r.minutes
+            for c, r in batch.dongs.items()
+            if math.isfinite(r.minutes) and (r.mode == "walk_only" or r.nearest_station in km)
+        }
+        ranking = engine_ranking(facts, batch.dongs, p, s.weights)
         lists = {
-            "engine": engine_ranking(facts, batch.dongs, p, s.weights),
+            "engine": [c for c in ranking if c in minutes],
             "rent": rent_sorted(p, facts, minutes),
             "commute": commute_sorted(p, facts, minutes),
         }
         picks = {
-            "engine": next(iter(lists["engine"]), None),
+            "engine": next(iter(ranking), None),
             "B1": nearest_in_budget(p, facts, points),
             "B2": cheapest_near_gu(facts, world.gu_neighbors[dest_gu]),
             "B3": cheapest_on_line(p, facts, _line_dongs(world, p.station)),
@@ -220,7 +228,6 @@ def evaluate(
             "B5": next(iter(lists["rent"]), None),
             "B6": next(iter(lists["commute"]), None),
         }
-        km = shortest_km_to(world.graph, p.station)
         arms: dict[str, Outcome | None] = {}
         for arm, code in picks.items():
             rent = None if code is None else facts[code].rent
