@@ -32,6 +32,7 @@ interface Props {
 }
 
 const PHOTO_DELAY_MS = 600
+const SAFEMAP_URL = 'https://www.safemap.go.kr/'
 const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: '동', station: '역' }
 
 // 선택한 동의 상세. 데스크톱은 지도 오른쪽에 뜨는 패널, 모바일은 아래 시트(CSS).
@@ -178,6 +179,15 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
             .join(' · ')}
         </p>
       </details>
+
+      {/* S10c(B): 점수·순위와 무관한 참고 링크. 키 없이 공개 첫 화면으로만 연결한다(동 위치 딥링크 불가). */}
+      <p className="quality">
+        <a className="text-button" href={SAFEMAP_URL} target="_blank" rel="noopener noreferrer">
+          생활안전지도에서 범죄주의구간 보기 <span className="sr-only">(새 창에서 열림)</span>
+          <span aria-hidden="true">↗</span>
+        </a>
+      </p>
+      <p className="quality">참고용 외부 정보 · 출처: 경찰청, 생활안전지도 · 동 위치가 아닌 첫 화면으로 열립니다.</p>
 
       <BuildingList
         state={b.buildings}
