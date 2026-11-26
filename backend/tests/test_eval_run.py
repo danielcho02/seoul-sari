@@ -465,7 +465,9 @@ def test_candidate_validity_judges_each_slot_by_dong_medians_and_the_commute_mod
     codes = {"청룡동": "1162059500", "서원동": "1162064500", "역삼1동": "1168064000"}
     # 순서 1: 기존 방식(a) = T1, 서비스(b) = T2. 빈 칸은 None(실패로 센다).
     assert validity["P01"]["a"] == (
-        codes["청룡동"] in expected["T1"], codes["서원동"] in expected["T1"], None
+        codes["청룡동"] in expected["T1"],
+        codes["서원동"] in expected["T1"],
+        None,
     )
     assert validity["P01"]["b"] == tuple(codes[d] in expected["T2"] for _, d in CANDS)
     assert valid_dongs == {name: len(v) for name, v in expected.items()}
@@ -481,7 +483,10 @@ def test_candidate_validity_stops_on_unknown_dongs_and_unresolved_stations(seede
             run.candidate_validity(conn, COMMUTE, wrong, tasks)
         with pytest.raises(ValueError, match="판교"):
             run.candidate_validity(
-                conn, COMMUTE, [_person("P02", None, None, None, None)], {**tasks, "T2": _task("판교")}
+                conn,
+                COMMUTE,
+                [_person("P02", None, None, None, None)],
+                {**tasks, "T2": _task("판교")},
             )
 
 
@@ -569,7 +574,10 @@ def test_cli_report_runs_the_k2_judgement_once_task_stations_are_set(cli, tmp_pa
     csv_path, out = tmp_path / "p.csv", tmp_path / "report.md"
     _write_people(csv_path, [_person("P01", None, None, None, None)])
 
-    assert run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", str(out)]) == 0
+    assert (
+        run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", str(out)])
+        == 0
+    )
 
     text = out.read_text(encoding="utf-8")
     k2 = next(line for line in text.splitlines() if line.startswith("| K2 "))

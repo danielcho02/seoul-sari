@@ -231,9 +231,7 @@ def test_decisions_follow_the_preregistered_rules():
 
 
 def test_no_pairs_gives_no_ci_and_no_decision():
-    only_empty = [
-        PersonaResult(P, dict.fromkeys(("engine", *BASELINES, *AUX_BASELINES)))
-    ]
+    only_empty = [PersonaResult(P, dict.fromkeys(("engine", *BASELINES, *AUX_BASELINES)))]
 
     summary = summarize(only_empty, S)
 
@@ -253,9 +251,7 @@ def test_summary_needs_at_least_one_persona():
 def test_auxiliary_baselines_do_not_change_the_headline():
     # 헤드라인(계획서 2.3~2.6)은 기준선 ①~④만 본다. ⑤⑥이 무엇을 고르든 헤드라인 값은 같다.
     base = summarize(_results(), S)
-    moved = [
-        PersonaResult(r.persona, {**r.arms, "B5": _o(1, 1), "B6": None}) for r in _results()
-    ]
+    moved = [PersonaResult(r.persona, {**r.arms, "B5": _o(1, 1), "B6": None}) for r in _results()]
     other = summarize(moved, S)
 
     assert BASELINES == ("B1", "B2", "B3", "B4") and AUX_BASELINES == ("B5", "B6")
