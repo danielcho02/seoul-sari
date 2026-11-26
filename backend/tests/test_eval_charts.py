@@ -44,6 +44,7 @@ def _summary(b3_empty=False):
         },
         {"engine": None, "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30), "B4": None},
     ]
+    rows = [{**r, "B5": _o(45, 50), "B6": None} for r in rows]  # 보조 기준선은 차트에 없다
     if b3_empty:
         rows = [{**r, "B3": None} for r in rows]
     return summarize([PersonaResult(P, arms) for arms in rows], S)
@@ -65,7 +66,7 @@ def _colors(spec):
 def test_every_chart_has_one_quantitative_axis_and_a_nominal_row_axis(theme):
     specs = chart_specs(_summary(), theme)
 
-    assert set(specs) == {"dominance", "kpi1", "kpi2", "kpi3"}
+    assert set(specs) == {"dominance", "kpi1", "kpi2", "cond_rate"}
     for spec in specs.values():
         assert "resolve" not in spec  # 축을 나누지 않는다(이중 축 금지)
         x_types = {layer["encoding"]["x"].get("type", "datum") for layer in _layers(spec)}
@@ -102,6 +103,15 @@ def test_dominance_rows_name_baselines_in_words_and_include_all_baselines():
 
     assert [r["row"] for r in rows][-1] == "네 기준선 모두"
     assert all(0 <= r["lo"] <= r["estimate"] <= r["hi"] <= 1 for r in rows)
+    assert not any(r["row"].startswith(("⑤", "⑥")) for r in rows)  # 헤드라인 차트는 ①~④만
+
+
+def test_kpi1_is_named_the_estimated_housing_cost():
+    # PRD 8장 문구("추정 주거비")로 이름을 맞춘다
+    spec = chart_specs(_summary())["kpi1"]
+
+    assert "월 추정 주거비" in spec["title"]["text"]
+    assert "조건 충족률" in chart_specs(_summary())["cond_rate"]["title"]["text"]
 
 
 def test_kpi1_marks_zero_and_the_preregistered_margin():
@@ -140,7 +150,7 @@ def _refs(spec):
 def test_participant_charts_follow_the_same_rules(theme):
     specs = participant_chart_specs(_analysis(), theme)
 
-    assert set(specs) == {"kpi4", "satisfaction", "sus", "kpi3_judged"}
+    assert set(specs) == {"k1", "k2", "satisfaction", "sus"}
     for spec in specs.values():
         assert "resolve" not in spec and "encoding" not in spec
         titled = [ly for ly in _layers(spec) if ly["encoding"]["x"].get("title")]
@@ -155,9 +165,22 @@ def test_participant_charts_follow_the_same_rules(theme):
 def test_participant_charts_mark_zero_and_the_preregistered_thresholds():
     specs = participant_chart_specs(_analysis(satisfaction_min=3.5, sus_min=None))
 
-    assert _refs(specs["kpi4"]) == [0]
+    assert _refs(specs["k1"]) == [0, 0.5]  # K1 목표: 단축률 중앙값 50%
+    assert _refs(specs["k2"]) == [0.9]  # K2 목표: 서비스 90%
     assert _refs(specs["satisfaction"]) == [3.5]
     assert _refs(specs["sus"]) == []  # X_sus 미정이면 기준선을 긋지 않는다
     rows = [r["row"] for r in specs["satisfaction"]["data"]["values"]]
     assert rows == ["우리 서비스", "기존 방식"]
-    assert specs["kpi3_judged"]["layer"][0]["encoding"]["x"]["scale"] == {"domain": [0, 1]}
+    assert specs["k2"]["layer"][0]["encoding"]["x"]["scale"] == {"domain": [0, 1]}
+    # K1 점은 평균이 아니라 중앙값이다
+    [k1] = specs["k1"]["data"]["values"]
+    assert k1["estimate"] == _analysis()["k1"]["reduction"]["median"]
+
+
+def test_k2_chart_leaves_out_the_pending_script_judgement():
+    from test_eval_participant_kpi import _analyze
+
+    rows = participant_chart_specs(_analyze(validity=None, valid_dongs=None))["k2"]
+    names = [r["row"] for r in rows["data"]["values"]]
+
+    assert names == ["우리 서비스(참가자 판정)", "기존 방식(참가자 판정)"]
