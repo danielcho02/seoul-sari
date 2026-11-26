@@ -8,11 +8,13 @@ uv run python -m sari.eval.budget_candidates
     DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK는 API와 같다(읽기 전용 연결로만 읽는다).
 """
 
+import sys
 from typing import NamedTuple
 
 import psycopg
 
 from sari.api.areas import CommuteData, CommuteStore
+from sari.api.errors import AppError
 from sari.commute.calc import commute_minutes
 from sari.commute.graph import Graph
 from sari.eval.personas import Persona, resolve_destinations
@@ -101,7 +103,7 @@ def count_enough(dongs: list[DongCount]) -> int:
     return sum(d.reason is None for d in dongs)
 
 
-def main() -> int:
+def _measure_all() -> tuple[int, int]:
     enough = total = 0
     with connect_read_only() as conn:
         data = CommuteStore().get(conn)
@@ -116,7 +118,22 @@ def main() -> int:
                 )
             enough += count_enough(dongs)
             total += len(dongs)
+    return enough, total
+
+
+def main() -> int:
+    try:
+        enough, total = _measure_all()
+    except (AppError, psycopg.Error, RuntimeError, ValueError) as e:
+        print(f"측정 실패: {e}", file=sys.stderr)
+        return 1
+    if total == 0:
+        # 상위 동이 없는 것과 데이터가 없는 것을 0/0으로 섞지 않는다.
+        print("상위 동이 0곳이다. DB 적재 여부를 확인한다", file=sys.stderr)
+        return 1
     print(f"{enough}/{total}곳에서 후보 {MIN_CANDIDATES}개 이상 (목표 {TARGET}/9)")
+    if total != 9:
+        print(f"주의: 상위 동이 9곳이 아니라 {total}곳이다(분모를 채우지 않는다)")
     return 0
 
 
