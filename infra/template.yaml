@@ -463,7 +463,7 @@ Resources:
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
-      DBSubnetGroupDescription: seoul-sari 프라이빗 서브넷
+      DBSubnetGroupDescription: seoul-sari private subnets
       SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
 
   Database:
