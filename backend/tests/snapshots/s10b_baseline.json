@@ -1,0 +1,4901 @@
+{
+ "areas/P1": {
+  "success": true,
+  "data": {
+   "areas": [
+    {
+     "rank": 1,
+     "adm_cd10": "1162064500",
+     "name": "관악구 서원동",
+     "score": 72.0,
+     "breakdown": {
+      "cost": 90.0,
+      "commute": 70.0,
+      "station": 30.0,
+      "amenity": 70.0
+     },
+     "rent": {
+      "median_rent": 44.5,
+      "median_deposit": 750.0,
+      "median_converted_rent": 48.1,
+      "budget_fit_share": 0.75,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 9,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 4,
+        "to_station": "신림",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "신림",
+        "to_station": "서울대입구",
+        "stops": 1,
+        "minutes": 5
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "서울대입구"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SIN",
+      "name": "신림",
+      "lines": [
+       "2"
+      ],
+      "walk_min": 4,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "관악구 서원동의 월세 중앙값은 44.5만원(보증금 750만원)이고, 2025-09~2026-08 월세 계약 중 75%가 예산 안입니다. 신림역까지 걸어서 4분, 목적지까지 지하철로 9분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 2,
+     "adm_cd10": "1162059500",
+     "name": "관악구 청룡동",
+     "score": 66.0,
+     "breakdown": {
+      "cost": 30.0,
+      "commute": 90.0,
+      "station": 90.0,
+      "amenity": 90.0
+     },
+     "rent": {
+      "median_rent": 48.0,
+      "median_deposit": 800.0,
+      "median_converted_rent": 51.9,
+      "budget_fit_share": 0.4762,
+      "n": 42,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 6,
+      "transfers": 0,
+      "mode": "walk_only",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 6,
+        "to_station": null,
+        "from_station": null
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SNU",
+      "name": "서울대입구",
+      "lines": [
+       "2"
+      ],
+      "walk_min": 6,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "관악구 청룡동의 월세 중앙값은 48만원(보증금 800만원)이고, 2025-09~2026-08 월세 계약 중 48%가 예산 안입니다. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 3,
+     "adm_cd10": "1162058500",
+     "name": "관악구 낙성대동",
+     "score": 52.0,
+     "breakdown": {
+      "cost": 60.0,
+      "commute": 50.0,
+      "station": 50.0,
+      "amenity": 30.0
+     },
+     "rent": {
+      "median_rent": 45.5,
+      "median_deposit": 700.0,
+      "median_converted_rent": 48.9,
+      "budget_fit_share": 0.5333,
+      "n": 30,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 9,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 6,
+        "to_station": "낙성대",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "낙성대",
+        "to_station": "서울대입구",
+        "stops": 1,
+        "minutes": 3
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "서울대입구"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "NAK",
+      "name": "낙성대",
+      "lines": [
+       "2"
+      ],
+      "walk_min": 6,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "관악구 낙성대동의 월세 중앙값은 45.5만원(보증금 700만원)이고, 2025-09~2026-08 월세 계약 중 53%가 예산 안입니다. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 9분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 4,
+     "adm_cd10": "1159062000",
+     "name": "동작구 사당1동",
+     "score": 30.0,
+     "breakdown": {
+      "cost": 10.0,
+      "commute": 30.0,
+      "station": 70.0,
+      "amenity": 50.0
+     },
+     "rent": {
+      "median_rent": 57.5,
+      "median_deposit": 1250.0,
+      "median_converted_rent": 63.5,
+      "budget_fit_share": 0.3,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 22,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 15,
+        "to_station": "사당",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "사당",
+        "to_station": "서울대입구",
+        "stops": 2,
+        "minutes": 7
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "서울대입구"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SAD",
+      "name": "사당",
+      "lines": [
+       "2",
+       "4"
+      ],
+      "walk_min": 15,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "동작구 사당1동의 월세 중앙값은 57.5만원(보증금 1,250만원)이고, 2025-09~2026-08 월세 계약 중 30%가 예산 안입니다. 사당역까지 걸어서 15분, 목적지까지 지하철로 22분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 5,
+     "adm_cd10": "1162073500",
+     "name": "관악구 대학동",
+     "score": 30.0,
+     "breakdown": {
+      "cost": 60.0,
+      "commute": 10.0,
+      "station": 10.0,
+      "amenity": 10.0
+     },
+     "rent": {
+      "median_rent": 46.0,
+      "median_deposit": 800.0,
+      "median_converted_rent": 49.9,
+      "budget_fit_share": 0.623,
+      "n": 122,
+      "fallback": "gu",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 32,
+      "transfers": 0,
+      "mode": "walk_only",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 32,
+        "to_station": null,
+        "from_station": null
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SIN",
+      "name": "신림",
+      "lines": [
+       "2"
+      ],
+      "walk_min": 30,
+      "far_from_station": true
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "구 전체 월세 중앙값은 46만원(보증금 800만원)이고, 2025-09~2026-08 구 전체 월세 계약 중 62%가 예산 안입니다. 신림역까지 걸어서 30분, 목적지까지 걸어서 32분 걸립니다. 이 동은 거래 표본이 적어 시세와 예산 안 비율은 구 전체 값입니다. 가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.",
+      "source": "template"
+     }
+    }
+   ]
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.8
+    },
+    "scores": "2026-11-26"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "walk_only": 2,
+    "unreachable": 0
+   },
+   "candidates": 5,
+   "scores_missing": 0,
+   "empty_reason": null
+  }
+ },
+ "buildings/P1": {
+  "success": true,
+  "data": {
+   "dongs": [
+    {
+     "adm_cd10": "1162059500",
+     "name": "관악구 청룡동",
+     "rent": {
+      "median_rent": 48.0,
+      "median_deposit": 800.0,
+      "n": 32,
+      "fallback": "dong"
+     },
+     "commute": {
+      "minutes": 6,
+      "transfers": 0,
+      "mode": "walk_only"
+     },
+     "candidates": 9,
+     "funnel": {
+      "buildings": 11,
+      "area_band": 10,
+      "budget": 9,
+      "build_year": 9,
+      "commute": 9
+     },
+     "shortage_reason": null,
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1162059500100500000-row",
+       "name": "청룡동 오빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 청룡동 50",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 30.0,
+       "build_year": 1995,
+       "recent": {
+        "median_rent": 38.0,
+        "median_deposit": 400.0,
+        "rent_p25": 33.0,
+        "rent_p75": 43.0,
+        "n": 5,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 400.0,
+          "rent": 38.0
+         }
+        ],
+        "shown": {
+         "deposit": 400.0,
+         "rent": 38.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 74.5,
+       "breakdown": {
+        "cost": 72.5,
+        "commute": 73.8,
+        "station": 78.6,
+        "amenity": 78.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 5건의 중앙값은 월세 38만원(보증금 400만원)입니다. 표본이 5건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1162059500200100000-row",
+       "name": "산빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 청룡동 산10",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": null,
+       "recent": {
+        "median_rent": 43.0,
+        "median_deposit": 600.0,
+        "rent_p25": 38.0,
+        "rent_p75": 48.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 600.0,
+          "rent": 43.0
+         }
+        ],
+        "shown": {
+         "deposit": 600.0,
+         "rent": 43.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 62.5,
+       "breakdown": {
+        "cost": 42.5,
+        "commute": 73.8,
+        "station": 78.6,
+        "amenity": 78.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 43만원(보증금 600만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 3,
+       "building_id": "1162059500100100000-apt",
+       "name": "청룡동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 10",
+       "location": {
+        "lat": 37.48,
+        "lng": 126.95100000000001
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 42.0,
+        "median_deposit": 800.0,
+        "rent_p25": 37.0,
+        "rent_p75": 47.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 800.0,
+          "rent": 42.0
+         }
+        ],
+        "shown": {
+         "deposit": 800.0,
+         "rent": 42.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 3,
+        "distance_m": 201,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 3,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 61.3,
+       "breakdown": {
+        "cost": 47.5,
+        "commute": 97.6,
+        "station": 28.6,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 42만원(보증금 800만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 3분, 목적지까지 걸어서 3분 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 4,
+       "building_id": "1162059500101300000-row",
+       "name": "공유빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 청룡동 130",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 44.0,
+        "median_deposit": 600.0,
+        "rent_p25": 39.0,
+        "rent_p75": 49.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 600.0,
+          "rent": 44.0
+         }
+        ],
+        "shown": {
+         "deposit": 600.0,
+         "rent": 44.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 60.5,
+       "breakdown": {
+        "cost": 37.5,
+        "commute": 73.8,
+        "station": 78.6,
+        "amenity": 78.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 44만원(보증금 600만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 5,
+       "building_id": "1162059500100300000-off",
+       "name": "청룡동 삼오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 청룡동 30",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 21.5,
+       "build_year": 2018,
+       "recent": {
+        "median_rent": 44.0,
+        "median_deposit": 640.0,
+        "rent_p25": 39.0,
+        "rent_p75": 49.0,
+        "n": 6,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 640.0,
+          "rent": 44.0
+         }
+        ],
+        "shown": {
+         "deposit": 640.0,
+         "rent": 44.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 58.5,
+       "breakdown": {
+        "cost": 32.5,
+        "commute": 73.8,
+        "station": 78.6,
+        "amenity": 78.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 6건의 중앙값은 월세 44만원(보증금 640만원)입니다. 표본이 6건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 6,
+       "building_id": "1162059500101100000-apt",
+       "name": "옛그래프아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 110",
+       "location": {
+        "lat": 37.4795,
+        "lng": 126.9505
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 45.0,
+        "median_deposit": 700.0,
+        "rent_p25": 40.0,
+        "rent_p75": 50.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 700.0,
+          "rent": 45.0
+         }
+        ],
+        "shown": {
+         "deposit": 700.0,
+         "rent": 45.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 54.5,
+       "breakdown": {
+        "cost": 22.5,
+        "commute": 73.8,
+        "station": 78.6,
+        "amenity": 78.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 45만원(보증금 700만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다. 역 거리와 통근시간은 동 대표점 기준입니다(건물 도보 자료를 다시 계산하는 중).",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 7,
+       "building_id": "1162059500101200000-apt",
+       "name": "점수없는아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 120",
+       "location": {
+        "lat": 37.4785,
+        "lng": 126.9495
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 47.0,
+        "median_deposit": 800.0,
+        "rent_p25": 42.0,
+        "rent_p75": 52.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 800.0,
+          "rent": 47.0
+         }
+        ],
+        "shown": {
+         "deposit": 800.0,
+         "rent": 47.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 48.5,
+       "breakdown": {
+        "cost": 7.5,
+        "commute": 73.8,
+        "station": 78.6,
+        "amenity": 78.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 47만원(보증금 800만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다. 역 거리와 통근시간은 동 대표점 기준입니다(건물 도보 자료를 다시 계산하는 중).",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 8,
+       "building_id": "1162059500100400000-off",
+       "name": "청룡동 사오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 청룡동 40",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2012,
+       "recent": {
+        "median_rent": 48.0,
+        "median_deposit": 800.0,
+        "rent_p25": 43.0,
+        "rent_p75": 53.0,
+        "n": 3,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 800.0,
+          "rent": 48.0
+         }
+        ],
+        "shown": {
+         "deposit": 800.0,
+         "rent": 48.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 46.5,
+       "breakdown": {
+        "cost": 2.5,
+        "commute": 73.8,
+        "station": 78.6,
+        "amenity": 78.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 3건의 중앙값은 월세 48만원(보증금 800만원)입니다. 표본이 3건뿐이라 동 시세(월세 중앙값 48만원, 보증금 800만원, 32건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 걸어서 6분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 9,
+       "building_id": "1162059500100200000-apt",
+       "name": "청룡동 이아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 20",
+       "location": {
+        "lat": 37.478,
+        "lng": 126.949
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2008,
+       "recent": {
+        "median_rent": 46.0,
+        "median_deposit": 800.0,
+        "rent_p25": 41.0,
+        "rent_p75": 51.0,
+        "n": 12,
+        "latest_contract": "2026-08-12",
+        "small_sample": false
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 800.0,
+          "rent": 46.0
+         }
+        ],
+        "shown": {
+         "deposit": 800.0,
+         "rent": 46.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 8,
+        "distance_m": 483,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 8,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 30.6,
+       "breakdown": {
+        "cost": 12.5,
+        "commute": 50.0,
+        "station": 28.6,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 12건의 중앙값은 월세 46만원(보증금 800만원)입니다. 서울대입구역까지 걸어서 8분, 목적지까지 걸어서 8분 걸립니다.",
+        "source": "template"
+       }
+      }
+     ]
+    },
+    {
+     "adm_cd10": "1162058500",
+     "name": "관악구 낙성대동",
+     "rent": {
+      "median_rent": 47.0,
+      "median_deposit": 700.0,
+      "n": 93,
+      "fallback": "gu"
+     },
+     "commute": {
+      "minutes": 9,
+      "transfers": 0,
+      "mode": "subway"
+     },
+     "candidates": 6,
+     "funnel": {
+      "buildings": 8,
+      "area_band": 7,
+      "budget": 6,
+      "build_year": 6,
+      "commute": 6
+     },
+     "shortage_reason": null,
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1162058500100500000-row",
+       "name": "낙성대동 오빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 낙성대동 50",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 30.0,
+       "build_year": 1995,
+       "recent": {
+        "median_rent": 36.0,
+        "median_deposit": 350.0,
+        "rent_p25": 31.0,
+        "rent_p75": 41.0,
+        "n": 5,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 350.0,
+          "rent": 36.0
+         }
+        ],
+        "shown": {
+         "deposit": 350.0,
+         "rent": 36.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 9,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 58.0,
+       "breakdown": {
+        "cost": 82.5,
+        "commute": 38.1,
+        "station": 52.4,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 5건의 중앙값은 월세 36만원(보증금 350만원)입니다. 표본이 5건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 9분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1162058500100100000-apt",
+       "name": "낙성대동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 낙성대동 10",
+       "location": {
+        "lat": 37.477,
+        "lng": 126.961
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 40.0,
+        "median_deposit": 700.0,
+        "rent_p25": 35.0,
+        "rent_p75": 45.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 700.0,
+          "rent": 40.0
+         }
+        ],
+        "shown": {
+         "deposit": 700.0,
+         "rent": 40.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 4,
+        "distance_m": 239,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 8,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 50.3,
+       "breakdown": {
+        "cost": 57.5,
+        "commute": 54.8,
+        "station": 28.6,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 40만원(보증금 700만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 낙성대역까지 걸어서 4분, 목적지까지 지하철로 8분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 3,
+       "building_id": "1162058500100300000-off",
+       "name": "낙성대동 삼오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 낙성대동 30",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 21.5,
+       "build_year": 2018,
+       "recent": {
+        "median_rent": 42.0,
+        "median_deposit": 560.0,
+        "rent_p25": 37.0,
+        "rent_p75": 47.0,
+        "n": 6,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 560.0,
+          "rent": 42.0
+         }
+        ],
+        "shown": {
+         "deposit": 560.0,
+         "rent": 42.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 9,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 46.0,
+       "breakdown": {
+        "cost": 52.5,
+        "commute": 38.1,
+        "station": 52.4,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 6건의 중앙값은 월세 42만원(보증금 560만원)입니다. 표본이 6건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 9분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 4,
+       "building_id": "1162059500101300000-row",
+       "name": "공유빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 1162059500 130",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 44.0,
+        "median_deposit": 600.0,
+        "rent_p25": 39.0,
+        "rent_p75": 49.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 600.0,
+          "rent": 44.0
+         }
+        ],
+        "shown": {
+         "deposit": 600.0,
+         "rent": 44.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 9,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 40.0,
+       "breakdown": {
+        "cost": 37.5,
+        "commute": 38.1,
+        "station": 52.4,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 44만원(보증금 600만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 9분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 5,
+       "building_id": "1162058500100400000-off",
+       "name": "낙성대동 사오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 낙성대동 40",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2012,
+       "recent": {
+        "median_rent": 46.0,
+        "median_deposit": 700.0,
+        "rent_p25": 41.0,
+        "rent_p75": 51.0,
+        "n": 3,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 700.0,
+          "rent": 46.0
+         }
+        ],
+        "shown": {
+         "deposit": 700.0,
+         "rent": 46.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 9,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 32.0,
+       "breakdown": {
+        "cost": 17.5,
+        "commute": 38.1,
+        "station": 52.4,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 3건의 중앙값은 월세 46만원(보증금 700만원)입니다. 표본이 3건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 9분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 6,
+       "building_id": "1162058500100200000-apt",
+       "name": "낙성대동 이아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 낙성대동 20",
+       "location": {
+        "lat": 37.475,
+        "lng": 126.95899999999999
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2008,
+       "recent": {
+        "median_rent": 44.0,
+        "median_deposit": 700.0,
+        "rent_p25": 39.0,
+        "rent_p75": 49.0,
+        "n": 12,
+        "latest_contract": "2026-08-12",
+        "small_sample": false
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 700.0,
+          "rent": 44.0
+         }
+        ],
+        "shown": {
+         "deposit": 700.0,
+         "rent": 44.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 8,
+        "distance_m": 465,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 12,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 28.3,
+       "breakdown": {
+        "cost": 27.5,
+        "commute": 26.2,
+        "station": 28.6,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 12건의 중앙값은 월세 44만원(보증금 700만원)입니다. 낙성대역까지 걸어서 8분, 목적지까지 지하철로 12분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      }
+     ]
+    },
+    {
+     "adm_cd10": "1162073500",
+     "name": "관악구 대학동",
+     "rent": {
+      "median_rent": 47.0,
+      "median_deposit": 700.0,
+      "n": 93,
+      "fallback": "gu"
+     },
+     "commute": {
+      "minutes": 32,
+      "transfers": 0,
+      "mode": "walk_only"
+     },
+     "candidates": 6,
+     "funnel": {
+      "buildings": 8,
+      "area_band": 7,
+      "budget": 6,
+      "build_year": 6,
+      "commute": 6
+     },
+     "shortage_reason": null,
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1162073500101000000-apt",
+       "name": "신림역앞아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 대학동 100",
+       "location": {
+        "lat": 37.4836,
+        "lng": 126.9302
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 38.0,
+        "median_deposit": 400.0,
+        "rent_p25": 33.0,
+        "rent_p75": 43.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 400.0,
+          "rent": 38.0
+         }
+        ],
+        "shown": {
+         "deposit": 400.0,
+         "rent": 38.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 1,
+        "distance_m": 80,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 6,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 85.9,
+       "breakdown": {
+        "cost": 72.5,
+        "commute": 92.9,
+        "station": 97.6,
+        "amenity": 97.6
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 38만원(보증금 400만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 신림역까지 걸어서 1분, 목적지까지 지하철로 6분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1162073500100100000-apt",
+       "name": "대학동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 대학동 10",
+       "location": {
+        "lat": 37.471,
+        "lng": 126.938
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 34.0,
+        "median_deposit": 400.0,
+        "rent_p25": 29.0,
+        "rent_p75": 39.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 400.0,
+          "rent": 34.0
+         }
+        ],
+        "shown": {
+         "deposit": 400.0,
+         "rent": 34.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 28,
+        "distance_m": 1640,
+        "far_from_station": true,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 30,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 52.6,
+       "breakdown": {
+        "cost": 92.5,
+        "commute": 21.4,
+        "station": 28.6,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 34만원(보증금 400만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 신림역까지 걸어서 28분, 목적지까지 걸어서 30분 걸립니다. 가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 3,
+       "building_id": "1162073500100500000-row",
+       "name": "대학동 오빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 대학동 50",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 30.0,
+       "build_year": 1995,
+       "recent": {
+        "median_rent": 30.0,
+        "median_deposit": 200.0,
+        "rent_p25": 25.0,
+        "rent_p75": 35.0,
+        "n": 5,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 200.0,
+          "rent": 30.0
+         }
+        ],
+        "shown": {
+         "deposit": 200.0,
+         "rent": 30.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 30,
+        "distance_m": 1705,
+        "far_from_station": true,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 32,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 45.0,
+       "breakdown": {
+        "cost": 97.5,
+        "commute": 11.9,
+        "station": 7.1,
+        "amenity": 7.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 5건의 중앙값은 월세 30만원(보증금 200만원)입니다. 표본이 5건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 신림역까지 걸어서 30분, 목적지까지 걸어서 32분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다. 가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 4,
+       "building_id": "1162073500100300000-off",
+       "name": "대학동 삼오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 대학동 30",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 21.5,
+       "build_year": 2018,
+       "recent": {
+        "median_rent": 36.0,
+        "median_deposit": 320.0,
+        "rent_p25": 31.0,
+        "rent_p75": 41.0,
+        "n": 6,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 320.0,
+          "rent": 36.0
+         }
+        ],
+        "shown": {
+         "deposit": 320.0,
+         "rent": 36.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 30,
+        "distance_m": 1705,
+        "far_from_station": true,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 32,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 41.0,
+       "breakdown": {
+        "cost": 87.5,
+        "commute": 11.9,
+        "station": 7.1,
+        "amenity": 7.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 6건의 중앙값은 월세 36만원(보증금 320만원)입니다. 표본이 6건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 신림역까지 걸어서 30분, 목적지까지 걸어서 32분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다. 가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 5,
+       "building_id": "1162073500100200000-apt",
+       "name": "대학동 이아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 대학동 20",
+       "location": {
+        "lat": 37.469,
+        "lng": 126.93599999999999
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2008,
+       "recent": {
+        "median_rent": 38.0,
+        "median_deposit": 400.0,
+        "rent_p25": 33.0,
+        "rent_p75": 43.0,
+        "n": 12,
+        "latest_contract": "2026-08-12",
+        "small_sample": false
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 400.0,
+          "rent": 38.0
+         }
+        ],
+        "shown": {
+         "deposit": 400.0,
+         "rent": 38.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 31,
+        "distance_m": 1779,
+        "far_from_station": true,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 35,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 37.9,
+       "breakdown": {
+        "cost": 72.5,
+        "commute": 2.4,
+        "station": 28.6,
+        "amenity": 38.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 12건의 중앙값은 월세 38만원(보증금 400만원)입니다. 신림역까지 걸어서 31분, 목적지까지 걸어서 35분 걸립니다. 가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 6,
+       "building_id": "1162073500100400000-off",
+       "name": "대학동 사오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 대학동 40",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2012,
+       "recent": {
+        "median_rent": 40.0,
+        "median_deposit": 400.0,
+        "rent_p25": 35.0,
+        "rent_p75": 45.0,
+        "n": 3,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 400.0,
+          "rent": 40.0
+         }
+        ],
+        "shown": {
+         "deposit": 400.0,
+         "rent": 40.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 30,
+        "distance_m": 1705,
+        "far_from_station": true,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 32,
+        "transfers": 0,
+        "mode": "walk_only",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 31.0,
+       "breakdown": {
+        "cost": 62.5,
+        "commute": 11.9,
+        "station": 7.1,
+        "amenity": 7.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 3건의 중앙값은 월세 40만원(보증금 400만원)입니다. 표본이 3건뿐이라 구 시세(월세 중앙값 47만원, 보증금 700만원, 93건)와 함께 보세요. 신림역까지 걸어서 30분, 목적지까지 걸어서 32분 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다. 가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.",
+        "source": "template"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.8
+    },
+    "scores": "2026-11-26",
+    "rent_model": null,
+    "rent_model_status": "not_configured"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "building_basis": 7,
+    "dong_basis": 14
+   },
+   "candidates": 21,
+   "min_candidates": 5,
+   "detached_dong_only": true
+  }
+ },
+ "areas/P2": {
+  "success": true,
+  "data": {
+   "areas": [
+    {
+     "rank": 1,
+     "adm_cd10": "1162059500",
+     "name": "관악구 청룡동",
+     "score": 70.0,
+     "breakdown": {
+      "cost": 66.7,
+      "commute": 58.3,
+      "station": 91.7,
+      "amenity": 91.7
+     },
+     "rent": {
+      "median_rent": 62.5,
+      "median_deposit": 1500.0,
+      "median_converted_rent": 69.0,
+      "budget_fit_share": 1.0,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 20,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 6,
+        "to_station": "서울대입구",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "서울대입구",
+        "to_station": "강남",
+        "stops": 4,
+        "minutes": 14
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "강남"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SNU",
+      "name": "서울대입구",
+      "lines": [
+       "2"
+      ],
+      "walk_min": 6,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "관악구 청룡동의 월세 중앙값은 62.5만원(보증금 1,500만원)이고, 2025-09~2026-08 월세 계약 중 100%가 예산 안입니다. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 2,
+     "adm_cd10": "1162058500",
+     "name": "관악구 낙성대동",
+     "score": 66.7,
+     "breakdown": {
+      "cost": 75.0,
+      "commute": 75.0,
+      "station": 58.3,
+      "amenity": 25.0
+     },
+     "rent": {
+      "median_rent": 60.5,
+      "median_deposit": 1050.0,
+      "median_converted_rent": 65.0,
+      "budget_fit_share": 1.0,
+      "n": 30,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 18,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 6,
+        "to_station": "낙성대",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "낙성대",
+        "to_station": "강남",
+        "stops": 3,
+        "minutes": 12
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "강남"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "NAK",
+      "name": "낙성대",
+      "lines": [
+       "2"
+      ],
+      "walk_min": 6,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "관악구 낙성대동의 월세 중앙값은 60.5만원(보증금 1,050만원)이고, 2025-09~2026-08 월세 계약 중 100%가 예산 안입니다. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 18분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 3,
+     "adm_cd10": "1165051000",
+     "name": "서초구 서초1동",
+     "score": 53.3,
+     "breakdown": {
+      "cost": 8.3,
+      "commute": 91.7,
+      "station": 25.0,
+      "amenity": 8.3
+     },
+     "rent": {
+      "median_rent": 79.5,
+      "median_deposit": 2812.5,
+      "median_converted_rent": 91.7,
+      "budget_fit_share": 0.25,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 12,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 8,
+        "to_station": "교대",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "교대",
+        "to_station": "강남",
+        "stops": 1,
+        "minutes": 4
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "강남"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "GYO",
+      "name": "교대",
+      "lines": [
+       "2",
+       "3"
+      ],
+      "walk_min": 8,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "서초구 서초1동의 월세 중앙값은 79.5만원(보증금 2,812.5만원)이고, 2025-09~2026-08 월세 계약 중 25%가 예산 안입니다. 교대역까지 걸어서 8분, 목적지까지 지하철로 12분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 4,
+     "adm_cd10": "1162064500",
+     "name": "관악구 서원동",
+     "score": 51.7,
+     "breakdown": {
+      "cost": 83.3,
+      "commute": 41.7,
+      "station": 41.7,
+      "amenity": 58.3
+     },
+     "rent": {
+      "median_rent": 59.5,
+      "median_deposit": 1125.0,
+      "median_converted_rent": 64.4,
+      "budget_fit_share": 1.0,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 22,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 4,
+        "to_station": "신림",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "신림",
+        "to_station": "강남",
+        "stops": 5,
+        "minutes": 18
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "강남"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SIN",
+      "name": "신림",
+      "lines": [
+       "2"
+      ],
+      "walk_min": 4,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "관악구 서원동의 월세 중앙값은 59.5만원(보증금 1,125만원)이고, 2025-09~2026-08 월세 계약 중 100%가 예산 안입니다. 신림역까지 걸어서 4분, 목적지까지 지하철로 22분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 5,
+     "adm_cd10": "1159062000",
+     "name": "동작구 사당1동",
+     "score": 40.0,
+     "breakdown": {
+      "cost": 41.7,
+      "commute": 25.0,
+      "station": 75.0,
+      "amenity": 41.7
+     },
+     "rent": {
+      "median_rent": 72.5,
+      "median_deposit": 1875.0,
+      "median_converted_rent": 80.6,
+      "budget_fit_share": 0.75,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 25,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 15,
+        "to_station": "사당",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "사당",
+        "to_station": "강남",
+        "stops": 2,
+        "minutes": 10
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "강남"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SAD",
+      "name": "사당",
+      "lines": [
+       "2",
+       "4"
+      ],
+      "walk_min": 15,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "동작구 사당1동의 월세 중앙값은 72.5만원(보증금 1,875만원)이고, 2025-09~2026-08 월세 계약 중 75%가 예산 안입니다. 사당역까지 걸어서 15분, 목적지까지 지하철로 25분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 6,
+     "adm_cd10": "1111061500",
+     "name": "종로구 종로1·2·3·4가동",
+     "score": 18.3,
+     "breakdown": {
+      "cost": 25.0,
+      "commute": 8.3,
+      "station": 8.3,
+      "amenity": 75.0
+     },
+     "rent": {
+      "median_rent": 74.5,
+      "median_deposit": 2250.0,
+      "median_converted_rent": 84.2,
+      "budget_fit_share": 0.5,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 37,
+      "transfers": 1,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 4,
+        "to_station": "종로3가",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "3",
+        "from_station": "종로3가",
+        "to_station": "교대",
+        "stops": 1,
+        "minutes": 23
+       },
+       {
+        "mode": "transfer",
+        "station": "교대",
+        "minutes": 6
+       },
+       {
+        "mode": "ride",
+        "line": "2",
+        "from_station": "교대",
+        "to_station": "강남",
+        "stops": 1,
+        "minutes": 4
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "강남"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "JR3",
+      "name": "종로3가",
+      "lines": [
+       "3",
+       "5"
+      ],
+      "walk_min": 4,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "종로구 종로1·2·3·4가동의 월세 중앙값은 74.5만원(보증금 2,250만원)이고, 2025-09~2026-08 월세 계약 중 50%가 예산 안입니다. 종로3가역까지 걸어서 4분, 목적지까지 지하철로 37분(환승 1회) 걸립니다.",
+      "source": "template"
+     }
+    }
+   ]
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.2
+    },
+    "scores": "2026-11-26"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "walk_only": 0,
+    "unreachable": 0
+   },
+   "candidates": 6,
+   "scores_missing": 0,
+   "empty_reason": null
+  }
+ },
+ "buildings/P2": {
+  "success": true,
+  "data": {
+   "dongs": [
+    {
+     "adm_cd10": "1162059500",
+     "name": "관악구 청룡동",
+     "rent": {
+      "median_rent": 63.0,
+      "median_deposit": 1200.0,
+      "n": 30,
+      "fallback": "dong"
+     },
+     "commute": {
+      "minutes": 20,
+      "transfers": 0,
+      "mode": "subway"
+     },
+     "candidates": 9,
+     "funnel": {
+      "buildings": 11,
+      "area_band": 10,
+      "budget": 9,
+      "build_year": 9,
+      "commute": 9
+     },
+     "shortage_reason": null,
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1162059500100100000-apt",
+       "name": "청룡동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 10",
+       "location": {
+        "lat": 37.48,
+        "lng": 126.95100000000001
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 57.0,
+        "median_deposit": 1200.0,
+        "rent_p25": 52.0,
+        "rent_p75": 62.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1200.0,
+          "rent": 57.0
+         }
+        ],
+        "shown": {
+         "deposit": 1200.0,
+         "rent": 57.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 3,
+        "distance_m": 201,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 18,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 61.8,
+       "breakdown": {
+        "cost": 53.1,
+        "commute": 91.2,
+        "station": 14.7,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 57만원(보증금 1,200만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 3분, 목적지까지 지하철로 18분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1162059500100500000-row",
+       "name": "청룡동 오빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 청룡동 50",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 50.0,
+       "build_year": 1995,
+       "recent": {
+        "median_rent": 53.0,
+        "median_deposit": 600.0,
+        "rent_p25": 48.0,
+        "rent_p75": 58.0,
+        "n": 5,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 600.0,
+          "rent": 53.0
+         }
+        ],
+        "shown": {
+         "deposit": 600.0,
+         "rent": 53.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 20,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 57.4,
+       "breakdown": {
+        "cost": 81.2,
+        "commute": 38.2,
+        "station": 73.5,
+        "amenity": 73.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 5건의 중앙값은 월세 53만원(보증금 600만원)입니다. 표본이 5건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 3,
+       "building_id": "1162059500200100000-row",
+       "name": "산빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 청룡동 산10",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": null,
+       "recent": {
+        "median_rent": 58.0,
+        "median_deposit": 900.0,
+        "rent_p25": 53.0,
+        "rent_p75": 63.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 900.0,
+          "rent": 58.0
+         }
+        ],
+        "shown": {
+         "deposit": 900.0,
+         "rent": 58.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 20,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 53.1,
+       "breakdown": {
+        "cost": 59.4,
+        "commute": 38.2,
+        "station": 73.5,
+        "amenity": 73.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 58만원(보증금 900만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 4,
+       "building_id": "1162059500101300000-row",
+       "name": "공유빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 청룡동 130",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 59.0,
+        "median_deposit": 900.0,
+        "rent_p25": 54.0,
+        "rent_p75": 64.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 900.0,
+          "rent": 59.0
+         }
+        ],
+        "shown": {
+         "deposit": 900.0,
+         "rent": 59.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 20,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 50.6,
+       "breakdown": {
+        "cost": 46.9,
+        "commute": 38.2,
+        "station": 73.5,
+        "amenity": 73.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 59만원(보증금 900만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 5,
+       "building_id": "1162059500100300000-off",
+       "name": "청룡동 삼오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 청룡동 30",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 41.5,
+       "build_year": 2018,
+       "recent": {
+        "median_rent": 59.0,
+        "median_deposit": 960.0,
+        "rent_p25": 54.0,
+        "rent_p75": 64.0,
+        "n": 6,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 960.0,
+          "rent": 59.0
+         }
+        ],
+        "shown": {
+         "deposit": 960.0,
+         "rent": 59.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 20,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 49.3,
+       "breakdown": {
+        "cost": 40.6,
+        "commute": 38.2,
+        "station": 73.5,
+        "amenity": 73.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 6건의 중앙값은 월세 59만원(보증금 960만원)입니다. 표본이 6건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 6,
+       "building_id": "1162059500101100000-apt",
+       "name": "옛그래프아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 110",
+       "location": {
+        "lat": 37.4795,
+        "lng": 126.9505
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 60.0,
+        "median_deposit": 1050.0,
+        "rent_p25": 55.0,
+        "rent_p75": 65.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1050.0,
+          "rent": 60.0
+         }
+        ],
+        "shown": {
+         "deposit": 1050.0,
+         "rent": 60.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 20,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 46.8,
+       "breakdown": {
+        "cost": 28.1,
+        "commute": 38.2,
+        "station": 73.5,
+        "amenity": 73.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 60만원(보증금 1,050만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다. 역 거리와 통근시간은 동 대표점 기준입니다(건물 도보 자료를 다시 계산하는 중).",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 7,
+       "building_id": "1162059500101200000-apt",
+       "name": "점수없는아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 120",
+       "location": {
+        "lat": 37.4785,
+        "lng": 126.9495
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 62.0,
+        "median_deposit": 1200.0,
+        "rent_p25": 57.0,
+        "rent_p75": 67.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1200.0,
+          "rent": 62.0
+         }
+        ],
+        "shown": {
+         "deposit": 1200.0,
+         "rent": 62.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 20,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 43.1,
+       "breakdown": {
+        "cost": 9.4,
+        "commute": 38.2,
+        "station": 73.5,
+        "amenity": 73.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 62만원(보증금 1,200만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다. 역 거리와 통근시간은 동 대표점 기준입니다(건물 도보 자료를 다시 계산하는 중).",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 8,
+       "building_id": "1162059500100400000-off",
+       "name": "청룡동 사오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 청룡동 40",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2012,
+       "recent": {
+        "median_rent": 63.0,
+        "median_deposit": 1200.0,
+        "rent_p25": 58.0,
+        "rent_p75": 68.0,
+        "n": 3,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1200.0,
+          "rent": 63.0
+         }
+        ],
+        "shown": {
+         "deposit": 1200.0,
+         "rent": 63.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 20,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 41.8,
+       "breakdown": {
+        "cost": 3.1,
+        "commute": 38.2,
+        "station": 73.5,
+        "amenity": 73.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 3건의 중앙값은 월세 63만원(보증금 1,200만원)입니다. 표본이 3건뿐이라 동 시세(월세 중앙값 63만원, 보증금 1,200만원, 30건)와 함께 보세요. 서울대입구역까지 걸어서 6분, 목적지까지 지하철로 20분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 9,
+       "building_id": "1162059500100200000-apt",
+       "name": "청룡동 이아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 청룡동 20",
+       "location": {
+        "lat": 37.478,
+        "lng": 126.949
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2008,
+       "recent": {
+        "median_rent": 61.0,
+        "median_deposit": 1200.0,
+        "rent_p25": 56.0,
+        "rent_p75": 66.0,
+        "n": 12,
+        "latest_contract": "2026-08-12",
+        "small_sample": false
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1200.0,
+          "rent": 61.0
+         }
+        ],
+        "shown": {
+         "deposit": 1200.0,
+         "rent": 61.0
+        }
+       },
+       "station": {
+        "id": "SNU",
+        "name": "서울대입구",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 8,
+        "distance_m": 483,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 23,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 13.1,
+       "breakdown": {
+        "cost": 15.6,
+        "commute": 8.8,
+        "station": 14.7,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 12건의 중앙값은 월세 61만원(보증금 1,200만원)입니다. 서울대입구역까지 걸어서 8분, 목적지까지 지하철로 23분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      }
+     ]
+    },
+    {
+     "adm_cd10": "1162058500",
+     "name": "관악구 낙성대동",
+     "rent": {
+      "median_rent": 61.0,
+      "median_deposit": 900.0,
+      "n": 91,
+      "fallback": "gu"
+     },
+     "commute": {
+      "minutes": 18,
+      "transfers": 0,
+      "mode": "subway"
+     },
+     "candidates": 6,
+     "funnel": {
+      "buildings": 8,
+      "area_band": 7,
+      "budget": 6,
+      "build_year": 6,
+      "commute": 6
+     },
+     "shortage_reason": null,
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1162058500100100000-apt",
+       "name": "낙성대동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 낙성대동 10",
+       "location": {
+        "lat": 37.477,
+        "lng": 126.961
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 55.0,
+        "median_deposit": 1050.0,
+        "rent_p25": 50.0,
+        "rent_p75": 60.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1050.0,
+          "rent": 55.0
+         }
+        ],
+        "shown": {
+         "deposit": 1050.0,
+         "rent": 55.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 4,
+        "distance_m": 239,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 17,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 68.5,
+       "breakdown": {
+        "cost": 71.9,
+        "commute": 97.1,
+        "station": 14.7,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 55만원(보증금 1,050만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 61만원, 보증금 900만원, 91건)와 함께 보세요. 낙성대역까지 걸어서 4분, 목적지까지 지하철로 17분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1162058500100500000-row",
+       "name": "낙성대동 오빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 낙성대동 50",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 50.0,
+       "build_year": 1995,
+       "recent": {
+        "median_rent": 51.0,
+        "median_deposit": 525.0,
+        "rent_p25": 46.0,
+        "rent_p75": 56.0,
+        "n": 5,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 525.0,
+          "rent": 51.0
+         }
+        ],
+        "shown": {
+         "deposit": 525.0,
+         "rent": 51.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 18,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 67.2,
+       "breakdown": {
+        "cost": 90.6,
+        "commute": 76.5,
+        "station": 41.2,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 5건의 중앙값은 월세 51만원(보증금 525만원)입니다. 표본이 5건뿐이라 구 시세(월세 중앙값 61만원, 보증금 900만원, 91건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 18분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 3,
+       "building_id": "1162058500100300000-off",
+       "name": "낙성대동 삼오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 낙성대동 30",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 41.5,
+       "build_year": 2018,
+       "recent": {
+        "median_rent": 57.0,
+        "median_deposit": 840.0,
+        "rent_p25": 52.0,
+        "rent_p75": 62.0,
+        "n": 6,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 840.0,
+          "rent": 57.0
+         }
+        ],
+        "shown": {
+         "deposit": 840.0,
+         "rent": 57.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 18,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 62.2,
+       "breakdown": {
+        "cost": 65.6,
+        "commute": 76.5,
+        "station": 41.2,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 6건의 중앙값은 월세 57만원(보증금 840만원)입니다. 표본이 6건뿐이라 구 시세(월세 중앙값 61만원, 보증금 900만원, 91건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 18분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 4,
+       "building_id": "1162059500101300000-row",
+       "name": "공유빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 관악구 1162059500 130",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 59.0,
+        "median_deposit": 900.0,
+        "rent_p25": 54.0,
+        "rent_p75": 64.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 900.0,
+          "rent": 59.0
+         }
+        ],
+        "shown": {
+         "deposit": 900.0,
+         "rent": 59.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 18,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 58.5,
+       "breakdown": {
+        "cost": 46.9,
+        "commute": 76.5,
+        "station": 41.2,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 59만원(보증금 900만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 61만원, 보증금 900만원, 91건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 18분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 5,
+       "building_id": "1162058500100400000-off",
+       "name": "낙성대동 사오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 관악구 낙성대동 40",
+       "location": null,
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2012,
+       "recent": {
+        "median_rent": 61.0,
+        "median_deposit": 1050.0,
+        "rent_p25": 56.0,
+        "rent_p75": 66.0,
+        "n": 3,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1050.0,
+          "rent": 61.0
+         }
+        ],
+        "shown": {
+         "deposit": 1050.0,
+         "rent": 61.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 6,
+        "distance_m": 341,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 18,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 53.5,
+       "breakdown": {
+        "cost": 21.9,
+        "commute": 76.5,
+        "station": 41.2,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 3건의 중앙값은 월세 61만원(보증금 1,050만원)입니다. 표본이 3건뿐이라 구 시세(월세 중앙값 61만원, 보증금 900만원, 91건)와 함께 보세요. 낙성대역까지 걸어서 6분, 목적지까지 지하철로 18분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 6,
+       "building_id": "1162058500100200000-apt",
+       "name": "낙성대동 이아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 낙성대동 20",
+       "location": {
+        "lat": 37.475,
+        "lng": 126.95899999999999
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2008,
+       "recent": {
+        "median_rent": 59.0,
+        "median_deposit": 1050.0,
+        "rent_p25": 54.0,
+        "rent_p75": 64.0,
+        "n": 12,
+        "latest_contract": "2026-08-12",
+        "small_sample": false
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1050.0,
+          "rent": 59.0
+         }
+        ],
+        "shown": {
+         "deposit": 1050.0,
+         "rent": 59.0
+        }
+       },
+       "station": {
+        "id": "NAK",
+        "name": "낙성대",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 8,
+        "distance_m": 465,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 21,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 19.8,
+       "breakdown": {
+        "cost": 34.4,
+        "commute": 14.7,
+        "station": 14.7,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 12건의 중앙값은 월세 59만원(보증금 1,050만원)입니다. 낙성대역까지 걸어서 8분, 목적지까지 지하철로 21분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      }
+     ]
+    },
+    {
+     "adm_cd10": "1162073500",
+     "name": "관악구 대학동",
+     "rent": {
+      "median_rent": 61.0,
+      "median_deposit": 900.0,
+      "n": 91,
+      "fallback": "gu"
+     },
+     "commute": {
+      "minutes": 47,
+      "transfers": 0,
+      "mode": "subway"
+     },
+     "candidates": 2,
+     "funnel": {
+      "buildings": 8,
+      "area_band": 7,
+      "budget": 7,
+      "build_year": 7,
+      "commute": 2
+     },
+     "shortage_reason": "FEW_IN_COMMUTE",
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1162073500101000000-apt",
+       "name": "신림역앞아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 대학동 100",
+       "location": {
+        "lat": 37.4836,
+        "lng": 126.9302
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 53.0,
+        "median_deposit": 600.0,
+        "rent_p25": 48.0,
+        "rent_p75": 58.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 600.0,
+          "rent": 53.0
+         }
+        ],
+        "shown": {
+         "deposit": 600.0,
+         "rent": 53.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 1,
+        "distance_m": 80,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 19,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 76.2,
+       "breakdown": {
+        "cost": 81.2,
+        "commute": 61.8,
+        "station": 97.1,
+        "amenity": 97.1
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 53만원(보증금 600만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 61만원, 보증금 900만원, 91건)와 함께 보세요. 신림역까지 걸어서 1분, 목적지까지 지하철로 19분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1162073500100100000-apt",
+       "name": "대학동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 관악구 대학동 10",
+       "location": {
+        "lat": 37.471,
+        "lng": 126.938
+       },
+       "area_band": "33to60",
+       "area_m2": 45.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 49.0,
+        "median_deposit": 600.0,
+        "rent_p25": 44.0,
+        "rent_p75": 54.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 600.0,
+          "rent": 49.0
+         }
+        ],
+        "shown": {
+         "deposit": 600.0,
+         "rent": 49.0
+        }
+       },
+       "station": {
+        "id": "SIN",
+        "name": "신림",
+        "lines": [
+         "2"
+        ],
+        "walk_min": 28,
+        "distance_m": 1640,
+        "far_from_station": true,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 44,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 26.4,
+       "breakdown": {
+        "cost": 96.9,
+        "commute": 2.9,
+        "station": 14.7,
+        "amenity": 26.5
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 49만원(보증금 600만원)입니다. 표본이 8건뿐이라 구 시세(월세 중앙값 61만원, 보증금 900만원, 91건)와 함께 보세요. 신림역까지 걸어서 28분, 목적지까지 지하철로 44분(환승 0회) 걸립니다. 가장 가까운 역이 1km 넘게 떨어져 있어 버스 이용 시 달라질 수 있습니다.",
+        "source": "template"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.2
+    },
+    "scores": "2026-11-26",
+    "rent_model": null,
+    "rent_model_status": "not_configured"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "building_basis": 6,
+    "dong_basis": 11
+   },
+   "candidates": 17,
+   "min_candidates": 5,
+   "detached_dong_only": true
+  }
+ },
+ "areas/P3": {
+  "success": true,
+  "data": {
+   "areas": [
+    {
+     "rank": 1,
+     "adm_cd10": "1111053000",
+     "name": "종로구 사직동",
+     "score": 67.5,
+     "breakdown": {
+      "cost": 50.0,
+      "commute": 70.0,
+      "station": 87.5,
+      "amenity": 62.5
+     },
+     "rent": {
+      "median_rent": 62.0,
+      "median_deposit": 1500.0,
+      "median_converted_rent": 69.2,
+      "budget_fit_share": 0.4928,
+      "n": 69,
+      "fallback": "gu",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 13,
+      "transfers": 0,
+      "mode": "walk_only",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 13,
+        "to_station": null,
+        "from_station": null
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "GHM",
+      "name": "광화문",
+      "lines": [
+       "5"
+      ],
+      "walk_min": 13,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "구 전체 월세 중앙값은 62만원(보증금 1,500만원)이고, 2025-09~2026-08 구 전체 월세 계약 중 49%가 예산 안입니다. 광화문역까지 걸어서 13분, 목적지까지 걸어서 13분 걸립니다. 이 동은 거래 표본이 적어 시세와 예산 안 비율은 구 전체 값입니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 2,
+     "adm_cd10": "1111061500",
+     "name": "종로구 종로1·2·3·4가동",
+     "score": 65.0,
+     "breakdown": {
+      "cost": 70.0,
+      "commute": 90.0,
+      "station": 12.5,
+      "amenity": 87.5
+     },
+     "rent": {
+      "median_rent": 59.5,
+      "median_deposit": 1500.0,
+      "median_converted_rent": 66.8,
+      "budget_fit_share": 0.625,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 10,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 4,
+        "to_station": "종로3가",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "5",
+        "from_station": "종로3가",
+        "to_station": "광화문",
+        "stops": 1,
+        "minutes": 6
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "광화문"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "JR3",
+      "name": "종로3가",
+      "lines": [
+       "3",
+       "5"
+      ],
+      "walk_min": 4,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "종로구 종로1·2·3·4가동의 월세 중앙값은 59.5만원(보증금 1,500만원)이고, 2025-09~2026-08 월세 계약 중 62%가 예산 안입니다. 종로3가역까지 걸어서 4분, 목적지까지 지하철로 10분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 3,
+     "adm_cd10": "1141056500",
+     "name": "서대문구 충현동",
+     "score": 47.5,
+     "breakdown": {
+      "cost": 90.0,
+      "commute": 50.0,
+      "station": 37.5,
+      "amenity": 12.5
+     },
+     "rent": {
+      "median_rent": 54.5,
+      "median_deposit": 1250.0,
+      "median_converted_rent": 60.5,
+      "budget_fit_share": 1.0,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 13,
+      "transfers": 0,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 8,
+        "to_station": "서대문",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "5",
+        "from_station": "서대문",
+        "to_station": "광화문",
+        "stops": 1,
+        "minutes": 5
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "광화문"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SDM",
+      "name": "서대문",
+      "lines": [
+       "5"
+      ],
+      "walk_min": 8,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "서대문구 충현동의 월세 중앙값은 54.5만원(보증금 1,250만원)이고, 2025-09~2026-08 월세 계약 중 100%가 예산 안입니다. 서대문역까지 걸어서 8분, 목적지까지 지하철로 13분(환승 0회) 걸립니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 4,
+     "adm_cd10": "1114052000",
+     "name": "중구 소공동",
+     "score": 35.0,
+     "breakdown": {
+      "cost": 10.0,
+      "commute": 30.0,
+      "station": null,
+      "amenity": null
+     },
+     "rent": {
+      "median_rent": 69.5,
+      "median_deposit": 1875.0,
+      "median_converted_rent": 78.6,
+      "budget_fit_share": 0.25,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 21,
+      "transfers": 0,
+      "mode": "walk_only",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 21,
+        "to_station": null,
+        "from_station": null
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "SEO",
+      "name": "서울역",
+      "lines": [
+       "4"
+      ],
+      "walk_min": 12,
+      "far_from_station": false
+     },
+     "amenity": {
+      "convenience_store": null,
+      "supermarket": null,
+      "cafe": null,
+      "restaurant": null,
+      "clinic": null,
+      "pharmacy": null
+     },
+     "reason": {
+      "text": "중구 소공동의 월세 중앙값은 69.5만원(보증금 1,875만원)이고, 2025-09~2026-08 월세 계약 중 25%가 예산 안입니다. 서울역까지 걸어서 12분, 목적지까지 걸어서 21분 걸립니다. 교통·생활편의 점수 자료가 없어 총점에서 중간값(50)으로 계산했습니다.",
+      "source": "template"
+     }
+    },
+    {
+     "rank": 5,
+     "adm_cd10": "1165051000",
+     "name": "서초구 서초1동",
+     "score": 35.0,
+     "breakdown": {
+      "cost": 30.0,
+      "commute": 10.0,
+      "station": 62.5,
+      "amenity": 37.5
+     },
+     "rent": {
+      "median_rent": 64.5,
+      "median_deposit": 1875.0,
+      "median_converted_rent": 73.6,
+      "budget_fit_share": 0.35,
+      "n": 40,
+      "fallback": "dong",
+      "source": "median"
+     },
+     "commute": {
+      "minutes": 43,
+      "transfers": 1,
+      "mode": "subway",
+      "legs": [
+       {
+        "mode": "walk",
+        "minutes": 8,
+        "to_station": "교대",
+        "from_station": null
+       },
+       {
+        "mode": "ride",
+        "line": "3",
+        "from_station": "교대",
+        "to_station": "종로3가",
+        "stops": 1,
+        "minutes": 23
+       },
+       {
+        "mode": "transfer",
+        "station": "종로3가",
+        "minutes": 6
+       },
+       {
+        "mode": "ride",
+        "line": "5",
+        "from_station": "종로3가",
+        "to_station": "광화문",
+        "stops": 1,
+        "minutes": 6
+       },
+       {
+        "mode": "walk",
+        "minutes": 0,
+        "to_station": null,
+        "from_station": "광화문"
+       }
+      ]
+     },
+     "nearest_station": {
+      "id": "GYO",
+      "name": "교대",
+      "lines": [
+       "2",
+       "3"
+      ],
+      "walk_min": 8,
+      "far_from_station": false
+     },
+     "amenity": {
+      "cafe": 20,
+      "convenience_store": 12
+     },
+     "reason": {
+      "text": "서초구 서초1동의 월세 중앙값은 64.5만원(보증금 1,875만원)이고, 2025-09~2026-08 월세 계약 중 35%가 예산 안입니다. 교대역까지 걸어서 8분, 목적지까지 지하철로 43분(환승 1회) 걸립니다.",
+      "source": "template"
+     }
+    }
+   ]
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.8
+    },
+    "scores": "2026-11-26"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "walk_only": 2,
+    "unreachable": 0
+   },
+   "candidates": 5,
+   "scores_missing": 1,
+   "empty_reason": null
+  }
+ },
+ "buildings/P3": {
+  "success": true,
+  "data": {
+   "dongs": [
+    {
+     "adm_cd10": "1111053000",
+     "name": "종로구 사직동",
+     "rent": {
+      "median_rent": 62.5,
+      "median_deposit": 1200.0,
+      "n": 52,
+      "fallback": "gu"
+     },
+     "commute": {
+      "minutes": 13,
+      "transfers": 0,
+      "mode": "walk_only"
+     },
+     "candidates": 0,
+     "funnel": {
+      "buildings": 0,
+      "area_band": 0,
+      "budget": 0,
+      "build_year": 0,
+      "commute": 0
+     },
+     "shortage_reason": "FEW_BUILDINGS",
+     "buildings": []
+    },
+    {
+     "adm_cd10": "1111061500",
+     "name": "종로구 종로1·2·3·4가동",
+     "rent": {
+      "median_rent": 60.0,
+      "median_deposit": 1200.0,
+      "n": 30,
+      "fallback": "dong"
+     },
+     "commute": {
+      "minutes": 10,
+      "transfers": 0,
+      "mode": "subway"
+     },
+     "candidates": 5,
+     "funnel": {
+      "buildings": 7,
+      "area_band": 6,
+      "budget": 5,
+      "build_year": 5,
+      "commute": 5
+     },
+     "shortage_reason": null,
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1111061500100500000-row",
+       "name": "종로1·2·3·4가동 오빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 종로구 종로1·2·3·4가동 50",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 30.0,
+       "build_year": 1995,
+       "recent": {
+        "median_rent": 50.0,
+        "median_deposit": 600.0,
+        "rent_p25": 45.0,
+        "rent_p75": 55.0,
+        "n": 5,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 600.0,
+          "rent": 50.0
+         }
+        ],
+        "shown": {
+         "deposit": 600.0,
+         "rent": 50.0
+        }
+       },
+       "station": {
+        "id": "JR3",
+        "name": "종로3가",
+        "lines": [
+         "3",
+         "5"
+        ],
+        "walk_min": 4,
+        "distance_m": 257,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 10,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 67.5,
+       "breakdown": {
+        "cost": 85.0,
+        "commute": 85.0,
+        "station": 15.0,
+        "amenity": 85.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 5건의 중앙값은 월세 50만원(보증금 600만원)입니다. 표본이 5건뿐이라 동 시세(월세 중앙값 60만원, 보증금 1,200만원, 30건)와 함께 보세요. 종로3가역까지 걸어서 4분, 목적지까지 지하철로 10분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1111061500100300000-off",
+       "name": "종로1·2·3·4가동 삼오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 종로구 종로1·2·3·4가동 30",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 21.5,
+       "build_year": 2018,
+       "recent": {
+        "median_rent": 56.0,
+        "median_deposit": 960.0,
+        "rent_p25": 51.0,
+        "rent_p75": 61.0,
+        "n": 6,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 960.0,
+          "rent": 56.0
+         }
+        ],
+        "shown": {
+         "deposit": 960.0,
+         "rent": 56.0
+        }
+       },
+       "station": {
+        "id": "JR3",
+        "name": "종로3가",
+        "lines": [
+         "3",
+         "5"
+        ],
+        "walk_min": 4,
+        "distance_m": 257,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 10,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 52.5,
+       "breakdown": {
+        "cost": 25.0,
+        "commute": 85.0,
+        "station": 15.0,
+        "amenity": 85.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 6건의 중앙값은 월세 56만원(보증금 960만원)입니다. 표본이 6건뿐이라 동 시세(월세 중앙값 60만원, 보증금 1,200만원, 30건)와 함께 보세요. 종로3가역까지 걸어서 4분, 목적지까지 지하철로 10분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 3,
+       "building_id": "1111061500100100000-apt",
+       "name": "종로1·2·3·4가동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 종로구 종로1·2·3·4가동 10",
+       "location": {
+        "lat": 37.573,
+        "lng": 126.991
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 54.0,
+        "median_deposit": 1200.0,
+        "rent_p25": 49.0,
+        "rent_p75": 59.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1200.0,
+          "rent": 54.0
+         }
+        ],
+        "shown": {
+         "deposit": 1200.0,
+         "rent": 54.0
+        }
+       },
+       "station": {
+        "id": "JR3",
+        "name": "종로3가",
+        "lines": [
+         "3",
+         "5"
+        ],
+        "walk_min": 5,
+        "distance_m": 305,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 11,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 51.2,
+       "breakdown": {
+        "cost": 45.0,
+        "commute": 45.0,
+        "station": 65.0,
+        "amenity": 50.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 54만원(보증금 1,200만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 60만원, 보증금 1,200만원, 30건)와 함께 보세요. 종로3가역까지 걸어서 5분, 목적지까지 지하철로 11분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 4,
+       "building_id": "1111061500100200000-apt",
+       "name": "종로1·2·3·4가동 이아파트",
+       "type": "apartment",
+       "address": "서울특별시 종로구 종로1·2·3·4가동 20",
+       "location": {
+        "lat": 37.571000000000005,
+        "lng": 126.98899999999999
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2008,
+       "recent": {
+        "median_rent": 58.0,
+        "median_deposit": 1200.0,
+        "rent_p25": 53.0,
+        "rent_p75": 63.0,
+        "n": 12,
+        "latest_contract": "2026-08-12",
+        "small_sample": false
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1200.0,
+          "rent": 58.0
+         }
+        ],
+        "shown": {
+         "deposit": 1200.0,
+         "rent": 58.0
+        }
+       },
+       "station": {
+        "id": "JR3",
+        "name": "종로3가",
+        "lines": [
+         "3",
+         "5"
+        ],
+        "walk_min": 5,
+        "distance_m": 281,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 11,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 48.8,
+       "breakdown": {
+        "cost": 15.0,
+        "commute": 65.0,
+        "station": 65.0,
+        "amenity": 50.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 12건의 중앙값은 월세 58만원(보증금 1,200만원)입니다. 종로3가역까지 걸어서 5분, 목적지까지 지하철로 11분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 5,
+       "building_id": "1111061500100400000-off",
+       "name": "종로1·2·3·4가동 사오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 종로구 종로1·2·3·4가동 40",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2012,
+       "recent": {
+        "median_rent": 60.0,
+        "median_deposit": 1200.0,
+        "rent_p25": 55.0,
+        "rent_p75": 65.0,
+        "n": 3,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1200.0,
+          "rent": 60.0
+         }
+        ],
+        "shown": {
+         "deposit": 1200.0,
+         "rent": 60.0
+        }
+       },
+       "station": {
+        "id": "JR3",
+        "name": "종로3가",
+        "lines": [
+         "3",
+         "5"
+        ],
+        "walk_min": 4,
+        "distance_m": 257,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 10,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 47.5,
+       "breakdown": {
+        "cost": 5.0,
+        "commute": 85.0,
+        "station": 15.0,
+        "amenity": 85.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 3건의 중앙값은 월세 60만원(보증금 1,200만원)입니다. 표본이 3건뿐이라 동 시세(월세 중앙값 60만원, 보증금 1,200만원, 30건)와 함께 보세요. 종로3가역까지 걸어서 4분, 목적지까지 지하철로 10분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      }
+     ]
+    },
+    {
+     "adm_cd10": "1141056500",
+     "name": "서대문구 충현동",
+     "rent": {
+      "median_rent": 55.0,
+      "median_deposit": 1000.0,
+      "n": 30,
+      "fallback": "dong"
+     },
+     "commute": {
+      "minutes": 13,
+      "transfers": 0,
+      "mode": "subway"
+     },
+     "candidates": 5,
+     "funnel": {
+      "buildings": 7,
+      "area_band": 6,
+      "budget": 5,
+      "build_year": 5,
+      "commute": 5
+     },
+     "shortage_reason": null,
+     "buildings": [
+      {
+       "rank": 1,
+       "building_id": "1141056500100100000-apt",
+       "name": "충현동 일아파트",
+       "type": "apartment",
+       "address": "서울특별시 서대문구 충현동 10",
+       "location": {
+        "lat": 37.562999999999995,
+        "lng": 126.965
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2015,
+       "recent": {
+        "median_rent": 49.0,
+        "median_deposit": 1000.0,
+        "rent_p25": 44.0,
+        "rent_p75": 54.0,
+        "n": 8,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1000.0,
+          "rent": 49.0
+         }
+        ],
+        "shown": {
+         "deposit": 1000.0,
+         "rent": 49.0
+        }
+       },
+       "station": {
+        "id": "SDM",
+        "name": "서대문",
+        "lines": [
+         "5"
+        ],
+        "walk_min": 6,
+        "distance_m": 342,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 11,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 61.2,
+       "breakdown": {
+        "cost": 75.0,
+        "commute": 55.0,
+        "station": 65.0,
+        "amenity": 50.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 8건의 중앙값은 월세 49만원(보증금 1,000만원)입니다. 표본이 8건뿐이라 동 시세(월세 중앙값 55만원, 보증금 1,000만원, 30건)와 함께 보세요. 서대문역까지 걸어서 6분, 목적지까지 지하철로 11분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 2,
+       "building_id": "1141056500100500000-row",
+       "name": "충현동 오빌라",
+       "type": "rowhouse",
+       "address": "서울특별시 서대문구 충현동 50",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 30.0,
+       "build_year": 1995,
+       "recent": {
+        "median_rent": 45.0,
+        "median_deposit": 500.0,
+        "rent_p25": 40.0,
+        "rent_p75": 50.0,
+        "n": 5,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 500.0,
+          "rent": 45.0
+         }
+        ],
+        "shown": {
+         "deposit": 500.0,
+         "rent": 45.0
+        }
+       },
+       "station": {
+        "id": "SDM",
+        "name": "서대문",
+        "lines": [
+         "5"
+        ],
+        "walk_min": 8,
+        "distance_m": 481,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 13,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 50.0,
+       "breakdown": {
+        "cost": 95.0,
+        "commute": 25.0,
+        "station": 65.0,
+        "amenity": 15.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 5건의 중앙값은 월세 45만원(보증금 500만원)입니다. 표본이 5건뿐이라 동 시세(월세 중앙값 55만원, 보증금 1,000만원, 30건)와 함께 보세요. 서대문역까지 걸어서 8분, 목적지까지 지하철로 13분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 3,
+       "building_id": "1141056500100200000-apt",
+       "name": "충현동 이아파트",
+       "type": "apartment",
+       "address": "서울특별시 서대문구 충현동 20",
+       "location": {
+        "lat": 37.561,
+        "lng": 126.963
+       },
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2008,
+       "recent": {
+        "median_rent": 53.0,
+        "median_deposit": 1000.0,
+        "rent_p25": 48.0,
+        "rent_p75": 58.0,
+        "n": 12,
+        "latest_contract": "2026-08-12",
+        "small_sample": false
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1000.0,
+          "rent": 53.0
+         }
+        ],
+        "shown": {
+         "deposit": 1000.0,
+         "rent": 53.0
+        }
+       },
+       "station": {
+        "id": "SDM",
+        "name": "서대문",
+        "lines": [
+         "5"
+        ],
+        "walk_min": 11,
+        "distance_m": 621,
+        "far_from_station": false,
+        "basis": "building"
+       },
+       "commute": {
+        "minutes": 16,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "building"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 7,
+         "convenience_store": 3
+        },
+        "basis": "building"
+       },
+       "score": 43.8,
+       "breakdown": {
+        "cost": 55.0,
+        "commute": 5.0,
+        "station": 65.0,
+        "amenity": 50.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 12건의 중앙값은 월세 53만원(보증금 1,000만원)입니다. 서대문역까지 걸어서 11분, 목적지까지 지하철로 16분(환승 0회) 걸립니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 4,
+       "building_id": "1141056500100300000-off",
+       "name": "충현동 삼오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 서대문구 충현동 30",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 21.5,
+       "build_year": 2018,
+       "recent": {
+        "median_rent": 51.0,
+        "median_deposit": 800.0,
+        "rent_p25": 46.0,
+        "rent_p75": 56.0,
+        "n": 6,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 800.0,
+          "rent": 51.0
+         }
+        ],
+        "shown": {
+         "deposit": 800.0,
+         "rent": 51.0
+        }
+       },
+       "station": {
+        "id": "SDM",
+        "name": "서대문",
+        "lines": [
+         "5"
+        ],
+        "walk_min": 8,
+        "distance_m": 481,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 13,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 42.5,
+       "breakdown": {
+        "cost": 65.0,
+        "commute": 25.0,
+        "station": 65.0,
+        "amenity": 15.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 6건의 중앙값은 월세 51만원(보증금 800만원)입니다. 표본이 6건뿐이라 동 시세(월세 중앙값 55만원, 보증금 1,000만원, 30건)와 함께 보세요. 서대문역까지 걸어서 8분, 목적지까지 지하철로 13분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      },
+      {
+       "rank": 5,
+       "building_id": "1141056500100400000-off",
+       "name": "충현동 사오피스텔",
+       "type": "officetel",
+       "address": "서울특별시 서대문구 충현동 40",
+       "location": null,
+       "area_band": "le33",
+       "area_m2": 25.0,
+       "build_year": 2012,
+       "recent": {
+        "median_rent": 55.0,
+        "median_deposit": 1000.0,
+        "rent_p25": 50.0,
+        "rent_p75": 60.0,
+        "n": 3,
+        "latest_contract": "2026-08-12",
+        "small_sample": true
+       },
+       "expected": {
+        "source": "recent_median",
+        "steps": [
+         {
+          "deposit": 1000.0,
+          "rent": 55.0
+         }
+        ],
+        "shown": {
+         "deposit": 1000.0,
+         "rent": 55.0
+        }
+       },
+       "station": {
+        "id": "SDM",
+        "name": "서대문",
+        "lines": [
+         "5"
+        ],
+        "walk_min": 8,
+        "distance_m": 481,
+        "far_from_station": false,
+        "basis": "dong"
+       },
+       "commute": {
+        "minutes": 13,
+        "transfers": 0,
+        "mode": "subway",
+        "basis": "dong"
+       },
+       "amenity": {
+        "counts": {
+         "cafe": 20,
+         "convenience_store": 12
+        },
+        "basis": "dong"
+       },
+       "score": 35.0,
+       "breakdown": {
+        "cost": 35.0,
+        "commute": 25.0,
+        "station": 65.0,
+        "amenity": 15.0
+       },
+       "reason": {
+        "text": "최근 12개월 월세 신규 계약 3건의 중앙값은 월세 55만원(보증금 1,000만원)입니다. 표본이 3건뿐이라 동 시세(월세 중앙값 55만원, 보증금 1,000만원, 30건)와 함께 보세요. 서대문역까지 걸어서 8분, 목적지까지 지하철로 13분(환승 0회) 걸립니다. 이 건물은 저장된 좌표가 없어 역 거리와 통근시간은 동 대표점 기준입니다.",
+        "source": "template"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.8
+    },
+    "scores": "2026-11-26",
+    "rent_model": null,
+    "rent_model_status": "not_configured"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "building_basis": 4,
+    "dong_basis": 6
+   },
+   "candidates": 10,
+   "min_candidates": 5,
+   "detached_dong_only": true
+  }
+ },
+ "areas/empty": {
+  "success": true,
+  "data": {
+   "areas": []
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.8
+    },
+    "scores": "2026-11-26"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "walk_only": 0,
+    "unreachable": 0
+   },
+   "candidates": 0,
+   "scores_missing": 0,
+   "empty_reason": "NO_AREA_IN_BUDGET"
+  }
+ },
+ "buildings/empty": {
+  "success": true,
+  "data": {
+   "dongs": [
+    {
+     "adm_cd10": "1162059500",
+     "name": "관악구 청룡동",
+     "rent": {
+      "median_rent": 48.0,
+      "median_deposit": 800.0,
+      "n": 32,
+      "fallback": "dong"
+     },
+     "commute": {
+      "minutes": 6,
+      "transfers": 0,
+      "mode": "walk_only"
+     },
+     "candidates": 0,
+     "funnel": {
+      "buildings": 11,
+      "area_band": 10,
+      "budget": 0,
+      "build_year": 0,
+      "commute": 0
+     },
+     "shortage_reason": "FEW_IN_BUDGET",
+     "buildings": []
+    },
+    {
+     "adm_cd10": "1162058500",
+     "name": "관악구 낙성대동",
+     "rent": {
+      "median_rent": 47.0,
+      "median_deposit": 700.0,
+      "n": 93,
+      "fallback": "gu"
+     },
+     "commute": {
+      "minutes": 9,
+      "transfers": 0,
+      "mode": "subway"
+     },
+     "candidates": 0,
+     "funnel": {
+      "buildings": 8,
+      "area_band": 7,
+      "budget": 0,
+      "build_year": 0,
+      "commute": 0
+     },
+     "shortage_reason": "FEW_IN_BUDGET",
+     "buildings": []
+    },
+    {
+     "adm_cd10": "1162073500",
+     "name": "관악구 대학동",
+     "rent": {
+      "median_rent": 47.0,
+      "median_deposit": 700.0,
+      "n": 93,
+      "fallback": "gu"
+     },
+     "commute": {
+      "minutes": 32,
+      "transfers": 0,
+      "mode": "walk_only"
+     },
+     "candidates": 0,
+     "funnel": {
+      "buildings": 8,
+      "area_band": 7,
+      "budget": 0,
+      "build_year": 0,
+      "commute": 0
+     },
+     "shortage_reason": "FEW_IN_BUDGET",
+     "buildings": []
+    }
+   ]
+  },
+  "error": null,
+  "meta": {
+   "rent_period": "2025-09~2026-08",
+   "sources": {
+    "rent": "2026-11-26",
+    "conversion_rate": {
+     "as_of": "2026-07",
+     "stale": false,
+     "rate_pct": 5.8
+    },
+    "scores": "2026-11-26",
+    "rent_model": null,
+    "rent_model_status": "not_configured"
+   },
+   "commute": {
+    "mode": "subway",
+    "dest_far_from_station": false,
+    "building_basis": 0,
+    "dong_basis": 0
+   },
+   "candidates": 0,
+   "min_candidates": 5,
+   "detached_dong_only": true
+  }
+ }
+}
