@@ -1,5 +1,7 @@
 # S8b 분석 코드(실행 전에 만들 수 있는 부분) — TDD 기록
 
+> 2026-11-27 #57(PR #106)이 참가자 분석을 K1·K2로 바꾸면서 `engine_conditions`·`kpi3_judged`와 관련 테스트를 지웠다. 아래 표의 옛 키·테스트 이름은 작성 당시 기록이고, 지금 정의는 `docs/eval/kpi-protocol.md`가 원본이다(`SUS_MIN`도 이제 68).
+
 ## 1. 근거와 범위
 
 - 계획: [개발 계획](../plan.md) S8b, [KPI 실험 계획서](../eval/kpi-protocol.md) 2.5·2.6·3장·4장(사전 등록), [S8a TDD](s8a-kpi.tdd.md) 6장 "남은 일".

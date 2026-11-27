@@ -1,5 +1,7 @@
 # S8a KPI 실험 계획서·분석 뼈대 — TDD 기록
 
+> 2026-11-27 #57(PR #106)이 지표 이름·키를 바꿨다(KPI 3 → 조건 충족률 `cond_rate`, KPI 4 → 참가자 K1, `kpi3_with_commute` → `cond_rate_with_commute`). 아래 표의 옛 이름·테스트 이름은 작성 당시 기록이고, 지금 정의는 `docs/eval/kpi-protocol.md`가 원본이다.
+
 ## 1. 근거와 범위
 
 - 계획: [개발 계획](../plan.md) S8a·S8b. 결정 D6(C 혼합과 순환 평가를 막는 조건)이 S8a 절보다 우선한다. D6 본문은 `docs/decisions-d1-d3-d6`·`docs/contract-commute-legs` 브랜치의 plan.md에 있다.
