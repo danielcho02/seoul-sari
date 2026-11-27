@@ -3,9 +3,18 @@
 금액은 만원, 시간은 분, 비율은 0~1이다. 요청은 엄격하게 받는다(모르는 필드·문자열 숫자·NaN 거부).
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    WithJsonSchema,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from sari.commute.build import SEOUL_BBOX
 from sari.commute.params import MAX_WALK_KM
@@ -19,6 +28,12 @@ LineId = Literal[
     "1", "2", "3", "4", "5", "6", "7", "8", "9",
     "신분당", "경의중앙", "공항철도", "수인분당", "경춘", "우이신설", "신림",
 ]  # fmt: skip
+# S10b: 표시용 안심 구간(S10a 점수 경계로 정한다). null = 점수를 모른다
+SafetyBand = Literal["high", "medium", "low"]
+# S10b meta.safety_ranking: 안심 중요도(>0) 반영 상태(plan S10b "공통 순위 규칙")
+SafetyRanking = Literal[
+    "applied", "partial", "unavailable", "fallback_partial", "fallback_unavailable"
+]
 ErrorCode = Literal[
     "VALIDATION_ERROR",  # 422 입력 검증 실패·깨진 JSON
     "NOT_FOUND",  # 404
@@ -50,16 +65,26 @@ class Budget(_Request):
 
 
 class Weights(_Request):
-    """항목별 중요도 0~100. 합이 100이 아니면 비율로 정규화한다(합 0은 거부)."""
+    """항목별 중요도 0~100. 합이 100이 아니면 비율로 정규화한다(다섯 항목 합 0은 거부)."""
 
     cost: int = Field(ge=0, le=100)
     commute: int = Field(ge=0, le=100)
     station: int = Field(ge=0, le=100)
     amenity: int = Field(ge=0, le=100)
+    # default_factory: 스키마에 default가 들어가면 생성 타입에서 필수가 되어 프런트 요청 값이 모두
+    # 바뀐다(housing_types와 같은 방식). 기본값 0은 description에 적는다.
+    safety: int = Field(
+        default_factory=int,
+        ge=0,
+        le=100,
+        description="S10b 안심 중요도(기본 0). 생략·0이면 기존 순위·점수 그대로. 0보다 크면 "
+        "meta.safety_ranking에 반영 상태가 나온다. 안심 값이 없는 후보는 안심을 뺀 나머지 중요도로 "
+        "정렬한다(S10a 자료가 없는 동안은 모든 후보가 그렇다)",
+    )
 
     @model_validator(mode="after")
     def _not_all_zero(self) -> "Weights":
-        if not (self.cost or self.commute or self.station or self.amenity):
+        if not (self.cost or self.commute or self.station or self.amenity or self.safety):
             raise ValueError("중요도가 모두 0이다")
         return self
 
@@ -100,6 +125,24 @@ class Breakdown(BaseModel):
         description="null = 이 동의 생활편의 점수를 모른다. 아는 동끼리의 백분위에서 빠지고 "
         "총점에는 중간값 50으로 들어간다"
     )
+    safety: float | None = Field(
+        description="S10b 순위용 안심 백분위(후보 안). null = 안심 점수를 모른다(총점에 50으로 "
+        "넣지 않는다). 안심 중요도 생략·0에도 항상 있다. 화면에 숫자로 보이지 않는다"
+    )
+
+
+class Safety(BaseModel):
+    """S10b 표시용 방범시설 현황(CCTV·안전비상벨 개소 수로 만든 대리지표. 범죄 통계가 아니다)."""
+
+    band: SafetyBand | None = Field(description="안심 구간. null = 모름(점수 NULL)")
+    cctv_count: int | None = Field(description="반경 안 방범 CCTV 개소 수. null = 모름, 0 = 없음")
+    bell_count: int | None = Field(
+        description="반경 안 안전비상벨 개소 수(일체형 포함). null = 모름"
+    )
+
+
+class BuildingSafety(Safety):
+    basis: Basis = Field(description="building = 건물 좌표 기준, dong = 동 값을 쓴다")
 
 
 class Rent(BaseModel):
@@ -172,7 +215,8 @@ class Area(BaseModel):
     adm_cd10: str
     name: str
     score: float = Field(
-        description="Σ 중요도 × breakdown / Σ 중요도(0~100). null인 breakdown 항목은 50으로 넣는다"
+        description="Σ 중요도 × breakdown / Σ 중요도(0~100). null인 교통·생활편의 항목은 50으로 "
+        "넣는다. null인 안심 값은 50이 아니라 그 후보의 가중합에서 뺀다(S10b)"
     )
     breakdown: Breakdown
     rent: Rent
@@ -182,6 +226,7 @@ class Area(BaseModel):
         description="카테고리별 시설 수. null = 그 카테고리 자료가 없어 모른다"
     )
     reason: Reason
+    safety: Safety
 
 
 class ConversionRateSource(BaseModel):
@@ -207,7 +252,32 @@ class CommuteMeta(BaseModel):
     )
 
 
-class AreaMeta(BaseModel):
+# null이 아니라 키를 생략하므로 스키마는 null 없는 문자열 열거값이다(프런트 계약 검사가
+# "null을 한 번은 보낸다"를 요구하지 않게).
+RankingField = Annotated[
+    SafetyRanking | None,
+    WithJsonSchema({"type": "string", "enum": list(get_args(SafetyRanking))}),
+]
+_RANKING_DOC = (
+    "안심 중요도(>0) 반영 상태. 전원 반영 applied, 일부 partial, 전원 NULL이면 요청의 기존 "
+    "중요도로 unavailable, 기본 중요도로 fallback_partial·fallback_unavailable. "
+    "안심 중요도 생략·0이거나 후보가 없으면 키가 없다"
+)
+
+
+class _OmitNullSafetyRanking(BaseModel):
+    """meta.safety_ranking은 값이 없을 때 null이 아니라 키를 생략한다(plan S10b)."""
+
+    # 반환 타입을 적지 않는다: 적으면 OpenAPI 스키마가 속성 없는 object로 나온다.
+    @model_serializer(mode="wrap")
+    def _drop_null_ranking(self, handler: SerializerFunctionWrapHandler):
+        out = handler(self)
+        if out.get("safety_ranking") is None:
+            out.pop("safety_ranking", None)
+        return out
+
+
+class AreaMeta(_OmitNullSafetyRanking):
     rent_period: str = Field(description="월세 통계 기간 YYYY-MM~YYYY-MM")
     sources: Sources
     commute: CommuteMeta
@@ -216,6 +286,7 @@ class AreaMeta(BaseModel):
         description="돌려준 동 중 교통·생활편의 점수를 하나라도 모르는(breakdown null) 동의 수"
     )
     empty_reason: EmptyReason | None = Field(description="areas가 비었을 때만 값이 있다")
+    safety_ranking: RankingField = Field(None, description=_RANKING_DOC)
 
 
 class AreaData(BaseModel):
@@ -349,6 +420,10 @@ class BuildingBreakdown(BaseModel):
     commute: float
     station: float | None = Field(description="null = 교통 점수를 모른다. 총점에는 50")
     amenity: float | None = Field(description="null = 생활편의 점수를 모른다. 총점에는 50")
+    safety: float | None = Field(
+        description="S10b 순위용 안심 백분위(모든 대상 동의 후보 안). null = 모른다(총점에 50으로 "
+        "넣지 않는다). 안심 중요도 생략·0에도 항상 있다. 화면에 숫자로 보이지 않는다"
+    )
 
 
 class Building(BaseModel):
@@ -369,9 +444,14 @@ class Building(BaseModel):
     station: BuildingStation
     commute: BuildingCommute
     amenity: BuildingAmenity
-    score: float = Field(description="Σ 중요도 × breakdown / Σ 중요도(0~100)")
+    score: float = Field(
+        description="Σ 중요도 × breakdown / Σ 중요도(0~100). null인 안심 값은 가중합에서 뺀다(S10b)"
+    )
     breakdown: BuildingBreakdown
     reason: Reason
+    safety: BuildingSafety = Field(
+        description="S10b 방범시설 현황. basis = 좌표가 저장된 아파트면 building, 아니면 dong"
+    )
 
 
 class Funnel(BaseModel):
@@ -437,7 +517,7 @@ class BuildingCommuteMeta(BaseModel):
     dong_basis: int = Field(description="돌려준 건물 중 동 대표점 기준 통근 수")
 
 
-class BuildingMeta(BaseModel):
+class BuildingMeta(_OmitNullSafetyRanking):
     rent_period: str = Field(description="월세 통계 기간 YYYY-MM~YYYY-MM")
     sources: BuildingSources
     commute: BuildingCommuteMeta
@@ -446,6 +526,7 @@ class BuildingMeta(BaseModel):
     detached_dong_only: bool = Field(
         description="요청에 단독다가구가 있다. 지번이 없어 건물 후보가 없고 동 시세에만 쓴다(D2)"
     )
+    safety_ranking: RankingField = Field(None, description=_RANKING_DOC)
 
 
 class BuildingData(BaseModel):

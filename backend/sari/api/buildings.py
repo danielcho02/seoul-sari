@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends
 from sari.api.areas import CommuteData, CommuteDep, CommuteStore, build_sources, round_or_none
 from sari.api.errors import AppError, validation_error
 from sari.api.predictions import RentPredictions, load_predictions, s7a_key
+from sari.api.safety_ranking import plan_ranking
 from sari.api.schemas import (
     Building,
     BuildingAmenity,
@@ -28,6 +29,7 @@ from sari.api.schemas import (
     BuildingEnvelope,
     BuildingMeta,
     BuildingRequest,
+    BuildingSafety,
     BuildingSources,
     BuildingStation,
     DongCommute,
@@ -212,11 +214,18 @@ def _building(
         ),
         score=round(r.score, 1),
         breakdown=BuildingBreakdown.model_validate(
-            {k: round_or_none(r.breakdown[k]) for k in FACTORS}
+            {**{k: round_or_none(r.breakdown[k]) for k in FACTORS}, "safety": None}
         ),
         reason=Reason(
             text=reason_text(r, station.name, dong_rent, (source, shown)),
             source="template",
+        ),
+        # S10a 자료가 없어 모른다(2f에서 채운다). basis는 저장된 좌표가 있으면 building(plan S10b)
+        safety=BuildingSafety(
+            band=None,
+            cctv_count=None,
+            bell_count=None,
+            basis="dong" if row.point is None else "building",
         ),
     )
 
@@ -309,7 +318,8 @@ def _recommend(
             rows.get(code, []), by_point, by_point.get(code), dongs[code].scores, filters
         )
         candidates += passed
-    ranked = rank_buildings(candidates, req.weights.model_dump(), src.rate_pct)
+    weights, safety_ranking = plan_ranking(req.weights, len(candidates))
+    ranked = rank_buildings(candidates, weights, src.rate_pct)
 
     per_dong: dict[str, list[Building]] = {code: [] for code in codes}
     for r in ranked:
@@ -339,6 +349,7 @@ def _recommend(
         candidates=len(candidates),
         min_candidates=MIN_CANDIDATES,
         detached_dong_only="detached" in req.housing_types,
+        safety_ranking=safety_ranking,
     )
     return BuildingEnvelope(success=True, data=BuildingData(dongs=out), error=None, meta=meta)
 
