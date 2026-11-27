@@ -1,6 +1,6 @@
 # S8a KPI 실험 계획서 (사전 등록)
 
-*작성 2026-10-19 · 개정 2026-11-26(#57) · 근거: [개발 계획](../plan.md) S8a·S8b, 결정 D6(2026-10-19, C 혼합, council 4표), [PRD](../PRD.md) 8·11장(#71 개정 K1~K10), [#56](https://github.com/danielcho02/seoul-sari/issues/56) 결정(2026-11-24 초안 1~5행, 2026-11-25 6a·7a·7b) · 사전 등록 값: `backend/sari/eval/protocol.py`*
+*작성 2026-10-19 · 개정 2026-11-27(#57) · 근거: [개발 계획](../plan.md) S8a·S8b, 결정 D6(2026-10-19, C 혼합, council 4표), [PRD](../PRD.md) 8·11장(#71 개정 K1~K10), [#56](https://github.com/danielcho02/seoul-sari/issues/56) 결정(2026-11-24 초안 1~5행, 2026-11-25 6a·7a·7b) · 사전 등록 값: `backend/sari/eval/protocol.py`*
 
 이 문서는 KPI를 어떻게 잴지 결과를 보기 전에 고정한다. #56 결정과 D6 결정의 조건이 plan S8a 절보다 우선하고, 둘이 다르면 이 문서를 따른다. 이 문서나 `protocol.py`를 병합 뒤에 바꾸면 S8b 보고서의 "계획서와 달라진 점"에 모두 적는다.
 
