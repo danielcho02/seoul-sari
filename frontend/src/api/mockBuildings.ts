@@ -65,7 +65,7 @@ const roundTo = (n: number, step: number) => Math.round(n / step) * step
 const guOf = (name: string) => name.split(' ')[0]
 
 interface Draft {
-  building: Omit<Building, 'rank' | 'score' | 'breakdown' | 'reason'>
+  building: Omit<Building, 'rank' | 'score' | 'breakdown' | 'reason' | 'safety'>
   // 건물 보증금 p75(지어낸 값). 예상 월세 단계 상한에 쓴다(shownStep).
   depositP75: number
   year: number | null
@@ -173,10 +173,12 @@ function filterDong(req: BuildingRequest, dong: DongFixture, legs: CommuteLeg[] 
 
 function scored(d: Draft, req: BuildingRequest, total: number): Omit<Building, 'rank'> {
   const b = d.building
-  const breakdown = { cost: clamp(100 - (b.recent.median_rent - 30) * 2.5), commute: commuteScore(b.commute.minutes), station: d.stationScore, amenity: d.amenityScore }
+  const breakdown = { cost: clamp(100 - (b.recent.median_rent - 30) * 2.5), commute: commuteScore(b.commute.minutes), station: d.stationScore, amenity: d.amenityScore, safety: null }
   const score = Math.round(weighted(breakdown, req.weights, total) * 10) / 10
   const withShown = { ...b, expected: { ...b.expected, shown: shownStep(d, req.budget.max_deposit) } }
-  return { ...withShown, score, breakdown, reason: { text: reasonText(withShown), source: 'template' } }
+  // S10a 자료가 없어 모른다. basis는 좌표가 있으면 building(S10b 계약).
+  const safety = { band: null, cctv_count: null, bell_count: null, basis: b.location ? ('building' as const) : ('dong' as const) }
+  return { ...withShown, score, breakdown, reason: { text: reasonText(withShown), source: 'template' }, safety }
 }
 
 function reasonText(b: Draft['building']): string {

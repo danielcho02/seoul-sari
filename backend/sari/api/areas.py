@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends
 from pydantic import TypeAdapter
 
 from sari.api.errors import AppError
+from sari.api.safety_ranking import plan_ranking
 from sari.api.schemas import (
     Area,
     AreaData,
@@ -30,6 +31,7 @@ from sari.api.schemas import (
     NearestStation,
     Reason,
     Rent,
+    Safety,
     Sources,
 )
 from sari.commute.build import (
@@ -174,7 +176,9 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
         name=f.name,
         score=round(r.score, 1),
         # 비용·통근은 모든 후보에 있다(없으면 하드 필터에서 빠진다)
-        breakdown=Breakdown.model_validate({k: round_or_none(r.breakdown[k]) for k in FACTORS}),
+        breakdown=Breakdown.model_validate(
+            {**{k: round_or_none(r.breakdown[k]) for k in FACTORS}, "safety": None}
+        ),
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
             median_deposit=round(rent.median_deposit, 1),
@@ -199,6 +203,8 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
         ),
         amenity=f.amenity_counts,
         reason=Reason(text=reason_text(r, station.name, period), source="template"),
+        # S10a 자료가 없어 모른다(2f에서 채운다)
+        safety=Safety(band=None, cctv_count=None, bell_count=None),
     )
 
 
@@ -235,7 +241,8 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
     if missing:  # 통근을 못 재는 동은 조용히 빠지지 않게 남긴다(그래프·대표점 재빌드 필요)
         logger.warning("통근 데이터에 없는 행정동 %d개", len(missing))
     candidates, empty = hard_filter(facts, batch.dongs, req.max_commute_min, MIN_BUDGET_SHARE)
-    ranked = rank(candidates, req.weights.model_dump())[: req.limit]
+    weights, safety_ranking = plan_ranking(req.weights, len(candidates))
+    ranked = rank(candidates, weights)[: req.limit]
     # 경로 복원은 돌려줄 상위 N개 동만 한다(427개 전체가 아니다).
     legs = route_legs(commute.graph, batch, [r.candidate.facts.adm_cd10 for r in ranked])
     period = f"{start:%Y-%m}~{end:%Y-%m}"
@@ -250,6 +257,7 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
         candidates=len(candidates),
         scores_missing=sum(None in r.breakdown.values() for r in ranked),
         empty_reason=empty,
+        safety_ranking=safety_ranking,
     )
     return AreaEnvelope(success=True, data=AreaData(areas=areas), error=None, meta=meta)
 

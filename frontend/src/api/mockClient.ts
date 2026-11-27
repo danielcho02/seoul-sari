@@ -68,7 +68,7 @@ function toArea(dong: DongFixture, legs: CommuteLeg[], band: AreaBand) {
   return {
     adm_cd10: dong.adm_cd10,
     name: dong.name,
-    breakdown: { cost: dong.cost, commute: commuteScore(minutes), station: dong.stationScore, amenity: dong.amenityScore },
+    breakdown: { cost: dong.cost, commute: commuteScore(minutes), station: dong.stationScore, amenity: dong.amenityScore, safety: null },
     rent: {
       median_rent: rent,
       median_deposit: deposit,
@@ -97,6 +97,8 @@ function toArea(dong: DongFixture, legs: CommuteLeg[], band: AreaBand) {
         unknownScoreText(dong),
       source: 'template' as const,
     },
+    // S10a 자료가 없어 모른다(S10b 계약: 안심 중요도와 상관없이 항상 있다).
+    safety: { band: null, cctv_count: null, bell_count: null },
   }
 }
 
