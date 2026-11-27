@@ -68,12 +68,16 @@ def _cell_n(stat: Mapping[str, Any] | None, num: Num) -> str:
     return _cell(stat, num) if stat is None else f"{_cell(stat, num)} (n={stat['n']})"
 
 
-def _verdict(value: bool | None, *, pending: bool = False, short_n: int | None = None) -> str:
-    """short_n: 참가자가 계획 인원보다 적으면 그 수. 충족·미충족 옆에 함께 적는다."""
+def _verdict(value: bool | None, *, pending: str | None = None, short_n: int | None = None) -> str:
+    """pending: 판정을 미룬 이유(있으면 "보류(이유)"). short_n: 참가자가 계획 인원보다 적으면
+    그 수. 충족·미충족 옆에 함께 적는다."""
     if value is None:
-        return "보류(기준값 미정)" if pending else "판정 불가(값 없음)"
+        return f"보류({pending})" if pending else "판정 불가(값 없음)"
     text = "충족" if value else "미충족"
     return text if short_n is None else f"{text} (n={short_n}, 계획 미달)"
+
+
+_UNSET = "기준값 미정"
 
 
 def _threshold(name: str, value: float | None) -> str:
@@ -126,21 +130,27 @@ def _participant_rows(analysis: Mapping[str, Any] | None) -> list[list[str]]:
             K2_LABEL,
             f"서비스 ≥ {st['k2_target']:.0%}이고 기존 방식보다 높음",
             k2_cell,
-            _verdict(pd["k2_met"], pending=pending, short_n=short_n),
+            _verdict(
+                pd["k2_met"], pending="과제 목적지 역 미정" if pending else None, short_n=short_n
+            ),
         ],
         [
             "만족도 (서비스 과제)",
             f"평균 ≥ {_threshold('X_s', st['satisfaction_min'])}",
             _cell(analysis["satisfaction"]["service"], _plain2, "점"),
             _verdict(
-                pd["satisfaction_met"], pending=st["satisfaction_min"] is None, short_n=short_n
+                pd["satisfaction_met"],
+                pending=_UNSET if st["satisfaction_min"] is None else None,
+                short_n=short_n,
             ),
         ],
         [
             "SUS (K4 사용성)",
             f"평균 ≥ {_threshold('X_sus', st['sus_min'])}",
             _cell(analysis["sus"], _plain1, "점"),
-            _verdict(pd["sus_met"], pending=st["sus_min"] is None, short_n=short_n),
+            _verdict(
+                pd["sus_met"], pending=_UNSET if st["sus_min"] is None else None, short_n=short_n
+            ),
         ],
     ]
 
@@ -414,7 +424,7 @@ def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
             else ", ".join(f"{t} {n}곳" for t, n in counts.items())
         ),
         f"- 유효 동이 {st['min_valid_dongs']}곳 미만이라 뺀 과제: "
-        + (", ".join(k2["excluded_tasks"]) or "없음"),
+        + ("판정 스크립트 미실행" if counts is None else ", ".join(k2["excluded_tasks"]) or "없음"),
         "- 판정 스크립트가 쓴 월세 통계 기간: "
         + ("기록 없음" if period is None else f"{period[0]} ~ {period[1]}"),
     ]
@@ -548,7 +558,7 @@ def _participant_changes(analysis: Mapping[str, Any]) -> list[str]:
             f" {MIN_PARTICIPANTS}명보다 {MIN_PARTICIPANTS - n}명 적다."
         )
     o = analysis["orders"]
-    # 번호대로 돌린 결과의 불균형(5명이면 2/1/1/1)은 계획서대로라 올리지 않는다
+    # 번호대로 돌린 결과의 불균형(9명이면 3/2/2/2)은 계획서대로라 올리지 않는다
     if o["counts"] != o["rotation_counts"]:
         counts = ", ".join(f"순서 {k} {v}명" for k, v in o["counts"].items())
         found.append(f"순서 4가지의 참가자 수가 번호대로 돌린 수와 다르다({counts}).")

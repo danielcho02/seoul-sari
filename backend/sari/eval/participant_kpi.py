@@ -126,7 +126,7 @@ def _service_first(order: int) -> bool:
 def _orders(people: Sequence[Participant]) -> dict[str, Any]:
     by_order = {o: [_reduction(p) for p in people if p.order == o] for o in ORDERS}
     counts = {str(o): len(v) for o, v in by_order.items()}
-    # 번호대로 돌렸을 때의 순서별 수(5명이면 2/1/1/1). 이와 같으면 불균형이어도 계획서대로다.
+    # 번호대로 돌렸을 때의 순서별 수(9명이면 3/2/2/2). 이와 같으면 불균형이어도 계획서대로다.
     rotation = {str(o): sum(expected_order(p.id) == o for p in people) for o in ORDERS}
     return {
         "counts": counts,

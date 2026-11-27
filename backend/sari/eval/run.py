@@ -291,7 +291,7 @@ def write_results(
     results: Sequence[PersonaResult],
     summary: Mapping[str, Any],
 ) -> None:
-    """personas.csv · outcomes.csv(페르소나 × 4방법) · summary.json · charts.json(라이트·다크).
+    """personas.csv · outcomes.csv(페르소나 × 7방법) · summary.json · charts.json(라이트·다크).
 
     내용을 모두 만든 뒤에 폴더를 만든다. 중간에 실패하면 반쯤 쓴 검증용 폴더가 남지 않는다.
     """
