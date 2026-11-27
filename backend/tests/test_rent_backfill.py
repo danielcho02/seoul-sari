@@ -551,6 +551,7 @@ def test_incomplete_read_retries(monkeypatch, pages):
     assert len(rows) == 1000
     assert len(attempts) == 2
 
+
 def test_parallel_backfill_success(tmp_path, monkeypatch, pages):
     """두 요청이 동시에 실행되고 전체 재검증까지 완료된다."""
     barrier = Barrier(2, timeout=5)
@@ -593,6 +594,7 @@ def test_parallel_backfill_success(tmp_path, monkeypatch, pages):
         "2026-10",
         "2026-09",
     ]
+
 
 def test_parallel_backfill_resume(tmp_path, monkeypatch, pages):
     """기존 원본을 보존하고 부족한 페이지부터 수집한다."""
@@ -639,9 +641,8 @@ def test_parallel_backfill_resume(tmp_path, monkeypatch, pages):
 
     assert manifest["row_count"] == 4000
 
-def test_parallel_recheck_rejects_changed_page(
-    tmp_path, monkeypatch, pages
-):
+
+def test_parallel_recheck_rejects_changed_page(tmp_path, monkeypatch, pages):
     """병렬 재검증에서도 원천 응답 변경을 감지한다."""
     lock = Lock()
     counts = {}
