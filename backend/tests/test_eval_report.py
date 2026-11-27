@@ -225,7 +225,10 @@ def test_pending_script_judgement_keeps_k2_open_and_lists_it_as_a_change(summary
 
     text = render(summary, a, synthetic=True)
 
-    assert _verdict(text, "K2") == "보류(기준값 미정)"
+    assert _verdict(text, "K2") == "보류(과제 목적지 역 미정)"  # 기준값(90%)은 정해져 있다
+    assert (
+        "곳 미만이라 뺀 과제: 판정 스크립트 미실행" in text
+    )  # 계산하지 않은 제외를 "없음"이라 하지 않는다
     changes = text.split("### 5.1")[1].split("### 5.2")[0]
     assert "판정 스크립트" in changes and "목적지 역" in changes
 
