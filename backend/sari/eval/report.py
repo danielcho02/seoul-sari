@@ -275,7 +275,8 @@ def _aux(summary: Mapping[str, Any]) -> list[str]:
         "",
         "페르소나마다 목록의 KPI 1·2 평균을 낸 뒤 페르소나에 걸쳐 평균했다(차이가 아니라 값이다)."
         " 월세 순·통근 순 목록은 예산 안(중앙값)이고 통근 값·운임 거리가 있는 동만 담고,"
-        " 최대 통근은 보지 않는다. 엔진 목록은 하드 필터를 통과한 동의 순위다."
+        " 최대 통근은 보지 않는다. 엔진 목록은 하드 필터를 통과한 동의 순위이고,"
+        " 같은 규칙으로 통근 값·운임 거리가 없는 동은 뺐다."
         " 판정 없이 보고한다.",
         "",
         *_table(
@@ -401,6 +402,8 @@ def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
         "- 두 판정이 다른 비율(둘 다 있는 고른 칸 기준): "
         + (
             "판정 스크립트 미실행"
+            if _k2_pending(analysis)
+            else "값 없음(비교할 칸 0개)"
             if disagree["share"] is None
             else f"{disagree['share']:.0%} (칸 {disagree['n']}개)"
         ),

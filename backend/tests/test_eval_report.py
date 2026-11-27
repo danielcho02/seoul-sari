@@ -146,6 +146,33 @@ def test_the_k2_cell_shows_how_many_participants_each_tool_rate_uses(summary, an
     assert cell.startswith("서비스 값 없음 · 기존 ")
 
 
+def test_when_every_task_is_left_out_the_report_does_not_say_the_script_never_ran(summary):
+    from sari.eval import protocol
+    from sari.eval.participant_kpi import analyze
+    from sari.eval.synthetic import (
+        synthetic_model_minutes,
+        synthetic_participants,
+        synthetic_validity,
+    )
+
+    people = synthetic_participants(20261103)
+    a = analyze(
+        people,
+        synthetic_model_minutes(people, 20261103),
+        validity=synthetic_validity(people, 20261103),
+        valid_dongs={"T1": 3, "T2": 4},
+        n_boot=50,
+        seed=protocol.BOOT_SEED,
+        satisfaction_min=None,
+        sus_min=protocol.SUS_MIN,
+    )
+
+    section = render(summary, a, synthetic=True)
+    assert "판정 스크립트 미실행" not in section  # 스크립트는 돌았고 과제가 모두 빠졌다
+    assert "두 판정이 다른 비율(둘 다 있는 고른 칸 기준): 값 없음(비교할 칸 0개)" in section
+    assert "과제별 유효 동 수: T1 3곳, T2 4곳" in section
+
+
 def test_verdicts_under_the_planned_participant_count_say_so(summary, analysis):
     a = copy.deepcopy(analysis)
     a["n"] = 5
