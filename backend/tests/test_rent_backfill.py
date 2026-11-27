@@ -3,6 +3,7 @@
 import json
 from datetime import date
 from http.client import IncompleteRead
+from threading import Barrier, Lock
 from unittest.mock import Mock
 
 import pytest
@@ -535,7 +536,7 @@ def test_incomplete_read_retries(monkeypatch, pages):
             return pages[1][0]
 
     monkeypatch.setattr(
-        rent_collect._OPENER,
+        rent_collect._get_opener(),
         "open",
         lambda *args, **kwargs: Response(),
     )
@@ -549,3 +550,128 @@ def test_incomplete_read_retries(monkeypatch, pages):
     assert total == 4000
     assert len(rows) == 1000
     assert len(attempts) == 2
+
+def test_parallel_backfill_success(tmp_path, monkeypatch, pages):
+    """두 요청이 동시에 실행되고 전체 재검증까지 완료된다."""
+    barrier = Barrier(2, timeout=5)
+    lock = Lock()
+    calls = []
+
+    def fetch(key, page):
+        with lock:
+            calls.append(page)
+
+        barrier.wait()
+
+        return pages[page]
+
+    monkeypatch.setattr(rent_backfill, "fetch_page", fetch)
+
+    rent_backfill.collect(
+        START,
+        END,
+        4,
+        tmp_path,
+        workers=2,
+    )
+
+    work, final = paths(tmp_path)
+
+    assert final.is_dir()
+    assert not work.exists()
+    assert sorted(calls) == [1, 1, 2, 2, 3, 3, 4, 4]
+
+    manifest = read_manifest(final)
+
+    assert manifest["row_count"] == 4000
+    assert len(manifest["files"]) == 4
+    assert manifest["source_consistency"] == "two_pass_checked_not_atomic"
+
+    months = list(iter_complete_months(final, manifest))
+
+    assert [month for month, _ in months] == [
+        "2026-10",
+        "2026-09",
+    ]
+
+def test_parallel_backfill_resume(tmp_path, monkeypatch, pages):
+    """기존 원본을 보존하고 부족한 페이지부터 수집한다."""
+    lock = Lock()
+    calls = []
+
+    def fetch(key, page):
+        with lock:
+            calls.append(page)
+
+        return pages[page]
+
+    monkeypatch.setattr(rent_backfill, "fetch_page", fetch)
+
+    with pytest.raises(rent_backfill.IncompleteBackfillError):
+        rent_backfill.collect(
+            START,
+            END,
+            2,
+            tmp_path,
+        )
+
+    work, final = paths(tmp_path)
+
+    assert len(list(work.glob("page_*.json"))) == 2
+
+    calls.clear()
+
+    rent_backfill.collect(
+        START,
+        END,
+        4,
+        tmp_path,
+        workers=2,
+    )
+
+    assert final.is_dir()
+    assert not work.exists()
+
+    assert calls[0] == 1
+    assert sorted(calls) == [1, 1, 2, 3, 3, 4, 4]
+
+    manifest = read_manifest(final)
+
+    assert manifest["row_count"] == 4000
+
+def test_parallel_recheck_rejects_changed_page(
+    tmp_path, monkeypatch, pages
+):
+    """병렬 재검증에서도 원천 응답 변경을 감지한다."""
+    lock = Lock()
+    counts = {}
+
+    def fetch(key, page):
+        with lock:
+            counts[page] = counts.get(page, 0) + 1
+            attempt = counts[page]
+
+        if page == 2 and attempt == 2:
+            return make_page("20261015", "9")
+
+        return pages[page]
+
+    monkeypatch.setattr(rent_backfill, "fetch_page", fetch)
+
+    with pytest.raises(
+        RuntimeError,
+        match="2페이지 API 응답 변경",
+    ):
+        rent_backfill.collect(
+            START,
+            END,
+            4,
+            tmp_path,
+            workers=2,
+        )
+
+    work, final = paths(tmp_path)
+
+    assert work.is_dir()
+    assert not final.exists()
+    assert counts[2] == 2
