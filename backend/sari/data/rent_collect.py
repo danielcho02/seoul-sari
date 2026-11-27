@@ -13,6 +13,7 @@ import urllib.request
 from datetime import date
 from http.client import IncompleteRead
 from pathlib import Path
+from threading import local
 from urllib.parse import quote, urlsplit
 
 from sari.data.rent_clean import API_KEY, clean_rows, parse_contract_date
@@ -37,6 +38,15 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
+_THREAD_LOCAL = local()
+
+
+def _get_opener():
+    """각 작업 스레드에서 독립적인 HTTP opener를 사용한다."""
+    if not hasattr(_THREAD_LOCAL, "opener"):
+        _THREAD_LOCAL.opener = urllib.request.build_opener(_NoRedirect)
+
+    return _THREAD_LOCAL.opener
 
 
 def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
@@ -70,7 +80,7 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
 
     for attempt in range(1, 4):
         try:
-            with _OPENER.open(url, timeout=35) as response:
+            with _get_opener().open(url, timeout=35) as response:
                 raw = response.read()
                 content_type = response.headers.get("Content-Type", "")
 

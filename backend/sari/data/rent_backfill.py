@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -70,11 +71,15 @@ def collect(
     root: Path,
     *,
     restart: bool = False,
+    workers: int = 1,
 ) -> None:
     required = months_between(start_month, end_month)
 
     if not 1 <= max_pages <= 3500:
         raise ValueError("max_pages는 1~3500 범위여야 한다")
+
+    if not 1 <= workers <= 4:
+        raise ValueError("workers는 1~4 범위여야 한다")
 
     key = os.environ["SEOUL_OPEN_API_KEY"]
     collected = date.today().isoformat()
@@ -95,10 +100,54 @@ def collect(
             print("이전 백필 작업 보관 경로:", archive)
 
         work.mkdir(exist_ok=True)
-        _collect_pages(required, max_pages, key, work, final)
+        _collect_pages(
+            required,
+            max_pages,
+            key,
+            work,
+            final,
+            workers=workers,
+        )
 
 
-def _collect_pages(required: list[str], max_pages: int, key: str, work: Path, final: Path) -> None:
+def _page_requests(
+    key: str,
+    pages: range,
+    workers: int,
+    work: Path | None = None,
+) -> Iterator[tuple[int, bytes | None]]:
+    """페이지를 제한된 크기의 묶음으로 요청하고 순서대로 반환한다."""
+
+    def request(page: int) -> tuple[int, bytes | None]:
+        if work is not None:
+            path = work / f"page_{page:06d}.json"
+
+            if path.exists() and path.with_suffix(".sha256").exists():
+                return page, None
+
+        raw, _, _ = fetch_page(key, page)
+        return page, raw
+
+    if workers == 1:
+        for page in pages:
+            yield request(page)
+        return
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for offset in range(0, len(pages), workers):
+            batch = pages[offset : offset + workers]
+            yield from executor.map(request, batch)
+
+
+def _collect_pages(
+    required: list[str],
+    max_pages: int,
+    key: str,
+    work: Path,
+    final: Path,
+    *,
+    workers: int = 1,
+) -> None:
     # 이전 실행에서 남은 미완성 임시 파일 제거
     for part in work.glob("*.part"):
         part.unlink()
@@ -125,7 +174,12 @@ def _collect_pages(required: list[str], max_pages: int, key: str, work: Path, fi
 
     page = 0
 
-    for page in range(1, max_pages + 1):
+    for page, fetched_raw in _page_requests(
+        key,
+        range(1, max_pages + 1),
+        workers,
+        work,
+    ):
         path = work / f"page_{page:06d}.json"
         checksum_path = path.with_suffix(".sha256")
 
@@ -144,7 +198,10 @@ def _collect_pages(required: list[str], max_pages: int, key: str, work: Path, fi
                 path.unlink()
 
         if raw is None:
-            raw, _, _ = fetch_page(key, page)
+            if fetched_raw is None:
+                raise RuntimeError(f"{page}페이지 수집 결과가 없다")
+
+            raw = fetched_raw
 
             part = path.with_suffix(".part")
             part.write_bytes(raw)
@@ -202,8 +259,13 @@ def _collect_pages(required: list[str], max_pages: int, key: str, work: Path, fi
 
     # 모든 페이지를 다시 조회해 처음 수집한 원본과 비교한다.
     # 단, 제공기관의 동일 시점 스냅샷을 보장하는 것은 아니다.
-    for checked_page in range(1, page + 1):
-        current, _, _ = fetch_page(key, checked_page)
+    for checked_page, current in _page_requests(
+        key,
+        range(1, page + 1),
+        workers,
+    ):
+        if current is None:
+            raise RuntimeError(f"{checked_page}페이지 재검증 응답이 없다")
 
         parse_page(current, checked_page)
 
@@ -287,6 +349,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--start-month", required=True)
     parser.add_argument("--end-month", required=True)
     parser.add_argument("--max-pages", type=int, default=150)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        choices=range(1, 5),
+        default=1,
+        help="동시 API 요청 수(기본값: 1)",
+    )
     parser.add_argument("--root", type=Path, default=Path("data"))
     parser.add_argument(
         "--restart", action="store_true", help="이전 작업을 보관하고 첫 페이지부터 수집"
@@ -300,6 +369,7 @@ def main(argv: list[str] | None = None) -> None:
         args.max_pages,
         args.root,
         restart=args.restart,
+        workers=args.workers,
     )
 
 
