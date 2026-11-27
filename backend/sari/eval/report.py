@@ -494,6 +494,8 @@ def _commute(analysis: Mapping[str, Any] | None) -> list[str]:
         " 오차 통계만 싣고 참가자별 값은 남기지 않는다."
         " 카카오맵 대조는 하지 않는다(D6). 판정 없이 보고한다.",
         "",
+        "PRD 8장 K5 목표(참고, 판정 없음): MAE 5분 이하, ±5분 이내 80% 이상.",
+        "",
     ]
     if analysis is None:
         return head + ["참가자 원자료가 아직 없다."]

@@ -462,7 +462,8 @@ def candidate_validity(
         facts, src = fetch_area_facts(
             conn, task.area_band, ALL_HOUSING_TYPES, task.max_deposit, task.max_rent
         )
-        if src.period_start is not None:  # 기간은 rent_stats 전체의 최소·최대라 과제마다 같다
+        # 기간은 rent_stats 전체의 최소·최대라 과제마다 같다. 한쪽 끝이 없으면 기록하지 않는다
+        if src.period_start is not None and src.period_end is not None:
             period = [_day(src.period_start), _day(src.period_end)]
         commutes = commute_minutes(data.graph, station.lat, station.lng, data.dongs).dongs
         valid[name] = {

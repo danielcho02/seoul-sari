@@ -523,6 +523,22 @@ def test_candidate_validity_judges_each_slot_by_dong_medians_and_the_commute_mod
     assert codes["역삼1동"] not in expected["T1"]
 
 
+def test_candidate_validity_records_no_period_when_one_end_is_missing(seeded_dsn, monkeypatch):
+    real = run.fetch_area_facts
+
+    def half_period(*args, **kwargs):
+        facts, src = real(*args, **kwargs)
+        return facts, dataclasses.replace(src, period_end=None)
+
+    monkeypatch.setattr(run, "fetch_area_facts", half_period)
+    tasks = {"T1": _task("서울대입구"), "T2": _task("강남", 3000, 80, 45)}
+    people = [_person("P01", None, None, None, None)]
+    with psycopg.connect(seeded_dsn) as conn:
+        _, _, period = run.candidate_validity(conn, COMMUTE, people, tasks)
+
+    assert period is None  # "2025-09-01 ~ None"처럼 반쪽 기간을 적지 않는다
+
+
 def test_candidate_validity_stops_on_unknown_dongs_and_unresolved_stations(seeded_dsn):
     tasks = {"T1": _task("서울대입구"), "T2": _task("서울대입구")}
     wrong = [_person("P01", None, None, None, None, a_cands=(("강남구", "청룡동"), None, None))]

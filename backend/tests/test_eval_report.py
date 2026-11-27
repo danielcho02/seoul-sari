@@ -276,6 +276,7 @@ def test_the_commute_section_shows_only_error_statistics(summary, analysis):
 
     assert "평균절대오차" in section and "치우침" in section
     assert "P0" not in section  # 참가자별 값은 싣지 않는다
+    assert "PRD 8장 K5 목표(참고, 판정 없음): MAE 5분 이하, ±5분 이내 80% 이상" in section
 
 
 def test_same_seed_gives_the_same_report():
