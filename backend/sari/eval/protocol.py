@@ -66,6 +66,8 @@ N_CANDIDATES = 3  # 과제의 끝: 후보 동네 3곳(PRD 8장). K2 분모(#56 3
 MIN_VALID_DONGS = 5  # 판정 규칙으로 유효 동이 이보다 적은 과제는 K2에서 뺀다(#56 3행)
 K1_TARGET = 0.5  # K1: 참가자별 단축률 중앙값 ≥ 50%(#56 5행)
 K2_TARGET = 0.9  # K2: 서비스 과제 성공률 ≥ 90%이고 기존 방식보다 높다(PRD 8장)
+MIN_PARTICIPANTS = 8  # PRD 11장 8~12명(#56 7행). 미만이면 인원과 함께 그대로 보고한다
+SUS_MIN = 68.0  # X_sus: PRD 8장 K4(SUS 평균 68점 이상)
 
 
 @dataclass(frozen=True)
@@ -92,10 +94,10 @@ BOK_BASE_RATE_PCT: float | None = None  # TODO(팀): 실행 기준일의 한국�
 MAX_COMMUTE_CHOICES: tuple[int, ...] | None = None  # TODO(팀): 페르소나 최대 통근(분) 후보
 HELDOUT_SEED_SHA256: str | None = None  # TODO(팀 밖 보관자): 검증용 시드의 sha256(시드는 비공개)
 KPI1_MARGIN_MAN: float | None = None  # TODO(팀): X1, KPI 1 허용 폭(만원/월)
-# 참가자 판정 기준(계획서 4장 X_s·X_sus). 시뮬레이션 실행은 막지 않고, 비어 있으면 보고서가
-# 그 판정을 "보류(기준값 미정)"로 적고 "계획서와 달라진 점"에 올린다. 첫 참가자 전에 채운다.
+# 참가자 판정 기준(계획서 4장 X_s, X_sus는 위 SUS_MIN). 시뮬레이션 실행은 막지 않고, 비어
+# 있으면 보고서가 그 판정을 "보류(기준값 미정)"로 적고 "계획서와 달라진 점"에 올린다.
+# 첫 참가자 전에 채운다.
 SATISFACTION_MIN: float | None = None  # TODO(팀): X_s, 서비스 과제 만족도 평균 기준(5점 척도)
-SUS_MIN: float | None = None  # TODO(팀): X_sus, SUS 평균 기준(0~100)
 
 
 @dataclass(frozen=True)

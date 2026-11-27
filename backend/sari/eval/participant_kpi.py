@@ -24,12 +24,12 @@ from sari.eval.participants import ORDERS, TOOLS, Participant, expected_order, t
 from sari.eval.protocol import (
     K1_TARGET,
     K2_TARGET,
+    MIN_PARTICIPANTS,
     MIN_VALID_DONGS,
     N_CANDIDATES,
     TASK_LIMIT_MIN,
 )
 
-MIN_PARTICIPANTS = 8  # PRD 11장 8~12명(#56 7행). 미만이면 인원과 함께 그대로 보고한다
 # 통근 오차 묶음이 이보다 작으면 통계를 비운다(한두 명의 평균은 그 사람의 값이 된다)
 MIN_GROUP = 3
 WITHIN_MIN = 5.0  # PRD 8장 K5: 오차 ±5분 이내 비율
@@ -235,14 +235,18 @@ def analyze(
     seed: int,
     satisfaction_min: float | None,
     sus_min: float | None,
+    rent_period: Sequence[str | None] | None = None,
 ) -> dict[str, Any]:
     """JSON으로 그대로 쓸 수 있는 참가자 분석. 기준값이 None(계획서 TODO)이면 그 판정은 None.
 
-    validity·valid_dongs는 판정 스크립트(run.candidate_validity) 결과다. None이면 K2 스크립트
-    판정을 보류한다(참가자 판정은 그대로 낸다).
+    validity·valid_dongs·rent_period는 판정 스크립트(run.candidate_validity) 결과다. validity가
+    None이면 K2 스크립트 판정을 보류한다(참가자 판정은 그대로 낸다). rent_period(K2를 판정한
+    월세 통계 기간 [시작, 끝])는 settings에 그대로 싣는다.
     """
     if not people:
         raise ValueError("분석할 참가자가 없다")
+    # 부트스트랩 재표본은 값의 순서에 달려 있다. 원자료 행 순서와 무관하게 참가자 번호 순으로 둔다.
+    people = sorted(people, key=lambda p: p.id)
 
     def s(values: Sequence[float]) -> dict[str, Any]:
         return stat(values, n_boot, seed)
@@ -281,5 +285,6 @@ def analyze(
             "k1_target": K1_TARGET,
             "k2_target": K2_TARGET,
             "min_valid_dongs": MIN_VALID_DONGS,
+            "k2_rent_period": None if rent_period is None else list(rent_period),
         },
     }

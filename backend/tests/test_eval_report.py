@@ -125,11 +125,62 @@ def test_participant_decisions_and_pending_thresholds(summary, analysis):
 
     text = render(summary, a, synthetic=True)
 
-    assert _verdict(text, "K1") == "충족"
+    assert _verdict(text, "K1") == "충족"  # 합성 참가자는 8명(계획 인원)이다
     assert _verdict(text, "K2") == "미충족"
     assert _verdict(text, "만족도") == "보류(기준값 미정)"
     assert _verdict(text, "SUS") == "미충족"
     assert "X_s" in text.split("## 5. 계획서와 달라진 점")[1]  # 미정 기준값은 변경점으로 올린다
+
+
+def test_the_k2_cell_shows_how_many_participants_each_tool_rate_uses(summary, analysis):
+    # 과제 하나를 빼면 서비스·기존 K2가 서로 다른 참가자에서 나온다(4명 대 4명)
+    a = copy.deepcopy(analysis)
+    a["k2"]["script"]["b"]["n"], a["k2"]["script"]["a"]["n"] = 3, 4
+
+    cell = _verdict_row(render(summary, a, synthetic=True), "K2").split(" | ")[2]
+
+    assert cell.startswith("서비스 ") and " (n=3) · 기존 " in cell and cell.endswith(" (n=4)")
+
+    a["k2"]["script"]["b"] = None  # 값이 없으면 인원도 붙이지 않는다
+    cell = _verdict_row(render(summary, a, synthetic=True), "K2").split(" | ")[2]
+    assert cell.startswith("서비스 값 없음 · 기존 ")
+
+
+def test_verdicts_under_the_planned_participant_count_say_so(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["n"] = 5
+    a["decisions"] |= {
+        "min_participants_met": False, "k1_met": True, "k2_met": False,
+        "satisfaction_met": True, "sus_met": False,
+    }  # fmt: skip
+
+    text = render(summary, a, synthetic=True)
+
+    assert _verdict(text, "K1") == "충족 (n=5, 계획 미달)"
+    assert _verdict(text, "K2") == "미충족 (n=5, 계획 미달)"
+    assert _verdict(text, "만족도") == "충족 (n=5, 계획 미달)"
+    assert _verdict(text, "SUS") == "미충족 (n=5, 계획 미달)"
+    assert "계획 미달" not in _verdict(text, "KPI 1")  # 시뮬레이션 판정은 그대로
+
+    a["decisions"] |= {"k1_met": None, "sus_met": None}
+    a["settings"]["sus_min"] = None
+    text = render(summary, a, synthetic=True)
+    assert _verdict(text, "K1") == "판정 불가(값 없음)"
+    assert _verdict(text, "SUS") == "보류(기준값 미정)"
+
+
+def test_the_k2_section_uses_the_settings_and_shows_the_rent_period(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["settings"] |= {"min_valid_dongs": 7, "k2_rent_period": ["2025-09-01", "2026-08-31"]}
+
+    section = render(summary, a, synthetic=True).split("### 3.3")[1].split("### 3.4")[0]
+
+    assert "유효 동이 7곳 미만이라 뺀 과제" in section
+    assert "월세 통계 기간: 2025-09-01 ~ 2026-08-31" in section
+
+    a["settings"]["k2_rent_period"] = None
+    section = render(summary, a, synthetic=True).split("### 3.3")[1].split("### 3.4")[0]
+    assert "월세 통계 기간: 기록 없음" in section
 
 
 def test_numbers_are_rendered_with_their_ci(summary, analysis):

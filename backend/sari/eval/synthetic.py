@@ -32,7 +32,6 @@ SETTINGS = Settings(
     n_boot=N_BOOT,
 )
 SATISFACTION_MIN = 3.5  # 예시용 가짜 X_s
-SUS_MIN = 68.0  # 예시용 가짜 X_sus
 
 
 def _outcome(rng: random.Random, cost: float, minutes: float) -> Outcome:
@@ -178,5 +177,5 @@ def synthetic_analysis(seed: int) -> dict[str, Any]:
         n_boot=N_BOOT,
         seed=protocol.BOOT_SEED,
         satisfaction_min=SATISFACTION_MIN,
-        sus_min=SUS_MIN,
+        sus_min=protocol.SUS_MIN,
     )
