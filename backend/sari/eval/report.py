@@ -15,8 +15,9 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from sari.eval.baselines import AUX_BASELINES, BASELINES, LABELS
-from sari.eval.participant_kpi import MIN_GROUP, MIN_PARTICIPANTS
+from sari.eval.participant_kpi import MIN_GROUP
 from sari.eval.participants import ORDERS
+from sari.eval.protocol import MIN_PARTICIPANTS
 
 BANNER = "합성 데이터 예시 — 실제 결과 아님"
 TEAM_PLACEHOLDER = (
@@ -62,12 +63,17 @@ def _cell(stat: Mapping[str, Any] | None, num: Num, unit: str = "", key: str = "
     return f"{num(stat[key])}{unit} [{num(lo)}, {num(hi)}]"
 
 
-def _verdict(value: bool | None, *, pending: bool = False) -> str:
-    if value is True:
-        return "충족"
-    if value is False:
-        return "미충족"
-    return "보류(기준값 미정)" if pending else "판정 불가(값 없음)"
+def _cell_n(stat: Mapping[str, Any] | None, num: Num) -> str:
+    """_cell 뒤에 그 값을 낸 인원(n)을 붙인다."""
+    return _cell(stat, num) if stat is None else f"{_cell(stat, num)} (n={stat['n']})"
+
+
+def _verdict(value: bool | None, *, pending: bool = False, short_n: int | None = None) -> str:
+    """short_n: 참가자가 계획 인원보다 적으면 그 수. 충족·미충족 옆에 함께 적는다."""
+    if value is None:
+        return "보류(기준값 미정)" if pending else "판정 불가(값 없음)"
+    text = "충족" if value else "미충족"
+    return text if short_n is None else f"{text} (n={short_n}, 계획 미달)"
 
 
 def _threshold(name: str, value: float | None) -> str:
@@ -101,35 +107,40 @@ def _participant_rows(analysis: Mapping[str, Any] | None) -> list[list[str]]:
         ]
     pd, st, k2 = analysis["decisions"], analysis["settings"], analysis["k2"]
     pending = _k2_pending(analysis)
+    short_n = None if pd["min_participants_met"] else analysis["n"]
+    # 과제를 하나 빼면 서비스·기존 K2가 서로 다른 참가자에서 나온다. 도구마다 인원을 적는다.
+    service, existing = k2["script"]["b"], k2["script"]["a"]
     k2_cell = (
         "판정 스크립트 미실행"
         if pending
-        else f"서비스 {_cell(k2['script']['b'], _pct)} · 기존 {_cell(k2['script']['a'], _pct)}"
+        else f"서비스 {_cell_n(service, _pct)} · 기존 {_cell_n(existing, _pct)}"
     )
     return [
         [
             K1_LABEL,
             f"중앙값 ≥ {st['k1_target']:.0%}",
             _cell(analysis["k1"]["reduction"], _pct, key="median"),
-            _verdict(pd["k1_met"]),
+            _verdict(pd["k1_met"], short_n=short_n),
         ],
         [
             K2_LABEL,
             f"서비스 ≥ {st['k2_target']:.0%}이고 기존 방식보다 높음",
             k2_cell,
-            _verdict(pd["k2_met"], pending=pending),
+            _verdict(pd["k2_met"], pending=pending, short_n=short_n),
         ],
         [
             "만족도 (서비스 과제)",
             f"평균 ≥ {_threshold('X_s', st['satisfaction_min'])}",
             _cell(analysis["satisfaction"]["service"], _plain2, "점"),
-            _verdict(pd["satisfaction_met"], pending=st["satisfaction_min"] is None),
+            _verdict(
+                pd["satisfaction_met"], pending=st["satisfaction_min"] is None, short_n=short_n
+            ),
         ],
         [
             "SUS (K4 사용성)",
             f"평균 ≥ {_threshold('X_sus', st['sus_min'])}",
             _cell(analysis["sus"], _plain1, "점"),
-            _verdict(pd["sus_met"], pending=st["sus_min"] is None),
+            _verdict(pd["sus_met"], pending=st["sus_min"] is None, short_n=short_n),
         ],
     ]
 
@@ -375,6 +386,8 @@ def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
     ]
     disagree = k2["disagree"]
     counts = k2["valid_dongs"]
+    st = analysis["settings"]
+    period = st.get("k2_rent_period")  # 이 값이 생기기 전 분석에는 없다
     return [
         "### 3.3 K2 과제 성공률",
         "",
@@ -397,7 +410,10 @@ def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
             if counts is None
             else ", ".join(f"{t} {n}곳" for t, n in counts.items())
         ),
-        "- 유효 동이 5곳 미만이라 뺀 과제: " + (", ".join(k2["excluded_tasks"]) or "없음"),
+        f"- 유효 동이 {st['min_valid_dongs']}곳 미만이라 뺀 과제: "
+        + (", ".join(k2["excluded_tasks"]) or "없음"),
+        "- 판정 스크립트가 쓴 월세 통계 기간: "
+        + ("기록 없음" if period is None else f"{period[0]} ~ {period[1]}"),
     ]
 
 
@@ -606,7 +622,7 @@ def render(
     if synthetic:
         head += [
             f"> **{BANNER}.** 난수로 만든 가짜 페르소나·참가자로 보고서 형식만 보인다."
-            " 기준값(X1·X_s·X_sus)도 예시용 가짜 값이다. 이 수치를 인용하지 않는다.",
+            " 기준값(X1·X_s)도 예시용 가짜 값이다. 이 수치를 인용하지 않는다.",
             "",
         ]
     head += [

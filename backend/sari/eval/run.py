@@ -429,13 +429,14 @@ def candidate_validity(
     data: CommuteData,
     people: Sequence[Participant],
     tasks: Mapping[str, Task],
-) -> tuple[Validity, dict[str, int]]:
+) -> tuple[Validity, dict[str, int], list[str | None] | None]:
     """K2 판정 스크립트(#56 2행). 과제마다 유효 동 = 그 동의 보증금·월세 중앙값이 둘 다 예산 안
     (시뮬레이션과 같은 값, 표본이 적으면 구·서울 대체값)이고 통근 모델 ≤ 최대 통근인 동.
 
     참가자가 고른 후보는 (구, 행정동) 이름으로 찾고 그 도구로 푼 과제(순서 번호)로 판정한다.
     이름이 2026-07-01 기준 행정동에 없으면 멈춘다(원자료를 고친다). 과제별 유효 동 수도 돌려준다
-    (#56 3행: 5곳 미만이면 그 과제를 K2에서 뺀다). 판정 결과는 메모리에서 집계에만 쓴다.
+    (#56 3행: 5곳 미만이면 그 과제를 K2에서 뺀다)와 판정에 쓴 월세 통계 기간 [시작, 끝](통계가
+    없으면 None)도 돌려준다. 판정 결과는 메모리에서 집계에만 쓴다.
     """
     codes = _dong_codes(conn)
     unknown = sorted(
@@ -452,14 +453,17 @@ def candidate_validity(
             f"후보 구·행정동 이름이 adm_dong(2026-07-01 기준)에 없는 참가자: {unknown}"
         )
     valid: dict[str, set[str]] = {}
+    period: list[str | None] | None = None
     for name, task in tasks.items():
         try:
             station = resolve_destinations(data.graph, [task.station or ""])[0]
         except ValueError as err:
             raise ValueError(f"과제 {name}의 목적지 역({task.station}): {err}") from None
-        facts, _ = fetch_area_facts(
+        facts, src = fetch_area_facts(
             conn, task.area_band, ALL_HOUSING_TYPES, task.max_deposit, task.max_rent
         )
+        if src.period_start is not None:  # 기간은 rent_stats 전체의 최소·최대라 과제마다 같다
+            period = [_day(src.period_start), _day(src.period_end)]
         commutes = commute_minutes(data.graph, station.lat, station.lng, data.dongs).dongs
         valid[name] = {
             code
@@ -478,7 +482,7 @@ def candidate_validity(
         }
         for p in people
     }
-    return validity, {name: len(v) for name, v in valid.items()}
+    return validity, {name: len(v) for name, v in valid.items()}, period
 
 
 def _load_checked(path: Path) -> tuple[Participant, ...]:
@@ -490,13 +494,16 @@ def _load_checked(path: Path) -> tuple[Participant, ...]:
 
 def _participant_inputs(
     people: Sequence[Participant],
-) -> tuple[dict[str, float | None], Validity | None, dict[str, int] | None]:
-    """통근 모델 값(K5)과 K2 판정 스크립트 결과. 과제 목적지 역이 하나라도 미정이면 K2 스크립트
-    판정은 None(보류)이고, 집·통근을 적은 참가자도 없으면 DB를 열지 않는다."""
+) -> tuple[
+    dict[str, float | None], Validity | None, dict[str, int] | None, list[str | None] | None
+]:
+    """통근 모델 값(K5)과 K2 판정 스크립트 결과(유효 여부, 과제별 유효 동 수, 월세 통계 기간).
+    과제 목적지 역이 하나라도 미정이면 K2 스크립트 판정은 None(보류)이고, 집·통근을 적은
+    참가자도 없으면 DB를 열지 않는다."""
     reported = any(p.commute_minutes is not None for p in people)
     judge = all(task.station is not None for task in protocol.TASKS.values())
     if not reported and not judge:
-        return {}, None, None
+        return {}, None, None, None
     if "DATABASE_URL" not in os.environ:
         raise SystemExit(
             "참가자 통근 모델 값·K2 판정 스크립트에 DB가 필요하다: DATABASE_URL"
@@ -510,11 +517,11 @@ def _participant_inputs(
         try:
             model = participant_model_minutes(conn, data, people) if reported else {}
             if not judge:
-                return model, None, None
-            validity, valid_dongs = candidate_validity(conn, data, people, protocol.TASKS)
+                return model, None, None, None
+            validity, valid_dongs, period = candidate_validity(conn, data, people, protocol.TASKS)
         except ValueError as err:
             raise SystemExit(str(err)) from None
-    return model, validity, valid_dongs
+    return model, validity, valid_dongs, period
 
 
 def _report_main(argv: Sequence[str]) -> int:
@@ -542,12 +549,13 @@ def _report_main(argv: Sequence[str]) -> int:
         analysis = None
         if args.participants is not None:
             people = _load_checked(args.participants)
-            model, validity, valid_dongs = _participant_inputs(people)
+            model, validity, valid_dongs, period = _participant_inputs(people)
             analysis = analyze(
                 people,
                 model,
                 validity=validity,
                 valid_dongs=valid_dongs,
+                rent_period=period,
                 n_boot=protocol.N_BOOT,
                 seed=protocol.BOOT_SEED,
                 satisfaction_min=protocol.SATISFACTION_MIN,

@@ -150,6 +150,52 @@ def test_auxiliary_baselines_head_their_top5_lists(simulated):
     assert any(r.top["rent"] for r in results)  # 합성 DB에서도 예산 안 동이 있다
 
 
+def test_a_dong_without_a_fare_distance_is_left_out_of_the_auxiliary_lists(
+    simulated, seeded_dsn, world, monkeypatch
+):
+    # 가장 가까운 역이 승차역이 아니면 통근 값이 있어도 운임 거리가 없을 수 있다. 그런 동은
+    # ⑤⑥·상위 5 목록에서 빼고 실행을 멈추지 않는다(헤드라인 팔이 고르지 않은 동).
+    _, results = simulated
+    headline = ("engine", "B1", "B2", "B3", "B4")
+    persona, ghost = next(
+        (r.persona, o.adm_cd10)
+        for r in results
+        for key in ("rent", "commute")
+        for o in r.top[key]
+        if o.fare_won > 0  # 열차를 타는 동(walk_only는 운임 거리를 보지 않는다)
+        and all(r.arms[a] is None or r.arms[a].adm_cd10 != o.adm_cd10 for a in headline)
+    )
+    real = run.commute_minutes
+
+    def no_fare_station(*args, **kwargs):
+        batch = real(*args, **kwargs)
+        batch.dongs[ghost] = dataclasses.replace(batch.dongs[ghost], nearest_station="NOWHERE")
+        return batch
+
+    monkeypatch.setattr(run, "commute_minutes", no_fare_station)
+    with psycopg.connect(seeded_dsn) as conn:
+        [r] = run.evaluate(conn, world, [persona], SETTINGS)
+
+    assert ghost not in {o.adm_cd10 for key in ("engine", "rent", "commute") for o in r.top[key]}
+    assert all(r.arms[a] is None or r.arms[a].adm_cd10 != ghost for a in ("B5", "B6"))
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, *args):
+        return iter(self.rows)
+
+
+def test_dong_codes_stop_when_two_dongs_share_a_name():
+    rows = [("관악구", "청룡동", "1162059500"), ("관악구", "청룡동", "1162059999")]
+
+    with pytest.raises(ValueError, match=r"같은 \(구, 행정동\)"):
+        run._dong_codes(_Rows(rows))
+    assert run._dong_codes(_Rows(rows[:1])) == {("관악구", "청룡동"): "1162059500"}
+
+
 def test_engine_picks_meet_the_commute_cap(simulated):
     _, results = simulated
 
@@ -459,8 +505,9 @@ def test_candidate_validity_judges_each_slot_by_dong_medians_and_the_commute_mod
     tasks = {"T1": _task("서울대입구"), "T2": _task("강남", 3000, 80, 45)}
     people = [_person("P01", None, None, None, None, a_cands=(*CANDS[:2], None))]
     with psycopg.connect(seeded_dsn) as conn:
-        validity, valid_dongs = run.candidate_validity(conn, COMMUTE, people, tasks)
+        validity, valid_dongs, period = run.candidate_validity(conn, COMMUTE, people, tasks)
         expected = {name: _expected_valid(conn, task) for name, task in tasks.items()}
+        vintage = run.data_vintage(conn)
 
     codes = {"청룡동": "1162059500", "서원동": "1162064500", "역삼1동": "1168064000"}
     # 순서 1: 기존 방식(a) = T1, 서비스(b) = T2. 빈 칸은 None(실패로 센다).
@@ -471,6 +518,7 @@ def test_candidate_validity_judges_each_slot_by_dong_medians_and_the_commute_mod
     )
     assert validity["P01"]["b"] == tuple(codes[d] in expected["T2"] for _, d in CANDS)
     assert valid_dongs == {name: len(v) for name, v in expected.items()}
+    assert period == vintage["rent_period"] and None not in period  # 판정에 쓴 월세 통계 기간
     # 손으로 아는 경우: 역삼1동(월세 80·보증금 2,000)은 T1 예산(1,000/60) 밖이다
     assert codes["역삼1동"] not in expected["T1"]
 
@@ -551,7 +599,7 @@ def test_cli_report_computes_commute_error_statistics_from_the_model(cli, tmp_pa
     section = text.split("## 4. 통근 외부 정답")[1].split("## 5.")[0]
     assert "| 전체 | 2 |" in section
     assert "검증용(heldout)이 아닌 `tuning`" in text
-    assert "X_s(만족도 기준)를 정하지 않아" in text  # protocol의 X_s·X_sus는 아직 TODO다
+    assert "X_s(만족도 기준)를 정하지 않아" in text  # protocol의 X_s는 아직 TODO다
     # 참가자별 모델 값은 어떤 출력 파일에도 남지 않는다(보고서·차트에는 집계값만)
     charts = (tmp_path / "report.charts.json").read_text(encoding="utf-8")
     assert "P01" not in section and "P01" not in charts
@@ -584,6 +632,10 @@ def test_cli_report_runs_the_k2_judgement_once_task_stations_are_set(cli, tmp_pa
     assert "보류" not in k2
     assert "판정 스크립트" not in text.split("### 5.1")[1].split("### 5.2")[0]
     assert "청룡동" not in text  # 참가자가 고른 동은 보고서에 옮기지 않는다(집계값만)
+    start, end = json.loads((sim / "summary.json").read_text(encoding="utf-8"))["data"][
+        "rent_period"
+    ]
+    assert f"월세 통계 기간: {start} ~ {end}" in text.split("### 3.3")[1].split("### 3.4")[0]
 
 
 def test_cli_report_stops_cleanly_on_an_unknown_home_dong(cli, tmp_path):
@@ -611,7 +663,7 @@ def test_candidate_validity_counts_a_commute_equal_to_the_limit_as_valid(seeded_
     def first_slot(max_commute):
         tasks = {t: _task("서울대입구", 100_000, 10_000, max_commute) for t in ("T1", "T2")}
         with psycopg.connect(seeded_dsn) as conn:
-            validity, _ = run.candidate_validity(conn, COMMUTE, people, tasks)
+            validity, _, _ = run.candidate_validity(conn, COMMUTE, people, tasks)
         return validity["P01"]["a"][0]
 
     assert first_slot(limit) is True  # ≤ 최대 통근

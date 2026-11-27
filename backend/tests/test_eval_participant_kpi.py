@@ -3,13 +3,20 @@ K5 통근 외부 정답."""
 
 import dataclasses
 import json
+import random
 import statistics
 
 import pytest
 
+from sari.eval import protocol
 from sari.eval.kpi import bootstrap_ci
 from sari.eval.participant_kpi import analyze, commute_check, sus_score
 from sari.eval.participants import Participant, task_of
+from sari.eval.synthetic import (
+    synthetic_model_minutes,
+    synthetic_participants,
+    synthetic_validity,
+)
 
 ODD_HIGH = (4, 2, 4, 2, 4, 2, 4, 2, 4, 2)
 T, F = True, False
@@ -373,7 +380,32 @@ def test_analysis_is_json_serializable_and_echoes_settings():
         "k1_target": 0.5,
         "k2_target": 0.9,
         "min_valid_dongs": 5,
+        "k2_rent_period": None,
     }
+    period = ["2025-09-01", "2026-08-31"]
+    assert _analyze(rent_period=period)["settings"]["k2_rent_period"] == period
+
+
+def test_reordering_the_csv_rows_gives_identical_intervals():
+    # 재표본은 값의 순서에 달려 있다. 참가자 번호 순으로 정렬해 원자료 행 순서와 무관하게 한다.
+    people = synthetic_participants(3)
+    shuffled = list(people)
+    random.Random(1).shuffle(shuffled)  # noqa: S311 - 재현 가능한 섞기
+
+    def run(rows):
+        return analyze(
+            rows, synthetic_model_minutes(people, 3), validity=synthetic_validity(people, 3),
+            valid_dongs={"T1": 9, "T2": 9}, n_boot=300, seed=1, satisfaction_min=3.5,
+            sus_min=68.0,
+        )  # fmt: skip
+
+    assert shuffled != list(people)
+    assert run(shuffled) == run(people)
+
+
+def test_pre_registered_participant_thresholds():
+    assert protocol.MIN_PARTICIPANTS == 8  # PRD 11장 8~12명
+    assert protocol.SUS_MIN == 68.0  # PRD 8장 K4: SUS 평균 68점 이상
 
 
 def test_analysis_needs_participants():
