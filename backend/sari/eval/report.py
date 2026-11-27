@@ -391,8 +391,13 @@ def _median_pct(v: float | None) -> str:
 
 def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
     k2 = analysis["k2"]
+    pending = _k2_pending(analysis)
     rows = [
-        [name, _cell(k2["script"][t], _pct), _cell(k2["self"][t], _pct)]
+        [
+            name,
+            "미실행" if pending else _cell(k2["script"][t], _pct),
+            _cell(k2["self"][t], _pct),
+        ]
         for t, name in TOOL_NAMES.items()
     ]
     disagree = k2["disagree"]
@@ -426,7 +431,13 @@ def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
         f"- 유효 동이 {st['min_valid_dongs']}곳 미만이라 뺀 과제: "
         + ("판정 스크립트 미실행" if counts is None else ", ".join(k2["excluded_tasks"]) or "없음"),
         "- 판정 스크립트가 쓴 월세 통계 기간: "
-        + ("기록 없음" if period is None else f"{period[0]} ~ {period[1]}"),
+        + (
+            "판정 스크립트 미실행"
+            if counts is None
+            else "기록 없음"
+            if period is None
+            else f"{period[0]} ~ {period[1]}"
+        ),
     ]
 
 

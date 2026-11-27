@@ -523,20 +523,22 @@ def test_candidate_validity_judges_each_slot_by_dong_medians_and_the_commute_mod
     assert codes["역삼1동"] not in expected["T1"]
 
 
-def test_candidate_validity_records_no_period_when_one_end_is_missing(seeded_dsn, monkeypatch):
+@pytest.mark.parametrize(
+    "missing", [{"period_start": None, "period_end": None}, {"period_end": None}]
+)
+def test_candidate_validity_stops_without_rent_statistics(seeded_dsn, monkeypatch, missing):
     real = run.fetch_area_facts
 
-    def half_period(*args, **kwargs):
+    def no_rent(*args, **kwargs):
         facts, src = real(*args, **kwargs)
-        return facts, dataclasses.replace(src, period_end=None)
+        return facts, dataclasses.replace(src, **missing)
 
-    monkeypatch.setattr(run, "fetch_area_facts", half_period)
+    monkeypatch.setattr(run, "fetch_area_facts", no_rent)
     tasks = {"T1": _task("서울대입구"), "T2": _task("강남", 3000, 80, 45)}
     people = [_person("P01", None, None, None, None)]
-    with psycopg.connect(seeded_dsn) as conn:
-        _, _, period = run.candidate_validity(conn, COMMUTE, people, tasks)
-
-    assert period is None  # "2025-09-01 ~ None"처럼 반쪽 기간을 적지 않는다
+    # 빈 DB면 모든 과제가 유효 동 0곳으로 빠지고 보고서가 과제 설계 탓을 한다. 그 전에 멈춘다
+    with psycopg.connect(seeded_dsn) as conn, pytest.raises(ValueError, match="월세 통계가 없다"):
+        run.candidate_validity(conn, COMMUTE, people, tasks)
 
 
 def test_candidate_validity_stops_on_unknown_dongs_and_unresolved_stations(seeded_dsn):
