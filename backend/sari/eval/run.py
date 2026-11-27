@@ -462,9 +462,10 @@ def candidate_validity(
         facts, src = fetch_area_facts(
             conn, task.area_band, ALL_HOUSING_TYPES, task.max_deposit, task.max_rent
         )
-        # 기간은 rent_stats 전체의 최소·최대라 과제마다 같다. 한쪽 끝이 없으면 기록하지 않는다
-        if src.period_start is not None and src.period_end is not None:
-            period = [_day(src.period_start), _day(src.period_end)]
+        # 빈 DB를 "유효 동 5곳 미만"(과제 설계 탓)으로 세지 않는다. evaluate()와 같은 멈춤
+        if src.period_start is None or src.period_end is None:
+            raise ValueError("월세 통계가 없다(S1b 적재 먼저)")
+        period = [_day(src.period_start), _day(src.period_end)]  # rent_stats 전체라 과제마다 같다
         commutes = commute_minutes(data.graph, station.lat, station.lng, data.dongs).dongs
         valid[name] = {
             code
