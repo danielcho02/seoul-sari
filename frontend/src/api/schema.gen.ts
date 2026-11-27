@@ -92,7 +92,7 @@ export interface components {
             name: string;
             /**
              * Score
-             * @description Σ 중요도 × breakdown / Σ 중요도(0~100). null인 breakdown 항목은 50으로 넣는다
+             * @description Σ 중요도 × breakdown / Σ 중요도(0~100). null인 교통·생활편의 항목은 50으로 넣는다. null인 안심 값은 50이 아니라 그 후보의 가중합에서 뺀다(S10b)
              */
             score: number;
             breakdown: components["schemas"]["Breakdown"];
@@ -107,6 +107,7 @@ export interface components {
                 [key: string]: number | null;
             };
             reason: components["schemas"]["Reason"];
+            safety: components["schemas"]["Safety"];
         };
         /** AreaData */
         AreaData: {
@@ -149,6 +150,12 @@ export interface components {
              * @description areas가 비었을 때만 값이 있다
              */
             empty_reason: ("NO_AREA_IN_BUDGET" | "NO_AREA_IN_COMMUTE" | "NO_AREA_IN_BOTH") | null;
+            /**
+             * Safety Ranking
+             * @description 안심 중요도(>0) 반영 상태. 전원 반영 applied, 일부 partial, 전원 NULL이면 요청의 기존 중요도로 unavailable, 기본 중요도로 fallback_partial·fallback_unavailable. 안심 중요도 생략·0이거나 후보가 없으면 키가 없다
+             * @enum {string}
+             */
+            safety_ranking?: "applied" | "partial" | "unavailable" | "fallback_partial" | "fallback_unavailable";
         };
         /** AreaRequest */
         AreaRequest: {
@@ -200,6 +207,11 @@ export interface components {
              * @description null = 이 동의 생활편의 점수를 모른다. 아는 동끼리의 백분위에서 빠지고 총점에는 중간값 50으로 들어간다
              */
             amenity: number | null;
+            /**
+             * Safety
+             * @description S10b 순위용 안심 백분위(후보 안). null = 안심 점수를 모른다(총점에 50으로 넣지 않는다). 안심 중요도 생략·0에도 항상 있다. 화면에 숫자로 보이지 않는다
+             */
+            safety: number | null;
         };
         /** Budget */
         Budget: {
@@ -262,11 +274,13 @@ export interface components {
             amenity: components["schemas"]["BuildingAmenity"];
             /**
              * Score
-             * @description Σ 중요도 × breakdown / Σ 중요도(0~100)
+             * @description Σ 중요도 × breakdown / Σ 중요도(0~100). null인 안심 값은 가중합에서 뺀다(S10b)
              */
             score: number;
             breakdown: components["schemas"]["BuildingBreakdown"];
             reason: components["schemas"]["Reason"];
+            /** @description S10b 방범시설 현황. basis = 좌표가 저장된 아파트면 building, 아니면 dong */
+            safety: components["schemas"]["BuildingSafety"];
         };
         /** BuildingAmenity */
         BuildingAmenity: {
@@ -302,6 +316,11 @@ export interface components {
              * @description null = 생활편의 점수를 모른다. 총점에는 50
              */
             amenity: number | null;
+            /**
+             * Safety
+             * @description S10b 순위용 안심 백분위(모든 대상 동의 후보 안). null = 모른다(총점에 50으로 넣지 않는다). 안심 중요도 생략·0에도 항상 있다. 화면에 숫자로 보이지 않는다
+             */
+            safety: number | null;
         };
         /** BuildingCommute */
         BuildingCommute: {
@@ -412,6 +431,12 @@ export interface components {
              * @description 요청에 단독다가구가 있다. 지번이 없어 건물 후보가 없고 동 시세에만 쓴다(D2)
              */
             detached_dong_only: boolean;
+            /**
+             * Safety Ranking
+             * @description 안심 중요도(>0) 반영 상태. 전원 반영 applied, 일부 partial, 전원 NULL이면 요청의 기존 중요도로 unavailable, 기본 중요도로 fallback_partial·fallback_unavailable. 안심 중요도 생략·0이거나 후보가 없으면 키가 없다
+             * @enum {string}
+             */
+            safety_ranking?: "applied" | "partial" | "unavailable" | "fallback_partial" | "fallback_unavailable";
         };
         /**
          * BuildingRequest
@@ -458,6 +483,30 @@ export interface components {
              * @description 건축연도 하한. 값이 있으면 건축연도를 모르는 건물도 뺀다
              */
             min_build_year?: number | null;
+        };
+        /** BuildingSafety */
+        BuildingSafety: {
+            /**
+             * Band
+             * @description 안심 구간. null = 모름(점수 NULL)
+             */
+            band: ("high" | "medium" | "low") | null;
+            /**
+             * Cctv Count
+             * @description 반경 안 방범 CCTV 개소 수. null = 모름, 0 = 없음
+             */
+            cctv_count: number | null;
+            /**
+             * Bell Count
+             * @description 반경 안 안전비상벨 개소 수(일체형 포함). null = 모름
+             */
+            bell_count: number | null;
+            /**
+             * Basis
+             * @description building = 건물 좌표 기준, dong = 동 값을 쓴다
+             * @enum {string}
+             */
+            basis: "building" | "dong";
         };
         /** BuildingSources */
         BuildingSources: {
@@ -832,6 +881,27 @@ export interface components {
              */
             minutes: number;
         };
+        /**
+         * Safety
+         * @description S10b 표시용 방범시설 현황(CCTV·안전비상벨 개소 수로 만든 대리지표. 범죄 통계가 아니다).
+         */
+        Safety: {
+            /**
+             * Band
+             * @description 안심 구간. null = 모름(점수 NULL)
+             */
+            band: ("high" | "medium" | "low") | null;
+            /**
+             * Cctv Count
+             * @description 반경 안 방범 CCTV 개소 수. null = 모름, 0 = 없음
+             */
+            cctv_count: number | null;
+            /**
+             * Bell Count
+             * @description 반경 안 안전비상벨 개소 수(일체형 포함). null = 모름
+             */
+            bell_count: number | null;
+        };
         /** Sources */
         Sources: {
             /**
@@ -883,7 +953,7 @@ export interface components {
         };
         /**
          * Weights
-         * @description 항목별 중요도 0~100. 합이 100이 아니면 비율로 정규화한다(합 0은 거부).
+         * @description 항목별 중요도 0~100. 합이 100이 아니면 비율로 정규화한다(다섯 항목 합 0은 거부).
          */
         Weights: {
             /** Cost */
@@ -894,6 +964,11 @@ export interface components {
             station: number;
             /** Amenity */
             amenity: number;
+            /**
+             * Safety
+             * @description S10b 안심 중요도(기본 0). 생략·0이면 기존 순위·점수 그대로. 0보다 크면 meta.safety_ranking에 반영 상태가 나온다. 안심 값이 없는 후보는 안심을 뺀 나머지 중요도로 정렬한다(S10a 자료가 없는 동안은 모든 후보가 그렇다)
+             */
+            safety?: number;
         };
     };
     responses: never;
