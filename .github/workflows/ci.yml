@@ -64,7 +64,7 @@ jobs:
       - run: npm run build
       - run: npm run check:bundle
 
-infra:
+  infra:
     runs-on: ubuntu-latest
     env:
       AWS_DEFAULT_REGION: us-east-1
@@ -77,7 +77,19 @@ infra:
         with:
           use-installer: true
 
-      # Lambda 빌드용 소스 준비 (신규 추가)
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: CI용 합성 통근 데이터 생성
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: |
+          uv sync --locked
+          uv run --locked python ../infra/prepare_ci_commute.py
+
+      # Lambda 빌드용 소스 준비
       - run: python infra/prepare_lambda_source.py
 
       - run: sam validate --lint --template infra/template.yaml
@@ -90,3 +102,4 @@ infra:
           size=$(du -sm .aws-sam/build/ApiFunction | cut -f1)
           echo "ApiFunction: ${size}MB"
           test "$size" -lt 240
+          
