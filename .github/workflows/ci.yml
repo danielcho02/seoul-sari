@@ -102,4 +102,3 @@ jobs:
           size=$(du -sm .aws-sam/build/ApiFunction | cut -f1)
           echo "ApiFunction: ${size}MB"
           test "$size" -lt 240
-          
