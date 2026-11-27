@@ -155,8 +155,8 @@ def test_success_envelope_shape(api):
     assert body["success"] is True and body["error"] is None
     area = body["data"]["areas"][0]
     assert set(area) == {"rank", "adm_cd10", "name", "score", "breakdown", "rent", "commute",
-                         "nearest_station", "amenity", "reason"}  # fmt: skip
-    assert set(area["breakdown"]) == set(FACTORS)
+                         "nearest_station", "amenity", "reason", "safety"}  # fmt: skip
+    assert set(area["breakdown"]) == {*FACTORS, "safety"}
     assert area["rent"]["source"] == "median"
     assert set(area["commute"]) == {"minutes", "transfers", "mode", "legs"}
     assert set(area["nearest_station"]) == {"id", "name", "lines", "walk_min", "far_from_station"}
@@ -441,7 +441,12 @@ def test_dong_without_score_row_gets_all_six_categories_as_null(seeded_dsn):
 def test_scores_missing_counts_returned_areas_with_any_unknown_score(api):
     body = _post(api, {**fx.P1, "limit": 20}).json()
 
-    unknown = [a for a in body["data"]["areas"] if None in a["breakdown"].values()]
+    # S10b: breakdown.safety는 늘 있고 아직 null이다. scores_missing은 교통·생활편의만 센다.
+    unknown = [
+        a
+        for a in body["data"]["areas"]
+        if a["breakdown"]["station"] is None or a["breakdown"]["amenity"] is None
+    ]
     assert body["meta"]["scores_missing"] == len(unknown)
 
 
@@ -526,7 +531,8 @@ INVALID = [
     ("housing_types", ["castle"], "housing_types.0"),
     ("limit", 21, "limit"),
     ("extra_field", 1, "extra_field"),  # 모르는 필드
-    ("weights.safety", 10, "weights.safety"),
+    ("weights.safety", 101, "weights.safety"),  # S10b: 0~100이면 받는다
+    ("weights.bogus", 10, "weights.bogus"),  # 모르는 중요도 항목
 ]
 
 
