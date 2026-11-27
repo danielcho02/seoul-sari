@@ -235,3 +235,53 @@ sam build --no-cached
 
 SAM 빌드에는 원본 데이터가 포함되지 않아야 하며,
 빌드 결과물의 `data/` 폴더 포함 여부를 확인한다.
+
+
+## 8. 통근 데이터 Lambda 패키징
+
+추천 API에서 사용하는 통근 데이터는 로컬에서 생성한 다음 두 파일이다.
+
+- `backend/data/derived/commute_graph_v1.json`
+- `backend/data/derived/dong_station_walk_v1.json`
+
+`infra/prepare_lambda_source.py`는 기존 백엔드 코드와 requirements.txt에 더해 위 두 파일을 `.lambda-src/data/derived/`로 복사한다.
+
+두 파일 중 하나라도 없으면 패키지 준비 단계에서 실패한다. 최초 배포 또는 통근 데이터 갱신 시 가공 파일을 먼저 생성해야 한다.
+
+API Lambda 환경변수:
+
+| 환경변수 | 값 |
+|---|---|
+| SARI_COMMUTE_GRAPH | /var/task/data/derived/commute_graph_v1.json |
+| SARI_DONG_WALK | /var/task/data/derived/dong_station_walk_v1.json |
+
+기존 공통 CodeUri를 유지하므로 다른 Lambda 패키지에도 두 가공 파일이 포함될 수 있다.
+
+원천 API JSON, CSV, XLSX, 보완 스냅샷, 인증키 및 `.env`는 패키징하지 않는다. 기존 `data/` 전체 제외 방침에서 필요한 가공 JSON 두 개만 예외로 포함한다.
+
+### 통근 그래프 재생성
+
+backend 디렉터리에서 실행한다.
+
+```powershell
+uv run --with openpyxl python -m sari.commute.build `
+    data/raw/seoul-station-master/2026-11-27 `
+    data/raw/seoul-metro-coords/2026-11-27 `
+    data/raw/seoul-metro-intervals/2026-11-27 `
+    data/supplemented/raw/seoul-timetable/2026-11-27 `
+    --national-timetable data/raw/_incoming/national_rail_timetable.xlsx `
+    --out data/derived/commute_graph_v1.json `
+    --dong-walk
+```
+
+`DATABASE_URL`은 서비스 DB와 동일한 행정동 대표점을 가진 DB를 가리켜야 한다.
+
+### 배포 검증 조건
+
+- 그래프 생성 종료 코드 0, failures 및 gaps 없음.
+- 두 가공 파일의 그래프 SHA256 및 행정동 대표점 일치.
+- `.lambda-src` 및 SAM 빌드 결과물에 가공 JSON 두 개 포함.
+- 원천 데이터 및 인증 정보 미포함.
+- 배포된 추천 API에서 COMMUTE_DATA_UNAVAILABLE 오류가 발생하지 않는지 확인.
+
+통근 데이터 원천 및 보정 정책은 `docs/tdd/s2b-station-graph.tdd.md`의 후속 5 항목을 참조한다.

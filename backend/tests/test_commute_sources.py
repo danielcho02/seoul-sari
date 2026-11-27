@@ -228,3 +228,40 @@ def test_frontend_line_ids_are_the_agreed_set_and_normalizing_is_idempotent():
     assert sources.FRONTEND_LINE_IDS == FRONTEND_IDS
     assert set(sources.LINE_ALIASES.values()) <= FRONTEND_IDS
     assert all(normalize_line(lid) == lid for lid in FRONTEND_IDS)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("경부선", "1"),
+        ("경원선", "1"),
+        ("경인선", "1"),
+        ("장항선", "1"),
+        ("일산선", "3"),
+        ("과천선", "4"),
+        ("안산선", "4"),
+        ("진접선", "4"),
+        ("7호선(인천)", "7"),
+        ("별내선", "8"),
+        ("9호선(연장)", "9"),
+        ("신분당선(연장)", "신분당"),
+        ("신분당선(연장2)", "신분당"),
+    ],
+)
+def test_real_station_master_line_aliases(raw, expected):
+    assert normalize_line(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("당고개", "불암산"),
+        ("당고개역", "불암산"),
+        ("불암산", "불암산"),
+        ("뚝섬유원지", "자양"),
+        ("뚝섬유원지역", "자양"),
+        ("자양", "자양"),
+    ],
+)
+def test_renamed_station_names(raw, expected):
+    assert normalize_name(raw) == expected

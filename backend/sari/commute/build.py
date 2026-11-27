@@ -51,7 +51,16 @@ import psycopg
 
 from sari.commute.calc import DongWalk, dong_station_walk, haversine_km
 from sari.commute.graph import GRAPH_VERSION, Graph, isolated_stations, parse_graph
+from sari.commute.national_timetable import (
+    MORNING_EXCLUDED_STATIONS,
+    consolidate_duplicate_stations,
+    merge_stop_times,
+    read_national_timetable,
+    supplement_service_master,
+    to_stop_times,
+)
 from sari.commute.params import (
+    EXCLUDED_TIMETABLE_SEGMENTS,
     NEAREST_K,
     ONEWAY_SEGMENTS,
     SKIP_PAIR_PATH_RATIO,
@@ -309,40 +318,104 @@ def _allowlisted_oneway(
     return out
 
 
-def line_headways(stops: list[StopTime], line_of: Mapping[str, str]) -> dict[str, float]:
-    """노선별 배차간격(분) = 역·방향별 평일 07~09시 일반열차 출발 간격 중앙값의 중앙값."""
-    departures: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+def line_headways(
+    stops: list[StopTime],
+    line_of: Mapping[str, str],
+) -> dict[str, float]:
+    """역·방향별 평일 출근시간대 배차간격의 중앙값."""
+
+    departures = defaultdict(list)
+
     for s in stops:
-        if _usable(s) and _in_morning(s.minute) and s.station in line_of:
-            departures[(line_of[s.station], s.station, s.inout)].append(s.minute)
-    per_line: dict[str, list[float]] = defaultdict(list)
-    for (line, _, _), times in departures.items():
-        gaps = [b - a for a, b in pairwise(sorted(times)) if b > a]
+        if not _usable(s) or not _in_morning(s.minute) or s.station not in line_of:
+            continue
+
+        source = "national" if s.train.startswith("national:") else "seoul"
+
+        key = (
+            line_of[s.station],
+            s.station,
+            s.inout,
+            source,
+        )
+
+        departures[key].append(s.minute)
+
+    station_gaps = defaultdict(list)
+
+    for (line, station, _direction, source), times in departures.items():
+        gaps = [b - a for a, b in pairwise(sorted(set(times))) if b > a]
+
         if gaps:
-            per_line[line].append(statistics.median(gaps))
-    return {line: statistics.median(v) for line, v in per_line.items()}
+            station_gaps[(line, station, source)].append(statistics.median(gaps))
+
+    per_line = defaultdict(list)
+
+    stations = {(line, station) for line, station, _ in station_gaps}
+
+    for line, station in sorted(stations):
+        seoul = station_gaps.get((line, station, "seoul"))
+
+        national = station_gaps.get((line, station, "national"))
+
+        selected = seoul or national
+
+        if selected:
+            per_line[line].extend(selected)
+
+    return {line: statistics.median(values) for line, values in per_line.items()}
+
+
+INTERVAL_BRANCH_PREDECESSORS = {
+    ("2", "용답"): "성수",
+    ("2", "도림천"): "신도림",
+    ("5", "둔촌동"): "강동",
+}
 
 
 def interval_edges(
-    rows: list[IntervalRow], code_of: Mapping[tuple[str, str], str]
-) -> tuple[dict[Segment, tuple[float, float]], list[tuple[str, str]]]:
-    """역간 소요시간 행(노선 순서) → 구간별 (분, km). 노선이 바뀌거나 0/0·빈 칸 행이면 새 구간."""
+    rows: list[IntervalRow],
+    code_of: Mapping[tuple[str, str], str],
+) -> tuple[
+    dict[Segment, tuple[float, float]],
+    list[tuple[str, str]],
+]:
+    """역간 소요시간 행에서 구간별 소요시간과 거리를 생성한다."""
     edges: dict[Segment, tuple[float, float]] = {}
     unmatched: list[tuple[str, str]] = []
-    prev: tuple[str, str] | None = None  # (노선, 역 코드)
+    prev: tuple[str, str] | None = None
+
     for r in rows:
-        code = code_of.get((r.line, normalize_name(r.name)))
+        name = normalize_name(r.name)
+        code = code_of.get((r.line, name))
+
         if code is None:
             unmatched.append((r.line, r.name))
             prev = None
             continue
+
         if r.minutes is None or r.km is None or (r.minutes, r.km) == (0, 0):
-            prev = (r.line, code)  # 노선·지선의 첫 역
+            prev = (r.line, code)
             continue
+
+        branch_start = INTERVAL_BRANCH_PREDECESSORS.get((r.line, name))
+
+        if branch_start is not None:
+            previous_code = code_of.get((r.line, normalize_name(branch_start)))
+
+            if previous_code is None:
+                unmatched.append((r.line, branch_start))
+                prev = None
+                continue
+
+            prev = (r.line, previous_code)
+
         if prev is not None and prev[0] == r.line:
             lo, hi = sorted((prev[1], code))
             edges[(r.line, lo, hi)] = (r.minutes, r.km)
+
         prev = (r.line, code)
+
     return edges, unmatched
 
 
@@ -536,6 +609,48 @@ def disconnected_platforms(graph: Graph) -> list[str]:
     )
 
 
+def supplement_master(
+    master: list[MasterRow],
+    coords: list[CoordRow],
+) -> list[MasterRow]:
+    """공식 좌표 자료로 확인된 역사마스터 누락 역을 보완한다."""
+    result = list(master)
+
+    existing = {(r.line, normalize_name(r.name)) for r in master}
+    codes = {r.code for r in master}
+
+    # 좌표 CSV의 공식 외부역코드 200을 내부 코드 0200으로 정규화한다.
+    supplements = {
+        ("2", "까치산"): "0200",
+    }
+
+    for coord in coords:
+        key = (coord.line, normalize_name(coord.name))
+
+        if key not in supplements or key in existing:
+            continue
+
+        code = supplements[key]
+
+        if code in codes:
+            raise ValueError(f"보완 역사 코드 충돌: {code}")
+
+        result.append(
+            MasterRow(
+                code=code,
+                name=coord.name,
+                line=coord.line,
+                lat=coord.lat,
+                lng=coord.lng,
+            )
+        )
+
+        existing.add(key)
+        codes.add(code)
+
+    return result
+
+
 DEFAULT_MINIMUMS = Minimums()
 
 
@@ -546,13 +661,19 @@ def build_graph(
     stops: list[StopTime],
     minimums: Minimums = DEFAULT_MINIMUMS,
 ) -> tuple[dict[str, Any], BuildReport]:
+    master = supplement_master(master, coords)
+
     by_code, code_of = _index(master)
     line_of = {code: r.line for code, r in by_code.items()}
+
     merges, near = _scan_pairs(master)
     complex_of = _union(master, merges)
 
     measured, interval_unmatched = interval_edges(intervals, code_of)
     timetable, one_direction = _undirected(timetable_minutes(stops, line_of))
+    for segment in EXCLUDED_TIMETABLE_SEGMENTS:
+        timetable.pop(segment, None)
+        one_direction.pop(segment, None)
     # 측정 자료에 없는 시간표 쌍을 같은 노선 측정 구간의 최단 경로와 비교한다. 시간이 그 경로의
     # SKIP_PAIR_PATH_RATIO 이상이면 같은 길을 다시 덮는 건너뛴 쌍(중간 역 시간표 누락·급행)이라
     # 버리고, 더 짧으면 측정 자료에 빠진 구간(순환선의 닫는 구간 등)이라 간선으로 남긴다.
@@ -743,6 +864,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("snapshots", nargs="+", type=Path)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--dong-walk", action="store_true")
+    parser.add_argument(
+        "--national-timetable",
+        type=Path,
+        default=None,
+        help="추가 전국 철도 운행정보 XLSX 경로",
+    )
     parser.add_argument("--min-stations", type=int, default=DEFAULT_MINIMUMS.stations)
     parser.add_argument("--min-lines", type=int, default=DEFAULT_MINIMUMS.lines)
     parser.add_argument("--min-edges", type=int, default=DEFAULT_MINIMUMS.edges)
@@ -756,6 +883,106 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     rows = load_sources(args.snapshots)
+
+    master = supplement_master(
+        rows["seoul-station-master"],
+        rows["seoul-metro-coords"],
+    )
+
+    if args.national_timetable is not None:
+        master = supplement_service_master(master)
+
+    # 실제 서비스 그래프는 프런트엔드 지원 노선으로 제한한다.
+
+    excluded = [r for r in master if r.line not in FRONTEND_LINE_IDS]
+    supported = [r for r in master if r.line in FRONTEND_LINE_IDS]
+
+    supported_codes = {r.code for r in supported}
+
+    rows["seoul-station-master"] = supported
+    rows["seoul-timetable"] = [r for r in rows["seoul-timetable"] if r.station in supported_codes]
+
+    if args.national_timetable is not None:
+        national_rows, national_counts = read_national_timetable(args.national_timetable)
+
+        national_stops = to_stop_times(
+            national_rows,
+            supported,
+        )
+
+        original_count = len(rows["seoul-timetable"])
+
+        rows["seoul-timetable"] = merge_stop_times(
+            rows["seoul-timetable"],
+            national_stops,
+            supported,
+        )
+
+        print(
+            "신규 시간표 노선별 정차 기록:",
+            national_counts,
+            file=sys.stderr,
+        )
+
+        print(
+            "기존 시간표 정차 기록:",
+            original_count,
+            file=sys.stderr,
+        )
+
+        print(
+            "신규 시간표 정차 기록:",
+            len(national_stops),
+            file=sys.stderr,
+        )
+
+        print(
+            "통합 시간표 정차 기록:",
+            len(rows["seoul-timetable"]),
+            file=sys.stderr,
+        )
+
+    if args.national_timetable is not None:
+        morning_excluded = [r for r in supported if r.code in MORNING_EXCLUDED_STATIONS]
+
+        supported = [r for r in supported if r.code not in MORNING_EXCLUDED_STATIONS]
+
+        rows["seoul-station-master"] = supported
+
+        rows["seoul-timetable"] = [
+            r for r in rows["seoul-timetable"] if r.station not in MORNING_EXCLUDED_STATIONS
+        ]
+
+        print(
+            "출근시간대 미운행 제외 역사:",
+            [(r.code, r.name) for r in morning_excluded],
+            file=sys.stderr,
+        )
+
+    if args.national_timetable is not None:
+        before = len(supported)
+
+        supported, merged_stops = consolidate_duplicate_stations(
+            supported,
+            rows["seoul-timetable"],
+        )
+
+        rows["seoul-station-master"] = supported
+        rows["seoul-timetable"] = merged_stops
+
+        print(
+            "중복 역사 통합:",
+            before - len(supported),
+            file=sys.stderr,
+        )
+
+    print("그래프 대상 역사:", len(supported), file=sys.stderr)
+    print("제외 역사:", len(excluded), file=sys.stderr)
+    print(
+        "제외 노선:",
+        sorted({r.line for r in excluded}),
+        file=sys.stderr,
+    )
     graph_dict, report = build_graph(
         rows["seoul-station-master"],
         rows["seoul-metro-coords"],

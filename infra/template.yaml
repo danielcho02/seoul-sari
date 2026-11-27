@@ -147,6 +147,8 @@ Resources:
           PGUSER: sari_api
           PGPASSWORD: !Ref ApiDbPassword
           PGSSLMODE: require
+          SARI_COMMUTE_GRAPH: /var/task/data/derived/commute_graph_v1.json
+          SARI_DONG_WALK: /var/task/data/derived/dong_station_walk_v1.json
           # Lambda가 15초에 끊겨도 DB 쪽 쿼리는 계속 돈다. t3.micro를 지키려고 10초에 끊는다.
           # 그룹 역할(sari_read)에 걸면 구성원에게 상속되지 않으므로 연결 옵션으로 건다.
           PGOPTIONS: "-c statement_timeout=10000"
