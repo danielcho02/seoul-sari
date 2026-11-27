@@ -104,6 +104,13 @@ Resources:
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
+      DefinitionBody:
+        openapi: "3.0.1"
+        info:
+          title: seoul-sari
+          version: "1.0"
+        paths: {}
+
       DefaultRouteSettings:
         ThrottlingBurstLimit: 20
         ThrottlingRateLimit: 10
@@ -121,14 +128,19 @@ Resources:
           ThrottlingBurstLimit: 2
           ThrottlingRateLimit: 1
       CorsConfiguration:
-        AllowMethods: [GET, POST, OPTIONS]
-        AllowHeaders: [content-type]
+        AllowOrigins:
+          - !If
+            - UseCloudFront
+            - !Sub "https://${Distribution.DomainName}"
+            - !GetAtt SiteBucket.WebsiteURL
+          - !If [HasDevOrigin, !Ref DevOrigin, !Ref "AWS::NoValue"]
+        AllowHeaders:
+          - content-type
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
         MaxAge: 600
-        AllowOrigins: !If
-          - HasDevOrigin
-          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
-            - !Ref DevOrigin
-          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
 
   ApiFunction:
     Type: AWS::Serverless::Function
