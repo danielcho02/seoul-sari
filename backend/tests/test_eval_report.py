@@ -58,6 +58,7 @@ def test_synthetic_participants_pass_the_raw_data_validator():
     writer.writerows(participant_rows(people))
 
     assert parse_participants(buffer.getvalue()) == people
+    assert {p.b_empty for p in people} == {True, False}  # K9 분모 안팎이 모두 있다
     assert [p.order for p in people] == [1, 2, 3, 4, 1, 2, 3, 4]
 
 
@@ -130,6 +131,87 @@ def test_participant_decisions_and_pending_thresholds(summary, analysis):
     assert _verdict(text, "만족도") == "보류(기준값 미정)"
     assert _verdict(text, "SUS") == "미충족"
     assert "X_s" in text.split("## 5. 계획서와 달라진 점")[1]  # 미정 기준값은 변경점으로 올린다
+
+
+def _k9(n_empty, recovered, chip=(0, 0)):
+    """by_path는 chip=(n, 회복 수)이고 나머지는 직접 조정이다."""
+    manual = (n_empty - chip[0], recovered - chip[1])
+    return {
+        "n_empty": n_empty,
+        "n_recovered": recovered,
+        "rate": recovered / n_empty if n_empty else None,
+        "by_path": {
+            "chip": {"n": chip[0], "recovered": chip[1]},
+            "manual": {"n": manual[0], "recovered": manual[1]},
+        },
+    }
+
+
+def test_k3_row_shows_both_medians_and_the_service_share_with_one_app(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k3"] = {"n": 8, "a_median": 3.0, "b_median": 1.0, "b_one_share": 0.75}
+    a["decisions"]["k3_met"] = True
+
+    text = render(summary, a, synthetic=True)
+
+    row = _verdict_row(text, "K3")
+    assert "중앙값 ≤ 1" in row and "서비스 1개" in row and "기존 3개" in row and "75%" in row
+    assert _verdict(text, "K3") == "충족"
+    a["decisions"]["k3_met"] = False
+    assert _verdict(render(summary, a, synthetic=True), "K3") == "미충족"
+
+
+@pytest.mark.parametrize(
+    ("k9", "met", "verdict", "cell"),
+    [
+        (_k9(0, 0), None, "측정 불가", "k/n 없음"),
+        (_k9(3, 3), None, "보류 (n=3)", "3/3"),
+        (_k9(5, 4), True, "충족", "4/5"),
+        (_k9(5, 3), False, "미충족", "3/5"),
+    ],
+)
+def test_k9_row_shows_k_of_n_and_withholds_the_verdict_under_five(
+    summary, analysis, k9, met, verdict, cell
+):
+    a = copy.deepcopy(analysis)
+    a["k9"], a["decisions"]["k9_met"] = k9, met
+
+    row = _verdict_row(render(summary, a, synthetic=True), "K9")
+
+    assert cell in row and "≥ 80%" in row
+    assert row.strip("| ").split(" | ")[-1] == verdict
+
+
+def test_k9_under_the_planned_participant_count_says_so(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k9"], a["decisions"]["k9_met"] = _k9(5, 5), True
+    a["decisions"] |= {"min_participants_met": False, "k3_met": True}
+    a["n"] = 5
+
+    text = render(summary, a, synthetic=True)
+
+    assert _verdict(text, "K9") == "충족 (n=5, 계획 미달)"
+    assert _verdict(text, "K3") == "충족 (n=5, 계획 미달)"
+
+
+def test_k3_k9_section_reports_the_path_split_and_the_caveats(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k9"], a["decisions"]["k9_met"] = _k9(6, 5, chip=(4, 4)), True
+
+    section = render(summary, a, synthetic=True).split("### 3.5")[1].split("## 4.")[0]
+
+    assert "칩 4건 중 4건" in section and "직접 조정 2건 중 1건" in section
+    assert "비교가 없다" in section  # 서비스에만 있는 지표
+    assert "구조적으로" in section  # 칩은 후보가 늘 때만 뜬다
+    assert "K2 성공이 아니다" in section
+    assert "설계상" in section  # 기존 방식의 앱 수는 2 이상
+
+
+def test_k3_k9_rows_without_participants_are_unavailable(summary):
+    text = render(summary, None, synthetic=True)
+
+    assert _verdict(text, "K3") == "판정 불가(값 없음)"
+    assert _verdict(text, "K9") == "판정 불가(값 없음)"
 
 
 def test_the_k2_cell_shows_how_many_participants_each_tool_rate_uses(summary, analysis):

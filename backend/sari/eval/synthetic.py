@@ -102,9 +102,23 @@ def _task_run(
     return (minutes if done else TASK_LIMIT_MIN), done, candidates, judged
 
 
+def _k3_k9(rng: random.Random) -> dict[str, Any]:
+    """K3 앱 수와 K9 빈 결과 회복 필드. 기존 값이 달라지지 않게 따로 만든 난수로 뽑는다."""
+    empty = rng.random() < 0.75  # 예시에서 K9 판정이 보이게 빈 결과를 자주 겪게 한다
+    path = rng.choice(("chip", "chip", "manual")) if empty else None
+    return {
+        "a_apps": rng.randint(2, 4),
+        "b_apps": rng.choice((1, 1, 1, 2)),
+        "b_empty": empty,
+        "b_relax_path": path,
+        "b_recovered": None if path is None else rng.random() < (0.95 if path == "chip" else 0.6),
+    }
+
+
 def synthetic_participants(seed: int, n: int = N_PARTICIPANTS) -> tuple[Participant, ...]:
     """번호대로 순서를 돈 가짜 참가자 n명. 마지막 한 명은 집 정보를 비운다."""
     rng = random.Random(seed)  # noqa: S311 - 재현 가능한 합성 데이터(암호 용도 아님)
+    rng_k = random.Random(seed + 3)  # noqa: S311 - K3·K9 전용(위 값의 수열을 건드리지 않는다)
     people = []
     for i in range(1, n + 1):
         pid = f"P{i:02d}"
@@ -134,6 +148,7 @@ def synthetic_participants(seed: int, n: int = N_PARTICIPANTS) -> tuple[Particip
                 commute_station="합성역" if has_home else None,
                 commute_minutes=float(rng.randint(15, 70)) if has_home else None,
                 commute_bus=has_home and rng.random() < 0.3,
+                **_k3_k9(rng_k),
             )
         )
     return tuple(people)
