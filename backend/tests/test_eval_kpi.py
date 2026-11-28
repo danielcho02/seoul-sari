@@ -1,16 +1,22 @@
 """S8a KPI 계산·지배 비율·부트스트랩·기준선(손계산 사례)과 사전 등록 값 점검."""
 
+import statistics
+
 import pytest
 
 from sari.commute.calc import CommuteResult
 from sari.eval import protocol
 from sari.eval.baselines import (
+    AUX_BASELINES,
+    BASELINES,
     COMMUTE_PROXY_KMH,
     cheapest_near_gu,
     cheapest_on_line,
     cheapest_within_commute_radius,
+    commute_sorted,
     in_budget,
     nearest_in_budget,
+    rent_sorted,
 )
 from sari.eval.fare import FareConfig
 from sari.eval.kpi import (
@@ -49,7 +55,7 @@ def _commute(minutes=30.0, station="SNU", mode="subway"):
     return CommuteResult(minutes, 0, station, 5.0, False, mode)
 
 
-# ── KPI 1~3 ────────────────────────────────────────────────
+# ── KPI 1·2·조건 충족률 ────────────────────────────────────────────────
 
 
 def test_monthly_cost_is_rent_plus_converted_deposit_plus_22_round_trips():
@@ -154,10 +160,13 @@ def test_bootstrap_ci_without_values_is_none_and_tiny_resample_counts_are_reject
 def _results():
     r = [
         {"engine": _o(50, 30), "B1": _o(55, 35), "B2": _o(52, 40, (True, True, False, True)),
-         "B3": _o(60, 30), "B4": _o(50, 30)},
-        {"engine": _o(60, 20), "B1": _o(55, 35), "B2": _o(70, 40), "B3": None, "B4": None},
-        {"engine": None, "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30), "B4": _o(50, 30)},
-        {"engine": _o(50, 30), "B1": None, "B2": _o(50, 30), "B3": _o(49, 30), "B4": _o(50, 30)},
+         "B3": _o(60, 30), "B4": _o(50, 30), "B5": _o(45, 50), "B6": _o(55, 15)},
+        {"engine": _o(60, 20), "B1": _o(55, 35), "B2": _o(70, 40), "B3": None, "B4": None,
+         "B5": _o(45, 50), "B6": None},
+        {"engine": None, "B1": _o(55, 35), "B2": _o(52, 40), "B3": _o(60, 30), "B4": _o(50, 30),
+         "B5": _o(45, 50), "B6": _o(55, 15)},
+        {"engine": _o(50, 30), "B1": None, "B2": _o(50, 30), "B3": _o(49, 30), "B4": _o(50, 30),
+         "B5": None, "B6": _o(55, 15)},
     ]  # fmt: skip
     return [PersonaResult(P, arms) for arms in r]
 
@@ -181,24 +190,24 @@ def test_summary_counts_empty_engine_picks_as_failures_in_the_denominator():
 
 
 def test_sensitivity_drops_personas_whose_baseline_is_empty():
-    # 기준선이 빈 페르소나를 빼면 "엔진이 지지 않음"(1)·KPI 3 차이(+1)가 평균에서 빠진다.
+    # 기준선이 빈 페르소나를 빼면 "엔진이 지지 않음"(1)·조건 충족률 차이(+1)가 평균에서 빠진다.
     nonempty = summarize(_results(), S)["baseline_nonempty"]
 
-    b1 = nonempty["B1"]  # 4번째 페르소나(B1 빈 결과)를 뺀다: 지배 1, 0, 0 · KPI 3 0, 0, -1
+    b1 = nonempty["B1"]  # 4번째 페르소나(B1 빈 결과)를 뺀다: 지배 1, 0, 0 · 조건 충족률 0, 0, -1
     assert (b1["dominance"]["n"], b1["dominance"]["mean"]) == (3, pytest.approx(1 / 3))
-    assert (b1["kpi3"]["n"], b1["kpi3"]["mean"]) == (3, pytest.approx(-1 / 3))
+    assert (b1["cond_rate"]["n"], b1["cond_rate"]["mean"]) == (3, pytest.approx(-1 / 3))
     assert nonempty["B2"]["dominance"]["n"] == 4
 
 
-def test_summary_differences_use_pairs_with_both_picks_except_kpi3():
+def test_summary_differences_use_pairs_with_both_picks_except_the_condition_rate():
     rone = summarize(_results(), S)["rone"]
 
     assert (rone["B1"]["kpi1"]["n"], rone["B1"]["kpi1"]["mean"]) == (2, 0.0)  # -5, +5
     assert (rone["B1"]["kpi2"]["n"], rone["B1"]["kpi2"]["mean"]) == (2, -10.0)  # -5, -15
-    assert (rone["B1"]["kpi3"]["n"], rone["B1"]["kpi3"]["mean"]) == (4, 0.0)  # 0, 0, -1, +1
-    # 헤드라인 KPI 3은 통근 조건을 뺀 3개. 첫 페르소나의 B2는 통근만 못 맞춰 헤드라인 차이는 0이다.
-    assert rone["B2"]["kpi3"]["mean"] == pytest.approx((0 + 0 - 1 + 0) / 4)
-    assert rone["B2"]["kpi3_with_commute"]["mean"] == pytest.approx((0.25 + 0 - 1 + 0) / 4)
+    assert (rone["B1"]["cond_rate"]["n"], rone["B1"]["cond_rate"]["mean"]) == (4, 0.0)  # 0,0,-1,+1
+    # 조건 충족률 헤드라인은 통근 조건을 뺀 3개. 첫 페르소나의 B2는 통근만 못 맞춰 차이는 0이다.
+    assert rone["B2"]["cond_rate"]["mean"] == pytest.approx((0 + 0 - 1 + 0) / 4)
+    assert rone["B2"]["cond_rate_with_commute"]["mean"] == pytest.approx((0.25 + 0 - 1 + 0) / 4)
     cheapest = rone["cheapest"]["kpi1"]  # 0(B4 50), +5(55), +1(49)
     assert (cheapest["n"], cheapest["mean"]) == (3, pytest.approx(2.0))
     lo, hi = cheapest["ci"]
@@ -212,7 +221,7 @@ def test_decisions_follow_the_preregistered_rules():
     assert decisions["kpi1_within_margin"] == (rone["cheapest"]["kpi1"]["ci"][1] <= 5.0)
     for b in ("B1", "B2", "B3", "B4"):
         assert decisions["kpi2_improved"][b] == (rone[b]["kpi2"]["ci"][1] < 0)
-        assert decisions["kpi3_improved"][b] == (rone[b]["kpi3"]["ci"][0] > 0)
+        assert decisions["cond_rate_improved"][b] == (rone[b]["cond_rate"]["ci"][0] > 0)
     # KPI 1·2 판정은 추천이 나온 페르소나만 보므로 빈 추천 비율을 판정 옆에 함께 싣는다.
     assert decisions["engine_empty_share"] == 0.25
     assert summary["settings"]["weights"] == protocol.ENGINE_WEIGHTS
@@ -221,22 +230,8 @@ def test_decisions_follow_the_preregistered_rules():
     assert summary["settings"]["commute_proxy_kmh"] == COMMUTE_PROXY_KMH
 
 
-def test_engine_condition_shares_count_empty_picks_as_unmet():
-    # 참가자 KPI 3 판정(조건별 "맞다" 비율) 옆에 놓을 엔진 1위의 조건별 충족 비율(계획서 3.3).
-    shares = summarize(_results(), S)["engine_conditions"]
-
-    assert {c: (v["n"], v["mean"]) for c, v in shares.items()} == {
-        "deposit": (4, 0.75),
-        "rent": (4, 0.75),
-        "commute": (4, 0.75),
-        "area": (4, 0.75),
-    }
-
-
 def test_no_pairs_gives_no_ci_and_no_decision():
-    only_empty = [
-        PersonaResult(P, {"engine": None, "B1": None, "B2": None, "B3": None, "B4": None})
-    ]
+    only_empty = [PersonaResult(P, dict.fromkeys(("engine", *BASELINES, *AUX_BASELINES)))]
 
     summary = summarize(only_empty, S)
 
@@ -248,6 +243,73 @@ def test_no_pairs_gives_no_ci_and_no_decision():
 def test_summary_needs_at_least_one_persona():
     with pytest.raises(ValueError, match="페르소나"):
         summarize([], S)
+
+
+# ── 보조 기준선 ⑤⑥과 상위 5 보조표(판정 없음, #56 6a) ────────────
+
+
+def test_auxiliary_baselines_do_not_change_the_headline():
+    # 헤드라인(계획서 2.3~2.6)은 기준선 ①~④만 본다. ⑤⑥이 무엇을 고르든 헤드라인 값은 같다.
+    base = summarize(_results(), S)
+    moved = [PersonaResult(r.persona, {**r.arms, "B5": _o(1, 1), "B6": None}) for r in _results()]
+    other = summarize(moved, S)
+
+    assert BASELINES == ("B1", "B2", "B3", "B4") and AUX_BASELINES == ("B5", "B6")
+    for key in ("rone", "legal_cap", "baseline_nonempty", "decisions"):
+        assert other[key] == base[key]
+    assert set(base["rone"]) == {*BASELINES, "all", "cheapest"}
+    assert set(base["decisions"]["baseline_empty"]) == set(BASELINES)
+
+
+def test_auxiliary_baselines_are_summarized_without_a_decision():
+    aux = summarize(_results(), S)["aux_baselines"]
+
+    assert set(aux) == {"B5", "B6"}
+    b5, b6 = aux["B5"], aux["B6"]
+    # ⑤: 엔진 50·60 vs 45 → 차이 +5, +15. 지배는 ⑤가 빈 4번째 페르소나만 1.
+    assert (b5["kpi1"]["n"], b5["kpi1"]["mean"]) == (2, 10.0)
+    assert (b5["dominance"]["n"], b5["dominance"]["mean"]) == (4, 0.25)
+    assert b5["empty"] == 1
+    # ⑥: 엔진 30·30분 vs 15분 → +15, +15. 지배는 ⑥이 빈 2번째 페르소나만 1.
+    assert (b6["kpi2"]["n"], b6["kpi2"]["mean"]) == (2, 15.0)
+    assert (b6["dominance"]["mean"], b6["empty"]) == (0.25, 1)
+    assert set(b5) == {
+        "dominance", "kpi1", "kpi2", "cond_rate", "cond_rate_with_commute", "empty",
+    }  # fmt: skip
+
+
+def test_top5_table_averages_each_list_per_persona_then_across_personas():
+    arms = _results()[0].arms
+    r1 = PersonaResult(
+        P,
+        arms,
+        top={
+            "engine": (_o(50, 30), _o(60, 20)),
+            "rent": tuple(_o(40 + i, 50) for i in range(5)),
+            "commute": (),
+        },
+    )
+    r2 = PersonaResult(
+        P, arms, top={"engine": (_o(70, 10),), "rent": (_o(40, 60),), "commute": (_o(80, 10),)}
+    )
+
+    top = summarize([r1, r2], S)["top5"]
+
+    assert set(top) == {"engine", "rent", "commute"}
+    # 페르소나마다 목록 평균(엔진 55·70, 25·10분)을 낸 뒤 페르소나 평균
+    assert (top["engine"]["kpi1"]["mean"], top["engine"]["kpi2"]["mean"]) == (62.5, 17.5)
+    assert (top["rent"]["kpi1"]["mean"], top["rent"]["kpi2"]["mean"]) == (41.0, 55.0)
+    assert (top["commute"]["kpi1"]["n"], top["commute"]["kpi1"]["mean"]) == (1, 80.0)
+    # 5개보다 짧은 목록과 빈 목록 수를 함께 싣는다
+    assert (top["engine"]["short"], top["engine"]["empty"]) == (2, 0)
+    assert (top["rent"]["short"], top["commute"]["empty"]) == (1, 1)
+
+
+def test_results_without_top_lists_give_an_empty_top5_table():
+    top = summarize(_results(), S)["top5"]
+
+    assert top["engine"]["kpi1"] == {"n": 0, "mean": None, "ci": None}
+    assert top["engine"]["empty"] == 4
 
 
 # ── 기준선: 사람이 쓰는 정보만 ──────────────────────────────
@@ -339,7 +401,45 @@ def test_b4_picks_the_cheapest_dong_in_budget_within_the_straight_line_commute_r
     )
 
 
+def test_b5_b6_order_in_budget_dongs_with_a_commute_by_rent_or_by_commute():
+    # ⑤⑥은 PRD 11장의 "월세가 낮은 순"·"통근시간이 짧은 순". 예산 안(중앙값)이고 통근 값이 있는
+    # 동만 본다. 최대 통근은 보지 않는다(55분 > P의 40분인 동도 들어간다).
+    facts = {
+        "cheap_far": _facts("cheap_far", rent=40),
+        "mid_near": _facts("mid_near", rent=50),
+        "tie": _facts("tie", rent=50, deposit=900),
+        "pricey": _facts("pricey", rent=70),  # 예산 밖
+        "no_commute": _facts("no_commute", rent=30),
+        "unpriced": _facts("unpriced", priced=False),
+    }
+    minutes = {"cheap_far": 55.0, "mid_near": 12.0, "tie": 12.0, "pricey": 5.0, "unpriced": 1.0}
+
+    assert rent_sorted(P, facts, minutes) == ["cheap_far", "tie", "mid_near"]
+    # 통근이 같으면 월세 → 보증금 → 코드 순
+    assert commute_sorted(P, facts, minutes) == ["tie", "mid_near", "cheap_far"]
+    assert rent_sorted(P, facts, {}) == [] and commute_sorted(P, facts, {}) == []
+
+
 # ── 사전 등록 값 ─────────────────────────────────────────────
+
+
+def test_participant_task_values_are_preregistered():
+    # #56 결정 1·3·5행과 PRD 8장 K1·K2 목표, PRD 11장 상위 5
+    assert protocol.TASK_LIMIT_MIN == 15.0
+    assert (protocol.N_CANDIDATES, protocol.MIN_VALID_DONGS, protocol.TOP_N) == (3, 5, 5)
+    assert (protocol.K1_TARGET, protocol.K2_TARGET) == (0.5, 0.9)
+    # 과제 조건은 계획서 3.1. 목적지 역은 아직 팀이 정하지 않았다(7장 TODO)
+    assert protocol.TASKS == {
+        "T1": protocol.Task(None, 1000, 60, 40, "le33"),
+        "T2": protocol.Task(None, 3000, 80, 45, "33to60"),
+    }
+
+
+def test_bootstrap_ci_can_resample_the_median():
+    # {0, 0, 10}의 재표본 중앙값은 0(20/27) 또는 10(7/27)이다.
+    ci = bootstrap_ci([0.0, 0.0, 10.0], n_boot=2000, seed=1, statistic=statistics.median)
+
+    assert ci == (0.0, 10.0)
 
 
 def test_settings_refuse_to_run_while_placeholders_are_empty(monkeypatch):

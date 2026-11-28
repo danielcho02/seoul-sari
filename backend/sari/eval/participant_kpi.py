@@ -1,26 +1,41 @@
-"""S8b 참가자 분석(docs/eval/kpi-protocol.md 3.3·4장).
+"""S8b 참가자 분석(docs/eval/kpi-protocol.md 3.3·4장). 번호는 PRD 8장 K1~K10이다.
 
-- KPI 4: 참가자마다 기존 방식(A) 시간 − 서비스(B) 시간. 평균과 부트스트랩 95% 신뢰구간(시뮬레이션과
-  같은 kpi.bootstrap_ci, 같은 시드). 판정은 구간 하한 > 0분.
-- 만족도(5점)·SUS: 평균과 신뢰구간. SUS는 표준 채점. 판정은 평균 ≥ X_s, 평균 ≥ X_sus(점 추정).
-- KPI 3 참가자 판정: 조건별 "맞다" 비율(판정 없음, 시뮬레이션 KPI 3 옆에 보고).
-- 순서 상쇄: 같은 참가자가 두 도구를 모두 쓰므로 차이는 참가자 안에서 짝짓는다.
-  과제·도구 짝과 순서는 순서 4가지를 번호대로 돌려 상쇄한다. 순서별 수·균형 여부·번호와
-  다른 순서를 쓴 참가자·순서별 KPI 4(설명용)를 함께 낸다. 추정량은 바꾸지 않는다.
-- 통근 외부 정답: 모델 − 자기 보고의 치우침·평균절대오차만 낸다(버스 이용자 따로). 개별 값은 결과에
-  남기지 않는다.
+- K1 탐색 시간(#56 5행): 참가자별 단축률 1 − 서비스(B) 시간 ÷ 기존 방식(A) 시간의 중앙값. 판정은
+  중앙값 ≥ K1_TARGET(50%). 15분 안에 못 끝낸 과제는 15분으로 센다(#56 1행). 부트스트랩 95% 구간
+  (중앙값 재표본, 부록)과 도구별 시간 중앙값·완료율을 함께 낸다.
+- K2 과제 성공률(#56 2·3행): 과제마다 분모 3(후보 칸 수), 판정 스크립트가 유효하다고 한 후보 수 ÷ 3.
+  못 고른 칸은 실패다. 유효 동이 MIN_VALID_DONGS곳 미만인 과제는 뺀다. 판정은 서비스 평균 ≥
+  K2_TARGET이고 기존 방식 평균보다 높다(점 추정). 참가자 판정으로 같은 값을 따로 내고, 두 판정이
+  다른 비율(고른 칸 기준)을 공개한다. 스크립트 판정이 없으면(과제 목적지 역 미정) K2 판정은 보류다.
+- 만족도(5점)·K4 SUS: 평균과 신뢰구간. SUS는 표준 채점. 판정은 평균 ≥ X_s, 평균 ≥ X_sus(점 추정).
+- 순서 상쇄: 과제·도구 짝과 순서는 순서 4가지를 번호대로 돌려 상쇄한다. 순서별 수·균형 여부·번호와
+  다른 순서를 쓴 참가자·순서별 K1(설명용)을 함께 낸다. 추정량은 바꾸지 않는다.
+- K5 통근 외부 정답: 모델 − 자기 보고의 치우침·평균절대오차·±5분 이내 비율만 낸다(버스 이용자
+  따로). 개별 값은 결과에 남기지 않는다.
 """
 
 import math
-from collections.abc import Mapping, Sequence
+import statistics
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from sari.eval.kpi import CONDITIONS, bootstrap_ci
-from sari.eval.participants import ORDERS, Participant, expected_order
+from sari.eval.kpi import bootstrap_ci
+from sari.eval.participants import ORDERS, TOOLS, Participant, expected_order, task_of
+from sari.eval.protocol import (
+    K1_TARGET,
+    K2_TARGET,
+    MIN_PARTICIPANTS,
+    MIN_VALID_DONGS,
+    N_CANDIDATES,
+    TASK_LIMIT_MIN,
+)
 
-MIN_PARTICIPANTS = 5  # D6: 팀 밖 5명 이상
 # 통근 오차 묶음이 이보다 작으면 통계를 비운다(한두 명의 평균은 그 사람의 값이 된다)
 MIN_GROUP = 3
+WITHIN_MIN = 5.0  # PRD 8장 K5: 오차 ±5분 이내 비율
+
+# 참가자 → 도구(a·b) → 후보 칸마다 판정 스크립트의 유효 여부(못 고른 칸은 None)
+Validity = Mapping[str, Mapping[str, tuple[bool | None, ...]]]
 
 
 def sus_score(responses: Sequence[int]) -> float:
@@ -38,6 +53,10 @@ def _mean(values: Sequence[float]) -> float | None:
     return math.fsum(values) / len(values) if values else None
 
 
+def _median(values: Sequence[float]) -> float | None:
+    return statistics.median(values) if values else None
+
+
 def stat(values: Sequence[float], n_boot: int, seed: int) -> dict[str, Any]:
     """{"n", "mean", "ci"}: kpi.summarize의 통계와 같은 모양."""
     ci = bootstrap_ci(values, n_boot, seed)
@@ -53,11 +72,12 @@ def _errors(
         if p.commute_minutes is not None and (m := model.get(p.id)) is not None
     ]
     if len(errors) < min_group:
-        return {"n": len(errors), "bias": None, "mae": None}
+        return {"n": len(errors), "bias": None, "mae": None, "within": None}
     return {
         "n": len(errors),
         "bias": _mean([e for _, e in errors]),
         "mae": _mean([abs(e) for _, e in errors]),
+        "within": _mean([float(abs(e) <= WITHIN_MIN) for _, e in errors]),
     }
 
 
@@ -81,7 +101,9 @@ def commute_check(
     bus = _errors([p for p in reported if p.commute_bus], model_minutes, min_group)
     suppressed = any(0 < g["n"] < min_group for g in (subway, bus))
     if suppressed:
-        subway, bus = ({"n": g["n"], "bias": None, "mae": None} for g in (subway, bus))
+        subway, bus = (
+            {"n": g["n"], "bias": None, "mae": None, "within": None} for g in (subway, bus)
+        )
     return {
         "n_reported": len(reported),
         "n_no_model": no_model,
@@ -92,67 +114,164 @@ def commute_check(
     }
 
 
+def _reduction(p: Participant) -> float:
+    """K1 단축률: 1 − 서비스 시간 ÷ 기존 방식 시간(시간은 0보다 크다, 검증기가 지킨다)."""
+    return 1 - p.b_minutes / p.a_minutes
+
+
 def _service_first(order: int) -> bool:
     return ORDERS[order][0][1] == "B"
 
 
 def _orders(people: Sequence[Participant]) -> dict[str, Any]:
-    diff = {p.id: p.a_minutes - p.b_minutes for p in people}
-    by_order = {o: [diff[p.id] for p in people if p.order == o] for o in ORDERS}
+    by_order = {o: [_reduction(p) for p in people if p.order == o] for o in ORDERS}
     counts = {str(o): len(v) for o, v in by_order.items()}
-    # 번호대로 돌렸을 때의 순서별 수(5명이면 2/1/1/1). 이와 같으면 불균형이어도 계획서대로다.
+    # 번호대로 돌렸을 때의 순서별 수(9명이면 3/2/2/2). 이와 같으면 불균형이어도 계획서대로다.
     rotation = {str(o): sum(expected_order(p.id) == o for p in people) for o in ORDERS}
     return {
         "counts": counts,
         "rotation_counts": rotation,
         "balanced": len(set(counts.values())) == 1,
         "deviations": sorted(p.id for p in people if p.order != expected_order(p.id)),
-        "kpi4_by_order": {str(o): _mean(v) for o, v in by_order.items()},
-        "kpi4_service_first": _mean([diff[p.id] for p in people if _service_first(p.order)]),
-        "kpi4_service_second": _mean([diff[p.id] for p in people if not _service_first(p.order)]),
+        "k1_by_order": {str(o): _median(v) for o, v in by_order.items()},
+        "k1_service_first": _median([_reduction(p) for p in people if _service_first(p.order)]),
+        "k1_service_second": _median(
+            [_reduction(p) for p in people if not _service_first(p.order)]
+        ),
     }
 
 
+def _k1(people: Sequence[Participant], n_boot: int, seed: int) -> dict[str, Any]:
+    reductions = [_reduction(p) for p in people]
+    ci = bootstrap_ci(reductions, n_boot, seed, statistic=statistics.median)
+    return {
+        "reduction": {
+            "n": len(reductions),
+            "median": _median(reductions),
+            "ci": None if ci is None else list(ci),
+        },
+        "minutes": {
+            "a": _median([p.a_minutes for p in people]),
+            "b": _median([p.b_minutes for p in people]),
+        },
+        "completed": {
+            t: stat([float(getattr(p, f"{t}_completed")) for p in people], n_boot, seed)
+            for t in TOOLS
+        },
+    }
+
+
+def _rate(slots: Sequence[bool | None]) -> float:
+    """후보 칸 N_CANDIDATES개 가운데 맞은 칸의 비율. 못 고른 칸(None)은 실패다."""
+    return sum(slot is True for slot in slots) / N_CANDIDATES
+
+
+def _k2(
+    people: Sequence[Participant],
+    validity: Validity | None,
+    valid_dongs: Mapping[str, int] | None,
+    n_boot: int,
+    seed: int,
+) -> dict[str, Any]:
+    excluded = sorted(t for t, n in (valid_dongs or {}).items() if n < MIN_VALID_DONGS)
+    # 남는 (참가자, 도구) 과제
+    runs = [(p, t) for p in people for t in TOOLS if task_of(p.order, t) not in excluded]
+
+    def per_tool(judged: Callable[[Participant, str], Sequence[bool | None]]) -> dict[str, Any]:
+        return {
+            tool: stat([_rate(judged(p, t)) for p, t in runs if t == tool], n_boot, seed)
+            for tool in TOOLS
+        }
+
+    def mine(p: Participant, t: str) -> tuple[bool | None, ...]:
+        return getattr(p, f"{t}_self")
+
+    script: dict[str, Any] = dict.fromkeys(TOOLS)
+    pairs: list[tuple[bool, bool]] = []
+    if validity is not None:
+        missing = sorted(p.id for p in people if p.id not in validity)
+        if missing:  # 빠뜨린 참가자를 조용히 실패로 세지 않는다
+            raise ValueError(f"판정 스크립트 결과가 없는 참가자: {missing}")
+        script = per_tool(lambda p, t: validity[p.id][t])
+        pairs = [
+            (m, v)
+            for p, t in runs
+            for m, v in zip(mine(p, t), validity[p.id][t], strict=True)
+            if m is not None and v is not None
+        ]
+    return {
+        "script": script,
+        "self": per_tool(mine),
+        "disagree": {"n": len(pairs), "share": _mean([float(m != s) for m, s in pairs])},
+        "valid_dongs": None if valid_dongs is None else dict(valid_dongs),
+        "excluded_tasks": excluded,
+    }
+
+
+def _k2_met(k2: Mapping[str, Any]) -> bool | None:
+    service, existing = k2["script"]["b"], k2["script"]["a"]
+    if service is None or existing is None or None in (service["mean"], existing["mean"]):
+        return None
+    s, e = _exact(service["mean"]), _exact(existing["mean"])
+    return s >= K2_TARGET and s > e
+
+
+def _exact(value: float) -> float:
+    # k/3 비율 평균의 부동소수 오차(0.8999…)가 경계 판정을 뒤집지 않게 한다
+    return round(value, 9)
+
+
 def _at_least(value: float | None, threshold: float | None) -> bool | None:
-    return None if value is None or threshold is None else value >= threshold
+    return None if value is None or threshold is None else _exact(value) >= threshold
 
 
 def analyze(
     people: Sequence[Participant],
     model_minutes: Mapping[str, float | None],
     *,
+    validity: Validity | None,
+    valid_dongs: Mapping[str, int] | None,
     n_boot: int,
     seed: int,
     satisfaction_min: float | None,
     sus_min: float | None,
+    rent_period: Sequence[str | None] | None = None,
 ) -> dict[str, Any]:
-    """JSON으로 그대로 쓸 수 있는 참가자 분석. 기준값이 None(계획서 TODO)이면 그 판정은 None."""
+    """JSON으로 그대로 쓸 수 있는 참가자 분석. 기준값이 None(계획서 TODO)이면 그 판정은 None.
+
+    validity·valid_dongs·rent_period는 판정 스크립트(run.candidate_validity) 결과다. validity가
+    None이면 K2 스크립트 판정을 보류한다(참가자 판정은 그대로 낸다). rent_period(K2를 판정한
+    월세 통계 기간 [시작, 끝])는 settings에 그대로 싣는다.
+    """
     if not people:
         raise ValueError("분석할 참가자가 없다")
+    # 부트스트랩 재표본은 값의 순서에 달려 있다. 원자료 행 순서와 무관하게 참가자 번호 순으로 둔다.
+    people = sorted(people, key=lambda p: p.id)
 
     def s(values: Sequence[float]) -> dict[str, Any]:
         return stat(values, n_boot, seed)
 
-    kpi4 = s([p.a_minutes - p.b_minutes for p in people])
+    k1 = _k1(people, n_boot, seed)
+    k2 = _k2(people, validity, valid_dongs, n_boot, seed)
     service = s([float(p.b_satisfaction) for p in people])
     sus = s([sus_score(p.sus) for p in people])
+    median = k1["reduction"]["median"]
     return {
         "n": len(people),
         "orders": _orders(people),
-        "kpi4": kpi4,
+        "k1": k1,
+        "k2": k2,
         "satisfaction": {
             "service": service,
             "existing": s([float(p.a_satisfaction) for p in people]),
             "diff": s([float(p.b_satisfaction - p.a_satisfaction) for p in people]),
         },
         "sus": sus,
-        "kpi3_judged": {
-            c: s([float(p.judged[i]) for p in people]) for i, c in enumerate(CONDITIONS)
-        },
         "commute_check": commute_check(people, model_minutes),
         "decisions": {
             "min_participants_met": len(people) >= MIN_PARTICIPANTS,
-            "kpi4_improved": None if kpi4["ci"] is None else kpi4["ci"][0] > 0,
+            "k1_met": _at_least(median, K1_TARGET),
+            "k2_met": _k2_met(k2),
             "satisfaction_met": _at_least(service["mean"], satisfaction_min),
             "sus_met": _at_least(sus["mean"], sus_min),
         },
@@ -162,5 +281,10 @@ def analyze(
             "satisfaction_min": satisfaction_min,
             "sus_min": sus_min,
             "min_participants": MIN_PARTICIPANTS,
+            "task_limit_min": TASK_LIMIT_MIN,
+            "k1_target": K1_TARGET,
+            "k2_target": K2_TARGET,
+            "min_valid_dongs": MIN_VALID_DONGS,
+            "k2_rent_period": None if rent_period is None else list(rent_period),
         },
     }
