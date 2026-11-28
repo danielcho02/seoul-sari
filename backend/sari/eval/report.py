@@ -118,7 +118,7 @@ def _k3_cell(k3: Mapping[str, Any]) -> str:
 
 
 def _k9_cell(k9: Mapping[str, Any], min_n: int) -> str:
-    """k/n과 칩·직접 조정 경로별 k/n. 비율은 판정하는 분모(min_n 이상)에서만 싣는다."""
+    """k/n과 칩·직접 조정·시도 안 함 경로별 k/n. 비율은 판정하는 분모(min_n 이상)에서만 싣는다."""
     n = k9["n_empty"]
     if not n:
         return "빈 결과 0건 (k/n 없음)"
