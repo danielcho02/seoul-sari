@@ -245,6 +245,29 @@ def test_ties_break_by_code_after_total_score(run):
     assert ids(ranked, ident) == ["a", "b", "c"]
 
 
+# 수학적으로 같은 총점이 요인 조합에 따라 float 오차로 갈리면 코드 순 동률 규칙이 깨진다(Codex).
+# 백분위 100×[1/6,3/6,5/6]: 주거비 A<B<C, 안심 A>C>B → A=B=350/9(float로는 1ulp 차), C가 더 높다.
+TIE_FP = [Row("A", 1, 10, 90.0), Row("B", 2, 10, 10.0), Row("C", 3, 10, 50.0)]
+# 주거비 오름차순·안심 내림차순이라 두 백분위 합이 늘 100 → 50:50이면 여섯 후보 모두 정확히 50.
+TIE_ALL = [Row(c, i + 1, 10, 60.0 - 10 * i) for i, c in enumerate("ABCDEF")]
+
+
+@RUNNERS
+@pytest.mark.parametrize(
+    ("rows", "weights", "expected"),
+    [
+        (TIE_FP, {**ZERO, "cost": 2, "safety": 1}, ["C", "A", "B"]),
+        (TIE_ALL, {**ZERO, "cost": 50, "safety": 50}, list("ABCDEF")),
+    ],
+    ids=["float-error", "all-equal"],
+)
+def test_float_error_does_not_skip_code_tiebreak_even_at_limit(run, rows, weights, expected):
+    ranked, _, ident = run(rows, weights)
+
+    assert ids(ranked, ident) == expected
+    assert ids(ranked[:2], ident) == expected[:2]  # limit 경계에서도 코드가 앞선 후보가 남는다
+
+
 D1, D2 = "1162059500", "1162058500"
 
 

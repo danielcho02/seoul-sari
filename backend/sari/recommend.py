@@ -30,6 +30,7 @@ FACTORS = ("cost", "commute", "station", "amenity")
 MIN_BUDGET_SHARE = 0.2  # 예산 안 거래 비율 하한(plan S4 설정값)
 # 모르는 점수는 총점에서 후보 안 중간 백분위로 본다(좋다고도 나쁘다고도 하지 않는다).
 UNKNOWN_PERCENTILE = 50.0
+SCORE_TIE_DECIMALS = 9  # 부동소수점 오차만 지우는 자릿수. 백분위 단위(100/k) 차이보다 훨씬 작다
 CONVERSION_STALE_MONTHS = 3  # 전환율이 월세 통계 기간 끝보다 이만큼 넘게 오래되면 stale
 CONNECT_TIMEOUT_S = 3
 # 서울 1년치 계약을 훑는 쿼리가 느려져도 Lambda 제한(15초) 전에 503으로 끝낸다.
@@ -180,7 +181,9 @@ def rank(
         Ranked(c, b, safety_weighted_score(b, s, weights, safety_weight), s)
         for c, b, s in zip(candidates, _factor_percentiles(candidates), safety, strict=True)
     ]
-    return sorted(ranked, key=lambda r: (-r.score, r.candidate.facts.adm_cd10))
+    return sorted(
+        ranked, key=lambda r: (-round(r.score, SCORE_TIE_DECIMALS), r.candidate.facts.adm_cd10)
+    )
 
 
 def weighted_score(breakdown: Mapping[str, float | None], weights: Mapping[str, float]) -> float:

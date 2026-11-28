@@ -32,6 +32,7 @@ from sari.commute.params import MAX_WALK_KM
 from sari.data.amenity import CATEGORIES
 from sari.data.jibun import Jibun
 from sari.recommend import (
+    SCORE_TIE_DECIMALS,
     UNKNOWN_PERCENTILE,
     Fallback,
     fmt_num,
@@ -261,7 +262,7 @@ def rank_buildings(
         breakdown: dict[str, float | None] = {"cost": a, "commute": b, "station": s, "amenity": m}
         score = safety_weighted_score(breakdown, p, weights, safety_weight)
         ranked.append(RankedBuilding(c, breakdown, score, p))
-    return sorted(ranked, key=lambda r: (-r.score, r.candidate.row.key))
+    return sorted(ranked, key=lambda r: (-round(r.score, SCORE_TIE_DECIMALS), r.candidate.row.key))
 
 
 def shown_step(
