@@ -8,7 +8,8 @@ Markdown 한 편을 만든다. 판정은 다시 계산하지 않고 두 결과�
 올리고, 나머지는 팀이 적은 글을 붙인다.
 
 이름: 시뮬레이션 지표는 KPI 1 월 추정 주거비·KPI 2 편도 통근시간·조건 충족률(보조 지표)이고,
-참가자 지표는 PRD 8장 번호(K1 탐색 시간, K2 과제 성공률, K4 SUS, K5 통근 정확도)를 쓴다.
+참가자 지표는 PRD 8장 번호(K1 탐색 시간, K2 과제 성공률, K3 사용한 앱 수, K4 SUS, K5 통근 정확도,
+K9 빈 결과 회복률)를 쓴다.
 """
 
 from collections.abc import Callable, Mapping
@@ -16,8 +17,15 @@ from typing import Any
 
 from sari.eval.baselines import AUX_BASELINES, BASELINES, LABELS
 from sari.eval.participant_kpi import MIN_GROUP
-from sari.eval.participants import ORDERS
-from sari.eval.protocol import MIN_PARTICIPANTS
+from sari.eval.participants import K9_PATHS, ORDERS
+from sari.eval.protocol import (
+    K1_TARGET,
+    K2_TARGET,
+    K3_TARGET,
+    K9_TARGET,
+    MIN_K9_N,
+    MIN_PARTICIPANTS,
+)
 
 BANNER = "합성 데이터 예시 — 실제 결과 아님"
 TEAM_PLACEHOLDER = (
@@ -98,14 +106,49 @@ def _k2_pending(analysis: Mapping[str, Any]) -> bool:
 
 K1_LABEL = "K1 탐색 시간 단축률(참가자별 1 − 서비스 ÷ 기존, 중앙값)"
 K2_LABEL = "K2 과제 성공률(판정 스크립트)"
+K3_LABEL = "K3 사용한 앱 수(서비스 과제, 중앙값)"
+K9_LABEL = "K9 빈 결과 회복률(서비스 과제만)"
+
+
+def _k3_cell(k3: Mapping[str, Any]) -> str:
+    return (
+        f"서비스 {k3['b_median']:g}개 · 기존 {k3['a_median']:g}개"
+        f" · 서비스 1개인 과제 {k3['b_one_share']:.0%}"
+    )
+
+
+def _k9_cell(k9: Mapping[str, Any], min_n: int) -> str:
+    """k/n과 칩·직접 조정·시도 안 함 경로별 k/n. 비율은 판정하는 분모(min_n 이상)에서만 싣는다."""
+    n = k9["n_empty"]
+    if not n:
+        return "빈 결과 0건 (k/n 없음)"
+    chip, manual, none = (k9["by_path"][path] for path in K9_PATHS)
+    split = (
+        f"칩 {chip['recovered']}/{chip['n']}·직접 {manual['recovered']}/{manual['n']}"
+        f"·시도 안 함 {none['recovered']}/{none['n']}"
+    )
+    rate = f" · {k9['rate']:.0%}" if n >= min_n else ""
+    return f"{k9['n_recovered']}/{n} ({split}){rate}"
+
+
+def _k9_verdict(analysis: Mapping[str, Any], short_n: int | None) -> str:
+    """분모 0이면 측정 불가, MIN_K9_N 미만이면 판정 없이 보류(빈 결과 건수. 참가자 수 n과 구분)."""
+    n = analysis["k9"]["n_empty"]
+    if n == 0:
+        return "측정 불가"
+    if n < analysis["settings"]["min_k9_n"]:
+        return f"보류 (빈 결과 {n}건)"
+    return _verdict(analysis["decisions"]["k9_met"], short_n=short_n)
 
 
 def _participant_rows(analysis: Mapping[str, Any] | None) -> list[list[str]]:
     if analysis is None:
         none = ["값 없음", _verdict(None)]
         return [
-            [K1_LABEL, "중앙값 ≥ 50%", *none],
-            [K2_LABEL, "서비스 ≥ 90%이고 기존 방식보다 높음", *none],
+            [K1_LABEL, f"중앙값 ≥ {K1_TARGET:.0%}", *none],
+            [K2_LABEL, f"서비스 ≥ {K2_TARGET:.0%}이고 기존 방식보다 높음", *none],
+            [K3_LABEL, f"중앙값 ≤ {K3_TARGET}", *none],
+            [K9_LABEL, f"≥ {K9_TARGET:.0%} (빈 결과 {MIN_K9_N}건 이상)", *none],
             ["만족도 (서비스 과제)", "평균 ≥ X_s", *none],
             ["SUS (K4 사용성)", "평균 ≥ X_sus", *none],
         ]
@@ -133,6 +176,18 @@ def _participant_rows(analysis: Mapping[str, Any] | None) -> list[list[str]]:
             _verdict(
                 pd["k2_met"], pending="과제 목적지 역 미정" if pending else None, short_n=short_n
             ),
+        ],
+        [
+            K3_LABEL,
+            f"중앙값 ≤ {st['k3_target']}",
+            _k3_cell(analysis["k3"]),
+            _verdict(pd["k3_met"], short_n=short_n),
+        ],
+        [
+            K9_LABEL,
+            f"≥ {st['k9_target']:.0%} (빈 결과 {st['min_k9_n']}건 이상)",
+            _k9_cell(analysis["k9"], st["min_k9_n"]),
+            _k9_verdict(analysis, short_n),
         ],
         [
             "만족도 (서비스 과제)",
@@ -441,8 +496,39 @@ def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _k3_k9_lines(analysis: Mapping[str, Any]) -> list[str]:
+    k3, k9 = analysis["k3"], analysis["k9"]
+    chip, manual, none = (k9["by_path"][path] for path in K9_PATHS)
+    return [
+        "### 3.5 K3 사용한 앱 수",
+        "",
+        f"서비스 과제의 사용한 앱 수 중앙값은 {k3['b_median']:g}개(기준 중앙값 ≤"
+        f" {analysis['settings']['k3_target']}), 기존 방식은 {k3['a_median']:g}개이고,"
+        f" 서비스 과제 중 앱이 1개였던 과제는 {k3['b_one_share']:.0%}다."
+        " 진행자가 관찰해 센 값이다(녹화 없음)."
+        " 기존 방식은 부동산 앱과 지도 앱 두 가지를 안내받으므로,"
+        " 두 도구의 차이 일부는 과제 안내에서 나온다.",
+        "",
+        "### 3.6 K9 빈 결과 회복률",
+        "",
+        f"빈 결과 화면이 뜬 서비스 과제 {k9['n_empty']}건 가운데 조건을 넓혀 후보를 1곳 이상 얻은"
+        f" 과제는 {k9['n_recovered']}건이다. 경로별로는 완화 칩 {chip['n']}건 중"
+        f" {chip['recovered']}건, 직접 조정 {manual['n']}건 중 {manual['recovered']}건"
+        f"('조건 바꾸기'로 직접), 시도 안 함 {none['n']}건(조건을 바꿔 보지 않고 끝난 과제,"
+        " 시간 초과·포기 포함)이다. 시도 안 함은 분모에 들고 회복하지 못한 것으로 센다."
+        f" 분모가 {analysis['settings']['min_k9_n']}건 미만이면"
+        " k/n만 싣고 판정하지 않는다.",
+        "",
+        "- K9는 서비스에만 있는 지표라 기존 방식과 비교가 없다.",
+        "- 완화 칩은 후보가 늘어날 때만 뜨므로 칩 경로의 회복은 구조적으로 거의 확실하다."
+        " 그래서 칩과 직접 조정을 나눠 싣는다.",
+        "- K9 회복은 K2 성공이 아니다. 넓힌 조건의 후보는 과제의 조건 밖일 수 있다."
+        " 후보 3곳을 골랐는지는 K1·K2가 본다.",
+    ]
+
+
 def _participants(analysis: Mapping[str, Any] | None) -> list[str]:
-    head = ["## 3. 참가자 테스트 (K1, K2, 만족도, K4 SUS)", ""]
+    head = ["## 3. 참가자 테스트 (K1, K2, K3, K9, 만족도, K4 SUS)", ""]
     if analysis is None:
         return head + [
             "참가자 원자료가 아직 없다. 참가자 테스트를 마친 뒤 다시 만든다(계획서 3장)."
@@ -502,6 +588,8 @@ def _participants(analysis: Mapping[str, Any] | None) -> list[str]:
                 ["SUS(표준 채점, 0~100)", _cell(analysis["sus"], _plain1, "점")],
             ],
         ),
+        "",
+        *_k3_k9_lines(analysis),
     ]
 
 

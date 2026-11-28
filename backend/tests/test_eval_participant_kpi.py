@@ -31,6 +31,7 @@ def _p(pid, order, a, b, sat_a, sat_b, sus, a_self=(T, T, T), b_self=(T, T, T), 
         b_completed=True, a_candidates=a_cands, b_candidates=CANDS, a_self=a_self, b_self=b_self,
         a_satisfaction=sat_a, b_satisfaction=sat_b, sus=sus, home_gu=gu, home_dong=dong,
         commute_station=station, commute_minutes=minutes, commute_bus=bus,
+        a_apps=2, b_apps=1, b_empty=False, b_relax_path=None, b_recovered=None,
     )  # fmt: skip
 
 
@@ -115,6 +116,120 @@ def test_k1_is_met_when_the_median_reduction_reaches_50_percent():
     assert _analyze()["decisions"]["k1_met"] is False  # 0.3 < 0.5
     half = tuple(dataclasses.replace(p, a_minutes=10.0, b_minutes=5.0) for p in PEOPLE)
     assert _analyze(half)["decisions"]["k1_met"] is True  # 경계값 0.5는 충족
+
+
+@pytest.mark.parametrize(("service", "met"), [(5.01, False), (5.0, True)])
+def test_k1_median_reduction_of_0_499_misses_and_0_5_meets_the_target(service, met):
+    # 모든 참가자의 단축률이 같으면 중앙값도 그 값: 1 − 5.01 ÷ 10 = 0.499, 1 − 5 ÷ 10 = 0.5
+    people = tuple(dataclasses.replace(p, a_minutes=10.0, b_minutes=service) for p in PEOPLE)
+
+    k1 = _analyze(people)
+
+    assert k1["k1"]["reduction"]["median"] == pytest.approx(1 - service / 10)
+    assert k1["decisions"]["k1_met"] is met
+
+
+# ── K3 사용한 앱 수·K9 빈 결과 회복률(#57 council 결정) ───────
+
+
+def _with(people, **fields):
+    """참가자마다 필드를 바꾼다. 값이 시퀀스면 참가자 순서대로 하나씩."""
+    return tuple(
+        dataclasses.replace(p, **{k: v[i] if isinstance(v, list) else v for k, v in fields.items()})
+        for i, p in enumerate(people)
+    )
+
+
+def test_k3_reports_both_medians_and_the_share_of_service_tasks_with_one_app():
+    people = _with(PEOPLE, a_apps=[2, 3, 4, 2], b_apps=[1, 1, 2, 1])
+
+    k3 = _analyze(people)["k3"]
+
+    assert (k3["n"], k3["a_median"], k3["b_median"]) == (4, 2.5, 1.0)
+    assert k3["b_one_share"] == 0.75
+
+
+@pytest.mark.parametrize(
+    ("b_apps", "met"),
+    [([1, 1, 1, 1], True), ([1, 1, 2, 2], False), ([1, 2, 2, 3], False), ([1, 1, 1, 9], True)],
+)
+def test_k3_is_met_when_the_median_service_apps_is_at_most_one(b_apps, met):
+    # 중앙값 판정: [1,1,2,2]의 중앙값은 1.5라 미충족, 극단값 하나는 중앙값을 못 움직인다
+    assert _analyze(_with(PEOPLE, b_apps=b_apps))["decisions"]["k3_met"] is met
+
+
+def _empty(people, paths, recovered):
+    """참가자 앞쪽부터 빈 결과를 겪게 한다(paths·recovered는 같은 길이)."""
+    n = len(paths)
+    rest = len(people) - n
+    return _with(
+        people,
+        b_empty=[True] * n + [False] * rest,
+        b_relax_path=[*paths, *[None] * rest],
+        b_recovered=[*recovered, *[None] * rest],
+    )
+
+
+def test_k9_counts_only_tasks_with_an_empty_result_and_splits_chip_from_manual():
+    people = _empty(PEOPLE, ["chip", "chip", "manual", "manual"], [True, True, True, False])
+
+    k9 = _analyze(people)["k9"]
+
+    assert (k9["n_empty"], k9["n_recovered"], k9["rate"]) == (4, 3, 0.75)
+    assert k9["by_path"] == {
+        "chip": {"n": 2, "recovered": 2},
+        "manual": {"n": 2, "recovered": 1},
+        "none": {"n": 0, "recovered": 0},
+    }
+
+
+def test_k9_has_no_denominator_when_no_service_task_hit_an_empty_result():
+    a = _analyze()
+
+    assert (a["k9"]["n_empty"], a["k9"]["rate"]) == (0, None)
+    assert a["k9"]["by_path"] == {
+        "chip": {"n": 0, "recovered": 0},
+        "manual": {"n": 0, "recovered": 0},
+        "none": {"n": 0, "recovered": 0},
+    }
+    assert a["decisions"]["k9_met"] is None
+
+
+def test_k9_gives_no_verdict_under_the_minimum_denominator_but_still_reports_k_of_n():
+    people = _with(PEOPLE, b_empty=True, b_relax_path="chip", b_recovered=True)  # n = 4 < 5
+
+    a = _analyze(people)
+
+    assert (a["k9"]["n_empty"], a["k9"]["n_recovered"], a["k9"]["rate"]) == (4, 4, 1.0)
+    assert a["decisions"]["k9_met"] is None
+
+
+@pytest.mark.parametrize(("recovered", "met"), [(4, True), (3, False)])
+def test_k9_verdict_is_rate_at_least_80_percent_from_five_empty_results(recovered, met):
+    people = tuple(dataclasses.replace(PEOPLE[i % 4], id=f"P{i + 1:02d}") for i in range(5))
+    people = _empty(people, ["manual"] * 5, [True] * recovered + [False] * (5 - recovered))
+
+    a = _analyze(people, validity=None, valid_dongs=None)
+
+    assert a["k9"]["rate"] == recovered / 5
+    assert a["decisions"]["k9_met"] is met
+
+
+def test_k9_counts_an_empty_result_without_relaxation_in_the_denominator_as_not_recovered():
+    people = tuple(dataclasses.replace(PEOPLE[i % 4], id=f"P{i + 1:02d}") for i in range(5))
+    people = _empty(people, ["chip", "chip", "manual", "manual", "none"], [True] * 4 + [False])
+
+    k9 = _analyze(people, validity=None, valid_dongs=None)
+
+    assert (k9["k9"]["n_empty"], k9["k9"]["n_recovered"], k9["k9"]["rate"]) == (5, 4, 0.8)
+    assert k9["k9"]["by_path"]["none"] == {"n": 1, "recovered": 0}
+    assert k9["decisions"]["k9_met"] is True
+
+
+def test_k3_k9_targets_are_recorded_in_the_settings():
+    st = _analyze()["settings"]
+
+    assert (st["k3_target"], st["k9_target"], st["min_k9_n"]) == (1, 0.8, 5)
 
 
 # ── K2 과제 성공률(#56 2·3행) ───────────────────────────────
@@ -379,6 +494,9 @@ def test_analysis_is_json_serializable_and_echoes_settings():
         "task_limit_min": 15.0,
         "k1_target": 0.5,
         "k2_target": 0.9,
+        "k3_target": 1,
+        "k9_target": 0.8,
+        "min_k9_n": 5,
         "min_valid_dongs": 5,
         "k2_rent_period": None,
     }

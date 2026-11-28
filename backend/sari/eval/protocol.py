@@ -68,6 +68,9 @@ K1_TARGET = 0.5  # K1: 참가자별 단축률 중앙값 ≥ 50%(#56 5행)
 K2_TARGET = 0.9  # K2: 서비스 과제 성공률 ≥ 90%이고 기존 방식보다 높다(PRD 8장)
 MIN_PARTICIPANTS = 8  # PRD 11장 8~12명(#56 7행). 미만이면 인원과 함께 그대로 보고한다
 SUS_MIN = 68.0  # X_sus: PRD 8장 K4(SUS 평균 68점 이상)
+K3_TARGET = 1  # K3: 서비스(B) 과제의 사용한 앱 수 중앙값 ≤ 1(PRD 8장, #57 council 결정)
+K9_TARGET = 0.8  # K9: 빈 결과를 겪은 서비스 과제 중 조건을 넓혀 후보를 얻은 비율 ≥ 80%
+MIN_K9_N = 5  # K9 분모가 이보다 작으면 k/n만 보고하고 판정은 보류한다
 
 
 @dataclass(frozen=True)
