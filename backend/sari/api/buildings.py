@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -18,6 +19,7 @@ from sari.api.areas import CommuteData, CommuteDep, CommuteStore, build_sources,
 from sari.api.errors import AppError, validation_error
 from sari.api.predictions import RentPredictions, load_predictions, s7a_key
 from sari.api.safety_ranking import plan_ranking
+from sari.api.safety_source import UNKNOWN, SafetyDep, SafetySource, SafetyValue
 from sari.api.schemas import (
     Building,
     BuildingAmenity,
@@ -160,6 +162,7 @@ def _building(
     commute: CommuteData,
     dong_rent: DongRentFacts | None,
     predictions: RentPredictions | None,
+    safety: SafetyValue = UNKNOWN,
 ) -> Building:
     c = r.candidate
     row, s, cm = c.row, c.stats, c.commute
@@ -214,17 +217,21 @@ def _building(
         ),
         score=round(r.score, 1),
         breakdown=BuildingBreakdown.model_validate(
-            {**{k: round_or_none(r.breakdown[k]) for k in FACTORS}, "safety": None}
+            {
+                **{k: round_or_none(r.breakdown[k]) for k in FACTORS},
+                "safety": round_or_none(r.safety),
+            }
         ),
         reason=Reason(
             text=reason_text(r, station.name, dong_rent, (source, shown)),
             source="template",
         ),
-        # S10a 자료가 없어 모른다(2f에서 채운다). basis는 저장된 좌표가 있으면 building(plan S10b)
+        # 표시용 값은 안심 중요도와 무관하게 SafetySource에서 온다. basis는 저장된 좌표가 있으면
+        # building(plan S10b)
         safety=BuildingSafety(
-            band=None,
-            cctv_count=None,
-            bell_count=None,
+            band=safety.band,
+            cctv_count=safety.cctv_count,
+            bell_count=safety.bell_count,
             basis="dong" if row.point is None else "building",
         ),
     )
@@ -271,8 +278,32 @@ def _log_stale(rows: Mapping[str, Sequence[BuildingRow]]) -> None:
         )
 
 
+def _with_safety(
+    candidates: Sequence[Candidate], source: SafetySource
+) -> tuple[list[Candidate], dict[tuple[str, str], SafetyValue]]:
+    """후보마다 안심 값을 붙인다. 좌표가 저장된 건물은 건물 값, 나머지는 그 동의 동 값이다.
+
+    같은 건물이 여러 동에 나오면 (건물 키, 동)마다 따로 붙는다(동별로 다른 동 값을 각각 센다).
+    """
+    by_dong = source.dongs(sorted({c.row.adm_cd10 for c in candidates}))
+    by_building = source.buildings([c.row.key for c in candidates if c.row.point is not None])
+    values = {
+        (c.row.key, c.row.adm_cd10): (
+            by_building.get(c.row.key, UNKNOWN)
+            if c.row.point is not None
+            else by_dong.get(c.row.adm_cd10, UNKNOWN)
+        )
+        for c in candidates
+    }
+    scored = [replace(c, safety_score=values[c.row.key, c.row.adm_cd10].score) for c in candidates]
+    return scored, values
+
+
 def _recommend(
-    req: BuildingRequest, store: CommuteStore, prediction_store: PredictionStore
+    req: BuildingRequest,
+    store: CommuteStore,
+    prediction_store: PredictionStore,
+    safety: SafetySource,
 ) -> BuildingEnvelope:
     # 목적지는 메모리 그래프 계산에만 쓰고 DB·로그로 보내지 않는다(데이터 규칙 1).
     dest = req.destination
@@ -318,15 +349,22 @@ def _recommend(
             rows.get(code, []), by_point, by_point.get(code), dongs[code].scores, filters
         )
         candidates += passed
-    weights, safety_ranking = plan_ranking(req.weights, len(candidates))
-    ranked = rank_buildings(candidates, weights, src.rate_pct)
+    # 안심 값은 모든 대상 동의 후보 전체로 판정한다(동별 limit 밖의 결측도 상태에 든다).
+    candidates, values = _with_safety(candidates, safety)
+    weights, safety_weight, safety_ranking = plan_ranking(
+        req.weights, [c.safety_score for c in candidates]
+    )
+    ranked = rank_buildings(candidates, weights, src.rate_pct, safety_weight)
 
     per_dong: dict[str, list[Building]] = {code: [] for code in codes}
     for r in ranked:
         code = r.candidate.row.adm_cd10
         if len(per_dong[code]) < req.limit:
+            value = values[r.candidate.row.key, code]
             per_dong[code].append(
-                _building(len(per_dong[code]) + 1, r, req, commute, dongs[code].rent, predictions)
+                _building(
+                    len(per_dong[code]) + 1, r, req, commute, dongs[code].rent, predictions, value
+                )
             )
     out = [_dong(dongs[c], funnels[c], per_dong[c], batch.dongs.get(c), bool(types)) for c in codes]
     returned = [b for d in out for b in d.buildings]
@@ -359,14 +397,14 @@ _ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (413, 422
 
 @router.post("/v1/recommendations/buildings", response_model=BuildingEnvelope, responses=_ERRORS)
 def recommend_buildings(
-    req: BuildingRequest, store: CommuteDep, predictions: PredictionDep
+    req: BuildingRequest, store: CommuteDep, predictions: PredictionDep, safety: SafetyDep
 ) -> BuildingEnvelope:
     """대상 행정동 안에서 하드 필터를 통과한 건물·단지를 동마다 적합도 순으로 돌려준다.
 
     인증 없는 공개 API다. 요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).
     """
     started = time.perf_counter()
-    result = _recommend(req, store, predictions)
+    result = _recommend(req, store, predictions, safety)
     latency_ms = (time.perf_counter() - started) * 1000
     results = sum(len(d.buildings) for d in result.data.dongs)
     logger.info("buildings ok latency_ms=%.0f results=%d", latency_ms, results)

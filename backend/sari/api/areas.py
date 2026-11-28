@@ -6,7 +6,7 @@ import math
 import os
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +16,7 @@ from pydantic import TypeAdapter
 
 from sari.api.errors import AppError
 from sari.api.safety_ranking import plan_ranking
+from sari.api.safety_source import UNKNOWN, SafetyDep, SafetySource, SafetyValue
 from sari.api.schemas import (
     Area,
     AreaData,
@@ -163,7 +164,14 @@ def round_or_none(value: float | None) -> float | None:
     return None if value is None else round(value, 1)
 
 
-def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], period: str) -> Area:
+def _area(
+    position: int,
+    r: Ranked,
+    graph: Graph,
+    raw_legs: list[RouteLeg],
+    period: str,
+    safety: SafetyValue = UNKNOWN,
+) -> Area:
     f, rent, cm = r.candidate.facts, r.candidate.rent, r.candidate.commute
     station = graph.stations[cm.nearest_station]
     converted = rent.median_converted_rent
@@ -177,7 +185,10 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
         score=round(r.score, 1),
         # 비용·통근은 모든 후보에 있다(없으면 하드 필터에서 빠진다)
         breakdown=Breakdown.model_validate(
-            {**{k: round_or_none(r.breakdown[k]) for k in FACTORS}, "safety": None}
+            {
+                **{k: round_or_none(r.breakdown[k]) for k in FACTORS},
+                "safety": round_or_none(r.safety),
+            }
         ),
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
@@ -203,8 +214,8 @@ def _area(position: int, r: Ranked, graph: Graph, raw_legs: list[RouteLeg], peri
         ),
         amenity=f.amenity_counts,
         reason=Reason(text=reason_text(r, station.name, period), source="template"),
-        # S10a 자료가 없어 모른다(2f에서 채운다)
-        safety=Safety(band=None, cctv_count=None, bell_count=None),
+        # 표시용 값은 안심 중요도와 무관하게 SafetySource에서 온다(S10a 전에는 모두 모름)
+        safety=Safety(band=safety.band, cctv_count=safety.cctv_count, bell_count=safety.bell_count),
     )
 
 
@@ -220,7 +231,7 @@ def build_sources(src: SourceMeta, rent_computed: str) -> Sources:
     )
 
 
-def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
+def _recommend(req: AreaRequest, store: CommuteStore, safety: SafetySource) -> AreaEnvelope:
     # 목적지는 메모리 그래프 계산에만 쓰고 DB·로그로 보내지 않는다(데이터 규칙 1).
     dest = req.destination
     with connect_read_only() as conn:
@@ -241,13 +252,27 @@ def _recommend(req: AreaRequest, store: CommuteStore) -> AreaEnvelope:
     if missing:  # 통근을 못 재는 동은 조용히 빠지지 않게 남긴다(그래프·대표점 재빌드 필요)
         logger.warning("통근 데이터에 없는 행정동 %d개", len(missing))
     candidates, empty = hard_filter(facts, batch.dongs, req.max_commute_min, MIN_BUDGET_SHARE)
-    weights, safety_ranking = plan_ranking(req.weights, len(candidates))
-    ranked = rank(candidates, weights)[: req.limit]
+    # 안심 값은 limit 전의 후보 전체로 판정한다(목록 상한 밖의 결측도 상태에 든다).
+    values = safety.dongs([c.facts.adm_cd10 for c in candidates])
+    candidates = [
+        replace(c, safety_score=values.get(c.facts.adm_cd10, UNKNOWN).score) for c in candidates
+    ]
+    weights, safety_weight, safety_ranking = plan_ranking(
+        req.weights, [c.safety_score for c in candidates]
+    )
+    ranked = rank(candidates, weights, safety_weight)[: req.limit]
     # 경로 복원은 돌려줄 상위 N개 동만 한다(427개 전체가 아니다).
     legs = route_legs(commute.graph, batch, [r.candidate.facts.adm_cd10 for r in ranked])
     period = f"{start:%Y-%m}~{end:%Y-%m}"
     areas = [
-        _area(i, r, commute.graph, legs[r.candidate.facts.adm_cd10], period)
+        _area(
+            i,
+            r,
+            commute.graph,
+            legs[r.candidate.facts.adm_cd10],
+            period,
+            values.get(r.candidate.facts.adm_cd10, UNKNOWN),
+        )
         for i, r in enumerate(ranked, 1)
     ]
     meta = AreaMeta(
@@ -276,13 +301,13 @@ _ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (413, 422
 
 
 @router.post("/v1/recommendations/areas", response_model=AreaEnvelope, responses=_ERRORS)
-def recommend_areas(req: AreaRequest, store: CommuteDep) -> AreaEnvelope:
+def recommend_areas(req: AreaRequest, store: CommuteDep, safety: SafetyDep) -> AreaEnvelope:
     """예산·통근 하드 필터를 통과한 행정동을 중요도 가중합 순으로 돌려준다. 인증 없는 공개 API다.
 
     요청 로그에는 지연시간과 결과 수만 남긴다(목적지 없음).
     """
     started = time.perf_counter()
-    result = _recommend(req, store)
+    result = _recommend(req, store, safety)
     latency_ms = (time.perf_counter() - started) * 1000
     logger.info("areas ok latency_ms=%.0f results=%d", latency_ms, len(result.data.areas))
     return result
