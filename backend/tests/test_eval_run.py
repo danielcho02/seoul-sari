@@ -671,6 +671,17 @@ def test_cli_report_runs_the_k2_judgement_once_task_stations_are_set(cli, tmp_pa
     assert f"월세 통계 기간: {start} ~ {end}" in text.split("### 3.3")[1].split("### 3.4")[0]
 
 
+def test_k2_judgement_needs_every_task_station_not_just_one(monkeypatch):
+    # 과제 목적지 역은 전부(all) 정해져야 판정 스크립트가 돈다. 하나라도 비면(any) 보류한다.
+    # 집·통근도 적지 않았으면 DB를 열지 않고 빈 값만 돌려준다.
+    monkeypatch.setattr(protocol, "TASKS", {"T1": _task("서울대입구"), "T2": _task(None)})
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    inputs = run._participant_inputs([_person("P01", None, None, None, None)])
+
+    assert inputs == ({}, None, None, None)
+
+
 def test_cli_report_stops_cleanly_on_an_unknown_home_dong(cli, tmp_path):
     from sari.eval.participants import COLUMNS, participant_rows
 
