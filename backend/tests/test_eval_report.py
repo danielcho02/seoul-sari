@@ -2,6 +2,7 @@
 
 import copy
 import csv
+import dataclasses
 import io
 import json
 from pathlib import Path
@@ -104,33 +105,153 @@ def test_simulation_decisions_are_rendered_from_the_summary(summary, analysis):
     s = copy.deepcopy(summary)
     s["decisions"]["kpi1_within_margin"] = True
     s["decisions"]["kpi2_improved"]["B1"] = False
-    s["decisions"]["kpi3_improved"]["B2"] = None
+    s["decisions"]["cond_rate_improved"]["B2"] = None
 
     text = render(s, analysis, synthetic=True)
 
     assert _verdict(text, "KPI 1") == "충족"
+    assert "KPI 1 월 추정 주거비" in text
     assert _verdict(text, "KPI 2 ①") == "미충족"
-    assert _verdict(text, "KPI 3 ②") == "판정 불가(값 없음)"
+    assert _verdict(text, "조건 충족률 ②") == "판정 불가(값 없음)"
+    assert "KPI 3" not in text and "KPI 4" not in text  # PRD 8장 K 번호와 겹치는 옛 이름
 
 
 def test_participant_decisions_and_pending_thresholds(summary, analysis):
     a = copy.deepcopy(analysis)
-    a["decisions"] |= {"kpi4_improved": True, "satisfaction_met": None, "sus_met": False}
+    a["decisions"] |= {
+        "k1_met": True, "k2_met": False, "satisfaction_met": None, "sus_met": False,
+    }  # fmt: skip
     a["settings"] |= {"satisfaction_min": None, "sus_min": 68.0}
 
     text = render(summary, a, synthetic=True)
 
-    assert _verdict(text, "KPI 4") == "충족"
+    assert _verdict(text, "K1") == "충족"  # 합성 참가자는 8명(계획 인원)이다
+    assert _verdict(text, "K2") == "미충족"
     assert _verdict(text, "만족도") == "보류(기준값 미정)"
     assert _verdict(text, "SUS") == "미충족"
     assert "X_s" in text.split("## 5. 계획서와 달라진 점")[1]  # 미정 기준값은 변경점으로 올린다
 
 
+def test_the_k2_cell_shows_how_many_participants_each_tool_rate_uses(summary, analysis):
+    # 과제 하나를 빼면 서비스·기존 K2가 서로 다른 참가자에서 나온다(4명 대 4명)
+    a = copy.deepcopy(analysis)
+    a["k2"]["script"]["b"]["n"], a["k2"]["script"]["a"]["n"] = 3, 4
+
+    cell = _verdict_row(render(summary, a, synthetic=True), "K2").split(" | ")[2]
+
+    assert cell.startswith("서비스 ") and " (n=3) · 기존 " in cell and cell.endswith(" (n=4)")
+
+    a["k2"]["script"]["b"] = None  # 값이 없으면 인원도 붙이지 않는다
+    cell = _verdict_row(render(summary, a, synthetic=True), "K2").split(" | ")[2]
+    assert cell.startswith("서비스 값 없음 · 기존 ")
+
+
+def test_when_every_task_is_left_out_the_report_does_not_say_the_script_never_ran(summary):
+    from sari.eval import protocol
+    from sari.eval.participant_kpi import analyze
+    from sari.eval.synthetic import (
+        synthetic_model_minutes,
+        synthetic_participants,
+        synthetic_validity,
+    )
+
+    people = synthetic_participants(20261103)
+    a = analyze(
+        people,
+        synthetic_model_minutes(people, 20261103),
+        validity=synthetic_validity(people, 20261103),
+        valid_dongs={"T1": 3, "T2": 4},
+        n_boot=50,
+        seed=protocol.BOOT_SEED,
+        satisfaction_min=None,
+        sus_min=protocol.SUS_MIN,
+    )
+
+    section = render(summary, a, synthetic=True)
+    assert "판정 스크립트 미실행" not in section  # 스크립트는 돌았고 과제가 모두 빠졌다
+    assert "두 판정이 다른 비율(둘 다 있는 고른 칸 기준): 값 없음(비교할 칸 0개)" in section
+    assert "과제별 유효 동 수: T1 3곳, T2 4곳" in section
+
+
+def test_verdicts_under_the_planned_participant_count_say_so(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["n"] = 5
+    a["decisions"] |= {
+        "min_participants_met": False, "k1_met": True, "k2_met": False,
+        "satisfaction_met": True, "sus_met": False,
+    }  # fmt: skip
+
+    text = render(summary, a, synthetic=True)
+
+    assert _verdict(text, "K1") == "충족 (n=5, 계획 미달)"
+    assert _verdict(text, "K2") == "미충족 (n=5, 계획 미달)"
+    assert _verdict(text, "만족도") == "충족 (n=5, 계획 미달)"
+    assert _verdict(text, "SUS") == "미충족 (n=5, 계획 미달)"
+    assert "계획 미달" not in _verdict(text, "KPI 1")  # 시뮬레이션 판정은 그대로
+
+    a["decisions"] |= {"k1_met": None, "sus_met": None}
+    a["settings"]["sus_min"] = None
+    text = render(summary, a, synthetic=True)
+    assert _verdict(text, "K1") == "판정 불가(값 없음)"
+    assert _verdict(text, "SUS") == "보류(기준값 미정)"
+
+
+def test_the_k2_section_uses_the_settings_and_shows_the_rent_period(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["settings"] |= {"min_valid_dongs": 7, "k2_rent_period": ["2025-09-01", "2026-08-31"]}
+
+    section = render(summary, a, synthetic=True).split("### 3.3")[1].split("### 3.4")[0]
+
+    assert "유효 동이 7곳 미만이라 뺀 과제" in section
+    assert "월세 통계 기간: 2025-09-01 ~ 2026-08-31" in section
+
+    a["settings"]["k2_rent_period"] = None
+    section = render(summary, a, synthetic=True).split("### 3.3")[1].split("### 3.4")[0]
+    assert "월세 통계 기간: 기록 없음" in section
+
+
 def test_numbers_are_rendered_with_their_ci(summary, analysis):
     text = render(summary, analysis, synthetic=True)
-    kpi4 = analysis["kpi4"]
+    k1 = analysis["k1"]["reduction"]
 
-    assert f"{kpi4['mean']:+.1f}분 [{kpi4['ci'][0]:+.1f}, {kpi4['ci'][1]:+.1f}]" in text
+    assert f"{k1['median']:.0%} [{k1['ci'][0]:.0%}, {k1['ci'][1]:.0%}]" in text
+
+
+def test_pending_script_judgement_keeps_k2_open_and_lists_it_as_a_change(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k2"] |= {"script": {"a": None, "b": None}, "disagree": {"n": 0, "share": None}}
+    a["k2"] |= {"valid_dongs": None}
+    a["decisions"]["k2_met"] = None
+
+    text = render(summary, a, synthetic=True)
+
+    assert _verdict(text, "K2") == "보류(과제 목적지 역 미정)"  # 기준값(90%)은 정해져 있다
+    assert (
+        "곳 미만이라 뺀 과제: 판정 스크립트 미실행" in text
+    )  # 계산하지 않은 제외를 "없음"이라 하지 않는다
+    changes = text.split("### 5.1")[1].split("### 5.2")[0]
+    assert "판정 스크립트" in changes and "목적지 역" in changes
+
+
+def test_excluded_tasks_are_listed_as_a_change(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k2"] |= {"excluded_tasks": ["T1"], "valid_dongs": {"T1": 3, "T2": 9}}
+
+    changes = render(summary, a, synthetic=True).split("### 5.1")[1].split("### 5.2")[0]
+
+    assert "T1" in changes and "5곳" in changes
+
+
+def test_auxiliary_baselines_and_the_top5_table_carry_no_decision(summary, analysis):
+    text = render(summary, analysis, synthetic=True)
+    decisions = text.split("## 1.")[0]
+    aux = text.split("### 2.4")[1].split("## 3.")[0]
+
+    assert "⑤" not in decisions and "⑥" not in decisions  # 헤드라인 판정은 ①~④만
+    assert "⑤ 예산 안 월세 최저 동" in aux and "⑥ 예산 안 통근 최단 동" in aux
+    for row in ("| 엔진 상위 5 |", "| 월세 낮은 순 상위 5 |", "| 통근 짧은 순 상위 5 |"):
+        assert row in aux
+    assert "판정 없이" in aux
 
 
 def test_a_negative_value_rounded_to_zero_is_not_written_as_minus_zero(summary):
@@ -145,7 +266,8 @@ def test_missing_participants_are_reported_not_hidden(summary):
 
     assert "참가자 원자료가 아직 없다" in text
     assert "참가자 테스트 결과가 없다" in text.split("## 5. 계획서와 달라진 점")[1]
-    assert _verdict(text, "KPI 4") == "판정 불가(값 없음)"
+    assert _verdict(text, "K1") == "판정 불가(값 없음)"
+    assert _verdict(text, "K2") == "판정 불가(값 없음)"
 
 
 def test_too_few_participants_and_off_rotation_orders_are_listed_as_changes(summary, analysis):
@@ -156,7 +278,7 @@ def test_too_few_participants_and_off_rotation_orders_are_listed_as_changes(summ
 
     changes = render(summary, a, synthetic=True).split("## 5. 계획서와 달라진 점")[1]
 
-    assert "4명" in changes and "5명" in changes
+    assert "4명" in changes and "8명" in changes
     assert "P05" in changes
     assert "순서" in changes
 
@@ -184,6 +306,7 @@ def test_the_commute_section_shows_only_error_statistics(summary, analysis):
 
     assert "평균절대오차" in section and "치우침" in section
     assert "P0" not in section  # 참가자별 값은 싣지 않는다
+    assert "PRD 8장 K5 목표(참고, 판정 없음): MAE 5분 이하, ±5분 이내 80% 이상" in section
 
 
 def test_same_seed_gives_the_same_report():
@@ -273,6 +396,19 @@ def test_cli_report_needs_the_database_for_the_commute_model(tmp_path, monkeypat
         run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", "x.md"])
 
 
+def test_cli_report_needs_the_database_for_the_k2_judgement(tmp_path, monkeypatch):
+    # 과제 목적지 역을 정하면 K2 판정 스크립트(동 중앙값·통근 모델)가 돌아야 한다
+    sim, csv_path = tmp_path / "heldout", tmp_path / "p.csv"
+    _write_sim(sim)
+    _write_participants(csv_path, synthetic_participants(3), home=False)
+    tasks = {k: dataclasses.replace(v, station="강남") for k, v in protocol.TASKS.items()}
+    monkeypatch.setattr(protocol, "TASKS", tasks)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    with pytest.raises(SystemExit, match="DATABASE_URL"):
+        run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", "x.md"])
+
+
 def test_cli_report_refuses_a_bad_participant_file_before_writing(tmp_path):
     sim, csv_path, out = tmp_path / "heldout", tmp_path / "p.csv", tmp_path / "r.md"
     _write_sim(sim)
@@ -310,14 +446,6 @@ def test_cli_writes_an_empty_participant_template(tmp_path):
 def test_the_simulation_entry_point_still_needs_its_split(capsys):
     with pytest.raises(SystemExit):
         run.main(["--seed", "1", "--out", "x"])
-
-
-def test_an_older_summary_without_engine_conditions_still_renders(summary, analysis):
-    s = {k: v for k, v in summary.items() if k != "engine_conditions"}
-
-    section = render(s, analysis, synthetic=True).split("### 3.4")[1].split("## 4.")[0]
-
-    assert section.count("값 없음") == 4
 
 
 def test_cli_does_not_mix_synthetic_and_real_participants(tmp_path):
@@ -383,6 +511,12 @@ def test_a_summary_from_before_the_audit_fields_still_renders(summary, analysis)
         del s["settings"][key]
 
     assert "기준선 ④ 속도 ?km/h" in render(s, analysis, synthetic=True)
+
+
+def test_a_summary_without_the_auxiliary_tables_still_renders(summary, analysis):
+    s = {k: v for k, v in summary.items() if k not in ("aux_baselines", "top5")}
+
+    assert "#57 이전 실행" in render(s, analysis, synthetic=True)
 
 
 def test_cli_template_creates_missing_folders(tmp_path):

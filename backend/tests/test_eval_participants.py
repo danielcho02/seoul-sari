@@ -14,22 +14,25 @@ from sari.eval.participants import (
     parse_participants,
 )
 
+CANDIDATES = {
+    "a": (("관악구", "청룡동", "1"), ("관악구", "낙성대동", "1"), ("동작구", "사당1동", "0")),
+    "b": (("관악구", "서원동", "1"), ("관악구", "청룡동", "1"), ("서초구", "서초2동", "1")),
+}
+
 
 def _row(pid="P01", order=1, **over):
-    row = {
-        "participant_id": pid,
-        "order": str(order),
-        "a_minutes": "20.5",
-        "b_minutes": "8",
-        "a_choice_dong": "청룡동",
-        "b_choice_dong": "낙성대동",
-        "a_satisfaction": "3",
-        "b_satisfaction": "4",
-        **{f"sus_{i:02d}": "4" if i % 2 else "2" for i in range(1, 11)},
-        "judge_deposit": "1",
-        "judge_rent": "1",
-        "judge_commute": "0",
-        "judge_area": "1",
+    row = {"participant_id": pid, "order": str(order)}
+    for tool, minutes, satisfaction in (("a", "14.5", "3"), ("b", "8", "4")):
+        row |= {f"{tool}_minutes": minutes, f"{tool}_completed": "1"}
+        for i, (gu, dong, judged) in enumerate(CANDIDATES[tool], start=1):
+            row |= {
+                f"{tool}_cand{i}_gu": gu,
+                f"{tool}_cand{i}_dong": dong,
+                f"{tool}_cand{i}_self": judged,
+            }
+        row[f"{tool}_satisfaction"] = satisfaction
+    row |= {f"sus_{i:02d}": "4" if i % 2 else "2" for i in range(1, 11)}
+    row |= {
         "home_gu": "관악구",
         "home_dong": "청룡동",
         "commute_station": "서울대입구",
@@ -38,6 +41,11 @@ def _row(pid="P01", order=1, **over):
     }
     row.update(over)
     return row
+
+
+def _blank(tool, i):
+    """후보 칸 하나를 비운다(못 고른 칸)."""
+    return {f"{tool}_cand{i}_{part}": "" for part in ("gu", "dong", "self")}
 
 
 def _csv(rows, columns=COLUMNS):
@@ -53,10 +61,12 @@ def test_a_valid_file_parses_into_participants():
 
     assert p.id == "P01"
     assert p.order == 1
-    assert (p.a_minutes, p.b_minutes) == (20.5, 8.0)
+    assert (p.a_minutes, p.b_minutes) == (14.5, 8.0)
+    assert (p.a_completed, p.b_completed) == (True, True)
+    assert p.a_candidates == (("관악구", "청룡동"), ("관악구", "낙성대동"), ("동작구", "사당1동"))
+    assert p.a_self == (True, True, False) and p.b_self == (True, True, True)
     assert (p.a_satisfaction, p.b_satisfaction) == (3, 4)
     assert p.sus == (4, 2, 4, 2, 4, 2, 4, 2, 4, 2)
-    assert p.judged == (True, True, False, True)
     assert (p.home_gu, p.home_dong, p.commute_station) == ("관악구", "청룡동", "서울대입구")
     assert (p.commute_minutes, p.commute_bus) == (35.0, False)
 
@@ -107,9 +117,11 @@ def test_participant_ids_are_numbers_not_names_and_unique():
         ("order", "5", "order"),
         ("a_minutes", "0", "a_minutes"),
         ("b_minutes", "abc", "b_minutes"),
+        ("b_minutes", "15.5", "b_minutes"),  # 과제 시간 제한 15분(#56)
+        ("a_completed", "2", "a_completed"),
         ("a_satisfaction", "6", "a_satisfaction"),
         ("sus_03", "0", "sus_03"),
-        ("judge_area", "예", "judge_area"),
+        ("a_cand1_self", "예", "a_cand1_self"),
         ("commute_bus", "2", "commute_bus"),
         ("commute_minutes", "-3", "commute_minutes"),
     ],
@@ -127,7 +139,8 @@ def test_out_of_range_values_are_refused_with_row_and_column(column, value, mess
         ("home_gu", "관악"),
         ("commute_station", "관악로 1"),
         ("commute_station", "서울대학교 301동 201호"),
-        ("a_choice_dong", "청룡동 101번지"),
+        ("a_cand1_dong", "청룡동 101번지"),
+        ("b_cand2_gu", "관악"),
     ],
 )
 def test_addresses_are_refused_where_only_a_dong_or_station_name_is_allowed(column, value):
@@ -139,7 +152,7 @@ def test_addresses_are_refused_where_only_a_dong_or_station_name_is_allowed(colu
 @pytest.mark.parametrize("value", ["010-1234-5678", "01012345678", "a.b@example.com"])
 def test_a_phone_number_or_email_in_any_cell_is_refused_without_echoing_it(value):
     with pytest.raises(ParticipantDataError, match="연락처") as err:
-        parse_participants(_csv([_row(b_choice_dong=value)]))
+        parse_participants(_csv([_row(b_cand1_dong=value)]))
     assert value not in str(err.value)
 
 
@@ -218,13 +231,14 @@ def test_duplicate_columns_and_rows_with_extra_cells_are_refused():
         ("commute_station", "을지로3가"),
         ("commute_station", "4·19민주묘지"),
         ("commute_station", "청량리(서울시립대입구)"),
-        ("a_choice_dong", "종로5·6가동"),
+        ("a_cand1_dong", "종로5·6가동"),
     ],
 )
 def test_real_dong_and_station_names_with_digits_are_accepted(column, value):
     (p,) = parse_participants(_csv([_row(**{column: value})]))
 
-    assert getattr(p, column) == value
+    got = p.a_candidates[0][1] if column == "a_cand1_dong" else getattr(p, column)
+    assert got == value
 
 
 def test_the_hangul_middle_dot_is_normalized():
@@ -242,10 +256,49 @@ def test_phone_numbers_in_other_formats_are_refused(value):
     assert value not in str(err.value)
 
 
-@pytest.mark.parametrize("value", ["역삼동 823", "역삼동 래미안 101동", "Kim Minsu"])
-def test_chosen_dongs_are_dong_names_only(value):
-    with pytest.raises(ParticipantDataError, match="a_choice_dong"):
-        parse_participants(_csv([_row(a_choice_dong=value)]))
+@pytest.mark.parametrize("value", ["역삼동 823", "역삼동 래미안 101동", "Kim Minsu", "종로1가"])
+def test_candidates_are_administrative_dong_names_only(value):
+    # 판정 스크립트가 (구, 행정동)으로 동을 찾는다. 법정동(…가)·주소·이름은 받지 않는다.
+    with pytest.raises(ParticipantDataError, match="a_cand2_dong"):
+        parse_participants(_csv([_row(a_cand2_dong=value)]))
+
+
+# ── 후보 동네 3곳·15분 제한(#56) ─────────────────────────────
+
+
+def test_an_unfinished_task_is_recorded_at_the_time_limit_with_blank_slots():
+    # 15분 안에 3곳을 다 못 고르면 미완료(0), 시간은 15분, 못 고른 칸은 비운다(실패로 센다).
+    (p,) = parse_participants(
+        _csv([_row(a_completed="0", a_minutes="15", **_blank("a", 2), **_blank("a", 3))])
+    )
+
+    assert (p.a_completed, p.a_minutes) == (False, 15.0)
+    assert p.a_candidates == (("관악구", "청룡동"), None, None)
+    assert p.a_self == (True, None, None)
+
+
+def test_an_unfinished_task_must_be_recorded_at_the_limit():
+    with pytest.raises(ParticipantDataError, match="2행 a_minutes.*15"):
+        parse_participants(_csv([_row(a_completed="0", a_minutes="12")]))
+
+
+def test_a_finished_task_needs_three_candidates():
+    with pytest.raises(ParticipantDataError, match="2행 b_completed.*3곳"):
+        parse_participants(_csv([_row(**_blank("b", 3))]))
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"a_cand2_self": ""}, {"a_cand2_gu": ""}, {"a_cand2_dong": "", "a_cand2_self": ""}],
+)
+def test_a_candidate_slot_is_all_or_nothing(over):
+    with pytest.raises(ParticipantDataError, match="2행 a_cand2"):
+        parse_participants(_csv([_row(a_completed="0", a_minutes="15", **over)]))
+
+
+def test_the_same_dong_cannot_be_chosen_twice_in_one_task():
+    with pytest.raises(ParticipantDataError, match="2행 b_cand.*같은 동"):
+        parse_participants(_csv([_row(b_cand3_gu="관악구", b_cand3_dong="서원동")]))
 
 
 def test_unknown_headers_that_look_personal_are_not_echoed():
@@ -261,3 +314,12 @@ def test_a_cp949_file_gives_a_clear_error(tmp_path):
 
     with pytest.raises(ParticipantDataError, match="UTF-8"):
         load_participants(path)
+
+
+def test_a_task_marked_incomplete_cannot_have_all_three_candidates():
+    with pytest.raises(ParticipantDataError, match="a_completed"):
+        parse_participants(_csv([_row(a_completed="0", a_minutes="15")]))
+
+
+def test_a_completed_task_may_take_exactly_the_time_limit():
+    assert parse_participants(_csv([_row(a_minutes="15")]))[0].a_minutes == 15.0

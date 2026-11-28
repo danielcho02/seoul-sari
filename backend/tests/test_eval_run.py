@@ -120,16 +120,80 @@ def test_world_maps_stations_to_dongs_and_gus_to_neighbors(world):
     assert set(world.gu_neighbors) == {d.adm_cd10[:5] for d in fx.DONGS}
 
 
-def test_simulation_runs_end_to_end_with_all_four_arms(simulated):
+ALL_ARMS = {"engine", "B1", "B2", "B3", "B4", "B5", "B6"}
+
+
+def test_simulation_runs_end_to_end_with_all_arms(simulated):
     personas, results = simulated
 
     assert [r.persona for r in results] == personas
-    assert all(set(r.arms) == {"engine", "B1", "B2", "B3", "B4"} for r in results)
+    assert all(set(r.arms) == ALL_ARMS for r in results)
     assert any(r.arms["engine"] is not None for r in results)
     for r in results:
         for o in r.arms.values():
             if o is not None:
                 assert o.cost >= 0 and o.minutes >= 0 and 0 <= o.conditions <= 1
+
+
+def test_auxiliary_baselines_head_their_top5_lists(simulated):
+    # ⑤⑥은 월세 순·통근 순 상위 5의 1위다(두 값이 따로 놀지 않는다).
+    _, results = simulated
+
+    for r in results:
+        assert set(r.top) == {"engine", "rent", "commute"}
+        for arm, key in (("B5", "rent"), ("B6", "commute"), ("engine", "engine")):
+            first = r.top[key][0].adm_cd10 if r.top[key] else None
+            assert first == (r.arms[arm] and r.arms[arm].adm_cd10)
+            assert len(r.top[key]) <= 5
+        minutes = [o.minutes for o in r.top["commute"]]
+        assert minutes == sorted(minutes)
+    assert any(r.top["rent"] for r in results)  # 합성 DB에서도 예산 안 동이 있다
+
+
+def test_a_dong_without_a_fare_distance_is_left_out_of_the_auxiliary_lists(
+    simulated, seeded_dsn, world, monkeypatch
+):
+    # 가장 가까운 역이 승차역이 아니면 통근 값이 있어도 운임 거리가 없을 수 있다. 그런 동은
+    # ⑤⑥·상위 5 목록에서 빼고 실행을 멈추지 않는다(헤드라인 팔이 고르지 않은 동).
+    _, results = simulated
+    headline = ("engine", "B1", "B2", "B3", "B4")
+    persona, ghost = next(
+        (r.persona, o.adm_cd10)
+        for r in results
+        for key in ("rent", "commute")
+        for o in r.top[key]
+        if o.fare_won > 0  # 열차를 타는 동(walk_only는 운임 거리를 보지 않는다)
+        and all(r.arms[a] is None or r.arms[a].adm_cd10 != o.adm_cd10 for a in headline)
+    )
+    real = run.commute_minutes
+
+    def no_fare_station(*args, **kwargs):
+        batch = real(*args, **kwargs)
+        batch.dongs[ghost] = dataclasses.replace(batch.dongs[ghost], nearest_station="NOWHERE")
+        return batch
+
+    monkeypatch.setattr(run, "commute_minutes", no_fare_station)
+    with psycopg.connect(seeded_dsn) as conn:
+        [r] = run.evaluate(conn, world, [persona], SETTINGS)
+
+    assert ghost not in {o.adm_cd10 for key in ("engine", "rent", "commute") for o in r.top[key]}
+    assert all(r.arms[a] is None or r.arms[a].adm_cd10 != ghost for a in ("B5", "B6"))
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, *args):
+        return iter(self.rows)
+
+
+def test_dong_codes_stop_when_two_dongs_share_a_name():
+    rows = [("관악구", "청룡동", "1162059500"), ("관악구", "청룡동", "1162059999")]
+
+    with pytest.raises(ValueError, match=r"같은 \(구, 행정동\)"):
+        run._dong_codes(_Rows(rows))
+    assert run._dong_codes(_Rows(rows[:1])) == {("관악구", "청룡동"): "1162059500"}
 
 
 def test_engine_picks_meet_the_commute_cap(simulated):
@@ -187,8 +251,8 @@ def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
         outcome_rows = list(csv.DictReader(f))
     assert len(persona_rows) == 12 and "weights" not in persona_rows[0]
     assert persona_rows[0]["station_name"] in FIXTURE_DESTINATIONS
-    assert len(outcome_rows) == 12 * 5
-    assert {r["arm"] for r in outcome_rows} == {"engine", "B1", "B2", "B3", "B4"}
+    assert len(outcome_rows) == 12 * 7
+    assert {r["arm"] for r in outcome_rows} == ALL_ARMS
     empty = [r for r in outcome_rows if r["empty"] == "1"]
     assert all(r["adm_cd10"] == "" for r in empty)
     assert json.loads((tmp_path / "summary.json").read_text(encoding="utf-8")) == summary
@@ -395,15 +459,101 @@ def test_cli_refuses_to_run_with_empty_placeholders(cli, monkeypatch):
 # ── S8b: 참가자 통근 외부 정답(통근 모델 값) ──────────────────
 
 
-def _person(pid, gu, dong, station, minutes=30.0):
+CANDS = (("관악구", "청룡동"), ("관악구", "서원동"), ("강남구", "역삼1동"))
+
+
+def _person(pid, gu, dong, station, minutes=30.0, a_cands=CANDS, order=1):
     from sari.eval.participants import Participant
 
     return Participant(
-        id=pid, order=1, a_minutes=10.0, b_minutes=5.0, a_choice_dong="청룡동",
-        b_choice_dong="청룡동", a_satisfaction=3, b_satisfaction=4, sus=(3,) * 10,
-        judged=(True, True, True, True), home_gu=gu, home_dong=dong, commute_station=station,
+        id=pid, order=order, a_minutes=10.0, b_minutes=5.0, a_completed=None not in a_cands,
+        b_completed=True, a_candidates=a_cands, b_candidates=CANDS,
+        a_self=tuple(c is not None for c in a_cands), b_self=(True,) * 3, a_satisfaction=3,
+        b_satisfaction=4, sus=(3,) * 10, home_gu=gu, home_dong=dong, commute_station=station,
         commute_minutes=minutes, commute_bus=False,
     )  # fmt: skip
+
+
+# ── S8b: K2 판정 스크립트(#56 2·3행) ──────────────────────────
+
+
+def _task(station, max_deposit=1000, max_rent=60, max_commute=40, band="le33"):
+    return protocol.Task(station, max_deposit, max_rent, max_commute, band)
+
+
+def _expected_valid(conn, task):
+    """같은 규칙을 독립으로 계산: 동 중앙값 둘 다 예산 안 + 통근 모델 ≤ 최대 통근."""
+    from sari.commute.calc import commute_minutes
+
+    facts, _ = run.fetch_area_facts(
+        conn, task.area_band, run.ALL_HOUSING_TYPES, task.max_deposit, task.max_rent
+    )
+    st = resolve_destinations(GRAPH, [task.station])[0]
+    commutes = commute_minutes(GRAPH, st.lat, st.lng, COMMUTE.dongs).dongs
+    return {
+        code
+        for code, f in facts.items()
+        if f.rent is not None
+        and f.rent.median_deposit <= task.max_deposit
+        and f.rent.median_rent <= task.max_rent
+        and code in commutes
+        and commutes[code].minutes <= task.max_commute_min
+    }
+
+
+def test_candidate_validity_judges_each_slot_by_dong_medians_and_the_commute_model(seeded_dsn):
+    tasks = {"T1": _task("서울대입구"), "T2": _task("강남", 3000, 80, 45)}
+    people = [_person("P01", None, None, None, None, a_cands=(*CANDS[:2], None))]
+    with psycopg.connect(seeded_dsn) as conn:
+        validity, valid_dongs, period = run.candidate_validity(conn, COMMUTE, people, tasks)
+        expected = {name: _expected_valid(conn, task) for name, task in tasks.items()}
+        vintage = run.data_vintage(conn)
+
+    codes = {"청룡동": "1162059500", "서원동": "1162064500", "역삼1동": "1168064000"}
+    # 순서 1: 기존 방식(a) = T1, 서비스(b) = T2. 빈 칸은 None(실패로 센다).
+    assert validity["P01"]["a"] == (
+        codes["청룡동"] in expected["T1"],
+        codes["서원동"] in expected["T1"],
+        None,
+    )
+    assert validity["P01"]["b"] == tuple(codes[d] in expected["T2"] for _, d in CANDS)
+    assert valid_dongs == {name: len(v) for name, v in expected.items()}
+    assert period == vintage["rent_period"] and None not in period  # 판정에 쓴 월세 통계 기간
+    # 손으로 아는 경우: 역삼1동(월세 80·보증금 2,000)은 T1 예산(1,000/60) 밖이다
+    assert codes["역삼1동"] not in expected["T1"]
+
+
+@pytest.mark.parametrize(
+    "missing", [{"period_start": None, "period_end": None}, {"period_end": None}]
+)
+def test_candidate_validity_stops_without_rent_statistics(seeded_dsn, monkeypatch, missing):
+    real = run.fetch_area_facts
+
+    def no_rent(*args, **kwargs):
+        facts, src = real(*args, **kwargs)
+        return facts, dataclasses.replace(src, **missing)
+
+    monkeypatch.setattr(run, "fetch_area_facts", no_rent)
+    tasks = {"T1": _task("서울대입구"), "T2": _task("강남", 3000, 80, 45)}
+    people = [_person("P01", None, None, None, None)]
+    # 빈 DB면 모든 과제가 유효 동 0곳으로 빠지고 보고서가 과제 설계 탓을 한다. 그 전에 멈춘다
+    with psycopg.connect(seeded_dsn) as conn, pytest.raises(ValueError, match="월세 통계가 없다"):
+        run.candidate_validity(conn, COMMUTE, people, tasks)
+
+
+def test_candidate_validity_stops_on_unknown_dongs_and_unresolved_stations(seeded_dsn):
+    tasks = {"T1": _task("서울대입구"), "T2": _task("서울대입구")}
+    wrong = [_person("P01", None, None, None, None, a_cands=(("강남구", "청룡동"), None, None))]
+    with psycopg.connect(seeded_dsn) as conn:
+        with pytest.raises(ValueError, match="P01"):
+            run.candidate_validity(conn, COMMUTE, wrong, tasks)
+        with pytest.raises(ValueError, match="판교"):
+            run.candidate_validity(
+                conn,
+                COMMUTE,
+                [_person("P02", None, None, None, None)],
+                {**tasks, "T2": _task("판교")},
+            )
 
 
 def test_participant_model_minutes_use_the_engine_commute_model(seeded_dsn):
@@ -467,10 +617,43 @@ def test_cli_report_computes_commute_error_statistics_from_the_model(cli, tmp_pa
     section = text.split("## 4. 통근 외부 정답")[1].split("## 5.")[0]
     assert "| 전체 | 2 |" in section
     assert "검증용(heldout)이 아닌 `tuning`" in text
-    assert "X_s(만족도 기준)를 정하지 않아" in text  # protocol의 X_s·X_sus는 아직 TODO다
+    assert "X_s(만족도 기준)를 정하지 않아" in text  # protocol의 X_s는 아직 TODO다
     # 참가자별 모델 값은 어떤 출력 파일에도 남지 않는다(보고서·차트에는 집계값만)
     charts = (tmp_path / "report.charts.json").read_text(encoding="utf-8")
     assert "P01" not in section and "P01" not in charts
+
+
+def _write_people(path, people):
+    from sari.eval.participants import COLUMNS, participant_rows
+
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(COLUMNS)
+        writer.writerows(participant_rows(people))
+
+
+def test_cli_report_runs_the_k2_judgement_once_task_stations_are_set(cli, tmp_path, monkeypatch):
+    tasks = {"T1": _task("서울대입구"), "T2": _task("광화문", 3000, 80, 45)}
+    monkeypatch.setattr(protocol, "TASKS", tasks)
+    sim = tmp_path / "sim"
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(sim)]) == 0
+    csv_path, out = tmp_path / "p.csv", tmp_path / "report.md"
+    _write_people(csv_path, [_person("P01", None, None, None, None)])
+
+    assert (
+        run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", str(out)])
+        == 0
+    )
+
+    text = out.read_text(encoding="utf-8")
+    k2 = next(line for line in text.splitlines() if line.startswith("| K2 "))
+    assert "보류" not in k2
+    assert "판정 스크립트" not in text.split("### 5.1")[1].split("### 5.2")[0]
+    assert "청룡동" not in text  # 참가자가 고른 동은 보고서에 옮기지 않는다(집계값만)
+    start, end = json.loads((sim / "summary.json").read_text(encoding="utf-8"))["data"][
+        "rent_period"
+    ]
+    assert f"월세 통계 기간: {start} ~ {end}" in text.split("### 3.3")[1].split("### 3.4")[0]
 
 
 def test_cli_report_stops_cleanly_on_an_unknown_home_dong(cli, tmp_path):
@@ -486,3 +669,20 @@ def test_cli_report_stops_cleanly_on_an_unknown_home_dong(cli, tmp_path):
 
     with pytest.raises(SystemExit, match="P01"):
         run.main(["report", "--sim", str(sim), "--participants", str(csv_path), "--out", "r.md"])
+
+
+def test_candidate_validity_counts_a_commute_equal_to_the_limit_as_valid(seeded_dsn):
+    from sari.commute.calc import commute_minutes
+
+    st = resolve_destinations(GRAPH, ["서울대입구"])[0]
+    limit = commute_minutes(GRAPH, st.lat, st.lng, COMMUTE.dongs).dongs["1162059500"].minutes
+    people = [_person("P01", None, None, None, None)]  # 기존 방식(a) 첫 칸 = 청룡동
+
+    def first_slot(max_commute):
+        tasks = {t: _task("서울대입구", 100_000, 10_000, max_commute) for t in ("T1", "T2")}
+        with psycopg.connect(seeded_dsn) as conn:
+            validity, _, _ = run.candidate_validity(conn, COMMUTE, people, tasks)
+        return validity["P01"]["a"][0]
+
+    assert first_slot(limit) is True  # ≤ 최대 통근
+    assert first_slot(limit - 0.5) is False
