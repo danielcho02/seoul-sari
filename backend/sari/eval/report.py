@@ -117,19 +117,24 @@ def _k3_cell(k3: Mapping[str, Any]) -> str:
     )
 
 
-def _k9_cell(k9: Mapping[str, Any]) -> str:
-    if not k9["n_empty"]:
+def _k9_cell(k9: Mapping[str, Any], min_n: int) -> str:
+    """k/n과 칩·직접 조정 경로별 k/n. 비율은 판정하는 분모(min_n 이상)에서만 싣는다."""
+    n = k9["n_empty"]
+    if not n:
         return "빈 결과 0건 (k/n 없음)"
-    return f"{k9['n_recovered']}/{k9['n_empty']} ({k9['rate']:.0%})"
+    chip, manual = k9["by_path"]["chip"], k9["by_path"]["manual"]
+    split = f"칩 {chip['recovered']}/{chip['n']}·직접 {manual['recovered']}/{manual['n']}"
+    rate = f" · {k9['rate']:.0%}" if n >= min_n else ""
+    return f"{k9['n_recovered']}/{n} ({split}){rate}"
 
 
 def _k9_verdict(analysis: Mapping[str, Any], short_n: int | None) -> str:
-    """분모 0이면 측정 불가, MIN_K9_N 미만이면 판정 없이 보류 (n=…)."""
+    """분모 0이면 측정 불가, MIN_K9_N 미만이면 판정 없이 보류(빈 결과 건수. 참가자 수 n과 구분)."""
     n = analysis["k9"]["n_empty"]
     if n == 0:
         return "측정 불가"
     if n < analysis["settings"]["min_k9_n"]:
-        return f"보류 (n={n})"
+        return f"보류 (빈 결과 {n}건)"
     return _verdict(analysis["decisions"]["k9_met"], short_n=short_n)
 
 
@@ -178,7 +183,7 @@ def _participant_rows(analysis: Mapping[str, Any] | None) -> list[list[str]]:
         [
             K9_LABEL,
             f"≥ {st['k9_target']:.0%} (빈 결과 {st['min_k9_n']}건 이상)",
-            _k9_cell(analysis["k9"]),
+            _k9_cell(analysis["k9"], st["min_k9_n"]),
             _k9_verdict(analysis, short_n),
         ],
         [

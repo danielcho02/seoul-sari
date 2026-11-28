@@ -121,13 +121,11 @@ class Participant:
     commute_station: str | None
     commute_minutes: float | None  # 평소 편도 통근(자기 보고)
     commute_bus: bool
-    a_apps: int = 2  # K3(기존 방식은 부동산 앱 + 지도 앱이라 설계상 2 이상)
-    b_apps: int = 1
-    b_empty: bool = False  # K9: 우리 서비스 과제에서 빈 결과 화면이 한 번이라도 떴나
-    b_relax_path: str | None = None  # "chip" | "manual", 빈 결과가 없었으면 None
-    b_recovered: bool | None = (
-        None  # 조건을 넓힌 뒤 후보를 1곳 이상 얻었나, 빈 결과가 없었으면 None
-    )
+    a_apps: int  # K3: 과제 중 쓴 앱·사이트 수(기존 방식은 설계상 2 이상)
+    b_apps: int
+    b_empty: bool  # K9: 우리 서비스 과제에서 빈 결과 화면이 한 번이라도 떴나
+    b_relax_path: str | None  # "chip" | "manual", 빈 결과가 없었으면 None
+    b_recovered: bool | None  # 조건을 넓힌 뒤 후보를 1곳 이상 얻었나, 빈 결과가 없었으면 None
 
 
 def expected_order(participant_id: str) -> int:
@@ -268,7 +266,10 @@ def _parse_tool(row: _Row, t: str) -> Tool:
 
 def _parse_k9(row: _Row) -> tuple[bool, str | None, bool | None]:
     """K9 세 칸: 빈 결과가 없었으면(0) 경로·회복 여부는 비우고, 있었으면(1) 둘 다 적는다."""
+    before = len(row.problems)
     empty = row.flag("b_empty")
+    if len(row.problems) > before:  # b_empty가 틀렸으면 뒤 칸 검사는 하지 않는다(오류 하나만)
+        return False, None, None
     path, recovered = row.text("b_relax_path"), row.text("b_recovered")
     if not empty:
         for column, value in (("b_relax_path", path), ("b_recovered", recovered)):

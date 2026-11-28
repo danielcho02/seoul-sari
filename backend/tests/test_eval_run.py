@@ -486,6 +486,7 @@ def _person(pid, gu, dong, station, minutes=30.0, a_cands=CANDS, order=1):
         a_self=tuple(c is not None for c in a_cands), b_self=(True,) * 3, a_satisfaction=3,
         b_satisfaction=4, sus=(3,) * 10, home_gu=gu, home_dong=dong, commute_station=station,
         commute_minutes=minutes, commute_bus=False,
+        a_apps=2, b_apps=1, b_empty=False, b_relax_path=None, b_recovered=None,
     )  # fmt: skip
 
 

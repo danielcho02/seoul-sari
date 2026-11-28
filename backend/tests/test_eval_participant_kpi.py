@@ -31,6 +31,7 @@ def _p(pid, order, a, b, sat_a, sat_b, sus, a_self=(T, T, T), b_self=(T, T, T), 
         b_completed=True, a_candidates=a_cands, b_candidates=CANDS, a_self=a_self, b_self=b_self,
         a_satisfaction=sat_a, b_satisfaction=sat_b, sus=sus, home_gu=gu, home_dong=dong,
         commute_station=station, commute_minutes=minutes, commute_bus=bus,
+        a_apps=2, b_apps=1, b_empty=False, b_relax_path=None, b_recovered=None,
     )  # fmt: skip
 
 

@@ -354,6 +354,7 @@ def test_an_empty_result_with_a_chip_or_manual_recovery_parses():
         ({"b_empty": ""}, "b_empty"),  # 빈 결과가 없었으면 0이라고 적는다
         ({"b_relax_path": "chip"}, "b_relax_path"),  # b_empty=0이면 비운다
         ({"b_recovered": "1"}, "b_recovered"),
+        ({"b_recovered": "0"}, "b_recovered"),  # 0도 비워야 한다(회복 안 함과 구분)
         ({"b_empty": "1", "b_recovered": "1"}, "b_relax_path"),  # 경로가 없다
         ({"b_empty": "1", "b_relax_path": "chip"}, "b_recovered"),  # 회복 여부가 없다
         ({"b_empty": "1", "b_relax_path": "칩", "b_recovered": "1"}, "b_relax_path"),
@@ -363,6 +364,15 @@ def test_an_empty_result_with_a_chip_or_manual_recovery_parses():
 def test_k9_columns_must_agree_with_b_empty(over, column):
     with pytest.raises(ParticipantDataError, match=f"2행 {column}"):
         parse_participants(_csv([_row(**over)]))
+
+
+def test_a_malformed_b_empty_gives_one_error_not_two_misleading_ones():
+    row = _row(b_empty="2", b_relax_path="chip", b_recovered="1")
+
+    with pytest.raises(ParticipantDataError) as err:
+        parse_participants(_csv([row]))
+
+    assert len(err.value.problems) == 1 and "b_empty" in err.value.problems[0]
 
 
 def test_a_bad_relax_path_is_not_echoed_in_the_error():
