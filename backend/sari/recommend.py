@@ -180,6 +180,8 @@ def sort_by_score[T: _Scored](items: Sequence[T], code: Callable[[T], str]) -> l
 
     수학적으로 같은 총점도 요인 조합에 따라 float 오차가 달라 (-score, code)로는 코드 순이 깨진다.
     반올림은 격자 경계에서 같은 값을 가르므로, 앞 항목과 SCORE_TIE_TOL 안이면 같은 묶음으로 본다.
+    shortcut: 요인마다 백분위 분모가 다르면(결측) 후보 ~2000개에서 1e-8 차이의 다른 점수도 묶일 수
+    있다. 응답은 소수 한 자리라 화면 순서와는 맞는다. 정확해야 하면 Fraction 키로 바꾼다.
     """
     ordered = sorted(items, key=lambda r: -r.score)
     groups: list[list[T]] = []
