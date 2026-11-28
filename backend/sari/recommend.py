@@ -8,11 +8,11 @@ D5=A: 순위는 가중합이고 이유 문장은 계산된 수치만 넣은 템�
 """
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Literal, Protocol
 
 import psycopg
 
@@ -30,7 +30,9 @@ FACTORS = ("cost", "commute", "station", "amenity")
 MIN_BUDGET_SHARE = 0.2  # 예산 안 거래 비율 하한(plan S4 설정값)
 # 모르는 점수는 총점에서 후보 안 중간 백분위로 본다(좋다고도 나쁘다고도 하지 않는다).
 UNKNOWN_PERCENTILE = 50.0
-SCORE_TIE_DECIMALS = 9  # 부동소수점 오차만 지우는 자릿수. 백분위 단위(100/k) 차이보다 훨씬 작다
+SCORE_TIE_TOL = (
+    1e-9  # 점수 동률 허용 오차(상대). float 오차(~1e-14)보다 크고 백분위 단위(100/2n)보다 훨씬 작다
+)
 CONVERSION_STALE_MONTHS = 3  # 전환율이 월세 통계 기간 끝보다 이만큼 넘게 오래되면 stale
 CONNECT_TIMEOUT_S = 3
 # 서울 1년치 계약을 훑는 쿼리가 느려져도 Lambda 제한(15초) 전에 503으로 끝낸다.
@@ -43,6 +45,11 @@ HOUSING_TYPES = {
 }
 # R-ONE 전환율 규모 구간(30㎡ 기준)을 면적 구간(33㎡ 기준)에 가장 가까운 것으로 맞춘다.
 SIZE_BAND = {"le33": "le30", "33to60": "30to60", "gt60": "gt60"}
+
+
+class _Scored(Protocol):
+    @property
+    def score(self) -> float: ...
 
 
 @dataclass(frozen=True)
@@ -168,6 +175,24 @@ def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float
     ]
 
 
+def sort_by_score[T: _Scored](items: Sequence[T], code: Callable[[T], str]) -> list[T]:
+    """점수 내림차순, 동률이면 code 오름차순(plan 순위 규칙, 지역은 행정동·건물은 건물 키).
+
+    수학적으로 같은 총점도 요인 조합에 따라 float 오차가 달라 (-score, code)로는 코드 순이 깨진다.
+    반올림은 격자 경계에서 같은 값을 가르므로, 앞 항목과 SCORE_TIE_TOL 안이면 같은 묶음으로 본다.
+    """
+    ordered = sorted(items, key=lambda r: -r.score)
+    groups: list[list[T]] = []
+    for item in ordered:
+        if groups and groups[-1][-1].score - item.score <= SCORE_TIE_TOL * max(
+            1.0, abs(item.score)
+        ):
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+    return [item for g in groups for item in sorted(g, key=code)]
+
+
 def rank(
     candidates: Sequence[Candidate], weights: Mapping[str, float], safety_weight: float = 0.0
 ) -> list[Ranked]:
@@ -181,9 +206,7 @@ def rank(
         Ranked(c, b, safety_weighted_score(b, s, weights, safety_weight), s)
         for c, b, s in zip(candidates, _factor_percentiles(candidates), safety, strict=True)
     ]
-    return sorted(
-        ranked, key=lambda r: (-round(r.score, SCORE_TIE_DECIMALS), r.candidate.facts.adm_cd10)
-    )
+    return sort_by_score(ranked, lambda r: r.candidate.facts.adm_cd10)
 
 
 def weighted_score(breakdown: Mapping[str, float | None], weights: Mapping[str, float]) -> float:
