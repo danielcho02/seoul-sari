@@ -43,10 +43,10 @@ def _area(r: Row) -> Candidate:
     return Candidate(facts, rent, _commute(r.minutes), r.safety)
 
 
-def _building(r: Row) -> BuildingCandidate:
+def _building(r: Row, adm: str = "1162059500") -> BuildingCandidate:
     rent = 100 - 5 * r.level  # 환산월세가 낮을수록 좋다
     stats = BandStats(rent, rent, rent, 500.0, 500.0, 8, date(2026, 8, 1), 2015, 25.0)
-    row = BuildingRow("1162059500", r.id, r.id, "아파트", "주소", "1162010100", False, 1, 0, None,
+    row = BuildingRow(adm, r.id, r.id, "아파트", "주소", "1162010100", False, 1, 0, None,
                       stats, None, False, None)  # fmt: skip
     scores = None if r.transit is None and r.amenity is None else Scores(r.amenity, r.transit, {})
     return BuildingCandidate(row, stats, _commute(r.minutes), "dong", scores, "dong", r.safety)
@@ -129,9 +129,14 @@ def test_example_raising_cost_weight_reorders_and_lowers_top5_cost_mean(run):
     assert mean(low) == pytest.approx(45.0)
     assert mean(high) == pytest.approx(41.6667, abs=1e-4)
     # 안심 값이 없는 A·B·E는 분모가 달라 단조성이 깨진다(plan이 보장하지 않는다고 적은 경우)
-    by_id = {ident(r): r.score for r in high}
-    assert by_id["D"] == pytest.approx((25 * 7 + 30 * 5 + 90 * 10) / 145 * UNIT)
-    assert by_id["B"] == pytest.approx((25 * 3 + 30 * 11) / 55 * UNIT)
+    expected = {
+        "A": (25 * 1 + 30 * 9) / 55, "B": (25 * 3 + 30 * 11) / 55, "E": (25 * 9 + 30 * 1) / 55,
+        "C": (25 * 5 + 30 * 3 + 90 * 6) / 145, "D": (25 * 7 + 30 * 5 + 90 * 10) / 145,
+        "F": (25 * 11 + 30 * 7 + 90 * 2) / 145,
+    }  # fmt: skip
+    assert {ident(r): r.score for r in high} == pytest.approx(
+        {k: v * UNIT for k, v in expected.items()}
+    )
 
 
 # ── 상태·점수 규칙: 전원 있음 / 일부 NULL / 전원 NULL × (네 중요도 합 > 0 / 안심만) ──────
@@ -238,6 +243,32 @@ def test_ties_break_by_code_after_total_score(run):
     ranked, _, ident = run(rows, MIXED)
 
     assert ids(ranked, ident) == ["a", "b", "c"]
+
+
+D1, D2 = "1162059500", "1162058500"
+
+
+@pytest.mark.parametrize(
+    ("second_value", "expected"),
+    [
+        # 같은 건물·같은 값은 한 번만 센다: 풀 [20, 50, 80]
+        (50.0, {("y", D1): 100 / 6, ("x", D1): 50.0, ("x", D2): 50.0, ("z", D1): 500 / 6}),
+        # 공유 법정동 건물에 동별로 다른 값이 붙으면 각각 센다: 풀 [20, 50, 70, 80]
+        (70.0, {("y", D1): 12.5, ("x", D1): 37.5, ("x", D2): 62.5, ("z", D1): 87.5}),
+    ],
+)
+def test_building_safety_percentile_counts_a_shared_building_once_per_value(second_value, expected):
+    rows = [  # 건물 x가 두 동에 나온다(shared_beop)
+        (Row("x", 1, 10, 50.0), D1),
+        (Row("x", 1, 10, second_value), D2),
+        (Row("y", 1, 10, 20.0), D1),
+        (Row("z", 1, 10, 80.0), D1),
+    ]
+
+    ranked = rank_buildings([_building(r, adm) for r, adm in rows], ZERO, None, 100)
+
+    got = {(r.candidate.row.key, r.candidate.row.adm_cd10): r.safety for r in ranked}
+    assert got == pytest.approx(expected)
 
 
 @RUNNERS

@@ -50,6 +50,7 @@ from sari.recommend import (
     FACTORS,
     HOUSING_TYPES,
     MIN_BUDGET_SHARE,
+    Candidate,
     Ranked,
     SourceMeta,
     connect_read_only,
@@ -164,6 +165,11 @@ def round_or_none(value: float | None) -> float | None:
     return None if value is None else round(value, 1)
 
 
+def _breakdown(r: Ranked) -> Breakdown:
+    shown = {k: round_or_none(r.breakdown[k]) for k in FACTORS}
+    return Breakdown.model_validate({**shown, "safety": round_or_none(r.safety)})
+
+
 def _area(
     position: int,
     r: Ranked,
@@ -184,12 +190,7 @@ def _area(
         name=f.name,
         score=round(r.score, 1),
         # 비용·통근은 모든 후보에 있다(없으면 하드 필터에서 빠진다)
-        breakdown=Breakdown.model_validate(
-            {
-                **{k: round_or_none(r.breakdown[k]) for k in FACTORS},
-                "safety": round_or_none(r.safety),
-            }
-        ),
+        breakdown=_breakdown(r),
         rent=Rent(
             median_rent=round(rent.median_rent, 1),
             median_deposit=round(rent.median_deposit, 1),
@@ -231,6 +232,20 @@ def build_sources(src: SourceMeta, rent_computed: str) -> Sources:
     )
 
 
+def _with_safety(
+    candidates: Sequence[Candidate], source: SafetySource
+) -> tuple[list[Candidate], dict[str, SafetyValue]]:
+    """후보마다 그 동의 안심 원점수를 붙이고, 표시용 값(동 코드 → 값)도 함께 돌려준다.
+
+    limit 전의 후보 전체에 붙인다(목록 상한 밖의 결측도 상태에 든다).
+    """
+    values = source.dongs([c.facts.adm_cd10 for c in candidates])
+    scored = [
+        replace(c, safety_score=values.get(c.facts.adm_cd10, UNKNOWN).score) for c in candidates
+    ]
+    return scored, values
+
+
 def _recommend(req: AreaRequest, store: CommuteStore, safety: SafetySource) -> AreaEnvelope:
     # 목적지는 메모리 그래프 계산에만 쓰고 DB·로그로 보내지 않는다(데이터 규칙 1).
     dest = req.destination
@@ -252,14 +267,9 @@ def _recommend(req: AreaRequest, store: CommuteStore, safety: SafetySource) -> A
     if missing:  # 통근을 못 재는 동은 조용히 빠지지 않게 남긴다(그래프·대표점 재빌드 필요)
         logger.warning("통근 데이터에 없는 행정동 %d개", len(missing))
     candidates, empty = hard_filter(facts, batch.dongs, req.max_commute_min, MIN_BUDGET_SHARE)
-    # 안심 값은 limit 전의 후보 전체로 판정한다(목록 상한 밖의 결측도 상태에 든다).
-    values = safety.dongs([c.facts.adm_cd10 for c in candidates])
-    candidates = [
-        replace(c, safety_score=values.get(c.facts.adm_cd10, UNKNOWN).score) for c in candidates
-    ]
-    weights, safety_weight, safety_ranking = plan_ranking(
-        req.weights, [c.safety_score for c in candidates]
-    )
+    candidates, values = _with_safety(candidates, safety)
+    scores = [c.safety_score for c in candidates]
+    weights, safety_weight, safety_ranking = plan_ranking(req.weights, scores)
     ranked = rank(candidates, weights, safety_weight)[: req.limit]
     # 경로 복원은 돌려줄 상위 N개 동만 한다(427개 전체가 아니다).
     legs = route_legs(commute.graph, batch, [r.candidate.facts.adm_cd10 for r in ranked])

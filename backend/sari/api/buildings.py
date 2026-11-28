@@ -45,6 +45,7 @@ from sari.api.schemas import (
     Recent,
     RentModelSource,
     RentModelStatus,
+    SafetyRanking,
 )
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.data.rent import type_mask
@@ -299,6 +300,30 @@ def _with_safety(
     return scored, values
 
 
+def _rank_per_dong(
+    req: BuildingRequest,
+    candidates: Sequence[Candidate],
+    rate_pct: float | None,
+    source: SafetySource,
+    commute: CommuteData,
+    dongs: Mapping[str, DongRow],
+    predictions: RentPredictions | None,
+) -> tuple[dict[str, list[Building]], SafetyRanking | None]:
+    """안심 값을 붙여 모든 대상 동의 후보 전체로 순위·상태를 판정한 뒤, 동마다 limit개만 자른다."""
+    candidates, values = _with_safety(candidates, source)
+    weights, safety_weight, state = plan_ranking(req.weights, [c.safety_score for c in candidates])
+    per_dong: dict[str, list[Building]] = {code: [] for code in req.adm_cd10s}
+    for r in rank_buildings(candidates, weights, rate_pct, safety_weight):
+        code = r.candidate.row.adm_cd10
+        if len(per_dong[code]) < req.limit:
+            value = values[r.candidate.row.key, code]
+            rank = len(per_dong[code]) + 1
+            per_dong[code].append(
+                _building(rank, r, req, commute, dongs[code].rent, predictions, value)
+            )
+    return per_dong, state
+
+
 def _recommend(
     req: BuildingRequest,
     store: CommuteStore,
@@ -349,23 +374,9 @@ def _recommend(
             rows.get(code, []), by_point, by_point.get(code), dongs[code].scores, filters
         )
         candidates += passed
-    # 안심 값은 모든 대상 동의 후보 전체로 판정한다(동별 limit 밖의 결측도 상태에 든다).
-    candidates, values = _with_safety(candidates, safety)
-    weights, safety_weight, safety_ranking = plan_ranking(
-        req.weights, [c.safety_score for c in candidates]
+    per_dong, safety_ranking = _rank_per_dong(
+        req, candidates, src.rate_pct, safety, commute, dongs, predictions
     )
-    ranked = rank_buildings(candidates, weights, src.rate_pct, safety_weight)
-
-    per_dong: dict[str, list[Building]] = {code: [] for code in codes}
-    for r in ranked:
-        code = r.candidate.row.adm_cd10
-        if len(per_dong[code]) < req.limit:
-            value = values[r.candidate.row.key, code]
-            per_dong[code].append(
-                _building(
-                    len(per_dong[code]) + 1, r, req, commute, dongs[code].rent, predictions, value
-                )
-            )
     out = [_dong(dongs[c], funnels[c], per_dong[c], batch.dongs.get(c), bool(types)) for c in codes]
     returned = [b for d in out for b in d.buildings]
     sources = build_sources(src, computed.isoformat())
