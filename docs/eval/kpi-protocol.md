@@ -370,7 +370,7 @@ uv run python -m sari.eval.run --split heldout --seed <공개한 시드> --out .
 - [ ] `KPI1_MARGIN_MAN`: X1, KPI 1 허용 폭(만원/월)
 - [ ] X_s(만족도 기준): 이 문서 4장에 숫자로 적는다(X_sus는 PRD 8장 K4의 68점으로 정했다)
 - [ ] 참가자 과제 T1·T2의 목적지 역과 문구(3.1). 역은 `protocol.TASKS`의 `station`에도 넣는다(비어 있으면 K2 판정 스크립트가 돌지 않고 K2 판정이 보류된다). 조건 충족 동이 과제마다 5곳 이상인지 실데이터로 확인한다(1장 K2)
-- [ ] 파일럿 1~2명으로 두 과제 난도 확인(3.1, #56 7b). 조정했으면 9장에 적는다. 시간 차이 기준은 파일럿 전에 [pilot-checklist.md](pilot-checklist.md) 1장에 적는다
+- [ ] 파일럿 1~2명으로 두 과제 난도 확인(3.1, #56 7b). 조정했으면 9장에 적는다. 시간 차이 기준과 판정 방식은 파일럿 전에 [pilot-checklist.md](pilot-checklist.md) 1장에 적는다
 - [x] K3(사용한 앱 수)와 K9(빈 결과 회복률)의 측정 방법·판정 기준·원자료 열(2026-11-28 council 결정, 1장·3.2·9장. `participants.py`·`protocol.py`에 반영)
 - [ ] 실데이터 그래프에서 30개 목적지가 모두 하나의 역으로 풀린다(`resolve_destinations` 통과)
 - [ ] 실데이터에서 25개 구 모두 맞닿은 구가 1개 이상이다(`load_world`의 `gu_neighbors`)
