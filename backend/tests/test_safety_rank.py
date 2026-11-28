@@ -252,6 +252,22 @@ TIE_FP = [Row("A", 1, 10, 90.0), Row("B", 2, 10, 10.0), Row("C", 3, 10, 50.0)]
 TIE_ALL = [Row(c, i + 1, 10, 60.0 - 10 * i) for i, c in enumerate("ABCDEF")]
 
 
+def _straddle_rows():
+    """96곳. 백분위 분자(중간 순위 2i+1): P는 주거비 1·통근 95, Q는 주거비 183·통근 21."""
+    cost_idx = {"P": 0, "Q": 91}
+    commute_idx = {"P": 47, "Q": 10}
+    others = [f"a{i:02d}" for i in range(94)]
+    free_cost = [i for i in range(96) if i not in cost_idx.values()]
+    free_commute = [i for i in range(96) if i not in commute_idx.values()]
+    for c, ci, mi in zip(others, free_cost, free_commute, strict=True):
+        cost_idx[c], commute_idx[c] = ci, mi
+    # 37·1+91·95 = 37·183+91·21 = 8682라 점수는 정확히 같지만 float은 반올림 격자 양쪽에 걸친다.
+    return [Row(c, cost_idx[c] / 20, 200 - commute_idx[c]) for c in cost_idx]
+
+
+STRADDLE = {**ZERO, "cost": 37, "commute": 91}
+
+
 @RUNNERS
 @pytest.mark.parametrize(
     ("rows", "weights", "expected"),
@@ -261,11 +277,18 @@ TIE_ALL = [Row(c, i + 1, 10, 60.0 - 10 * i) for i, c in enumerate("ABCDEF")]
     ],
     ids=["float-error", "all-equal"],
 )
-def test_float_error_does_not_skip_code_tiebreak_even_at_limit(run, rows, weights, expected):
+def test_float_error_does_not_skip_code_tiebreak(run, rows, weights, expected):
     ranked, _, ident = run(rows, weights)
 
     assert ids(ranked, ident) == expected
-    assert ids(ranked[:2], ident) == expected[:2]  # limit 경계에서도 코드가 앞선 후보가 남는다
+
+
+@RUNNERS
+def test_equal_scores_straddling_a_rounding_half_point_still_tie_by_code(run):
+    ranked, _, ident = run(_straddle_rows(), STRADDLE)
+
+    order = ids(ranked, ident)
+    assert order.index("P") == order.index("Q") - 1  # 점수가 같고 P가 코드가 앞선다
 
 
 D1, D2 = "1162059500", "1162058500"
