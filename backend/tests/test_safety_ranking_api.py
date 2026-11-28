@@ -226,6 +226,29 @@ def test_buildings_one_dong_null_gives_partial_then_one_default_ranking_for_all_
     assert dumps(strip_new_keys(only)) == dumps(strip_new_keys(default))
 
 
+def test_buildings_null_outside_the_per_dong_limit_still_decides_the_state(api):
+    fake = _building_fake()
+    inject(fake)
+    full = _buildings(api, fx.P1["weights"])
+    # 어떤 동의 꼴찌 좌표 건물 하나만 모른다(limit=1이면 목록에 나오지 않는다)
+    null_id = next(
+        d["buildings"][-1]["building_id"]
+        for d in full["data"]["dongs"]
+        if len(d["buildings"]) > 1 and d["buildings"][-1]["location"] is not None
+    )
+    fake.by_building[null_id] = value(None)
+    default = _buildings(api, DEFAULT_WEIGHTS, limit=1)
+
+    mixed = _buildings(api, MIXED, limit=1)
+    only = _buildings(api, {**ZERO, "safety": 100}, limit=1)
+
+    shown = {b["building_id"] for d in mixed["data"]["dongs"] for b in d["buildings"]}
+    assert null_id not in shown
+    assert mixed["meta"]["safety_ranking"] == "partial"
+    assert only["meta"]["safety_ranking"] == "fallback_partial"
+    assert dumps(strip_new_keys(only)) == dumps(strip_new_keys(default))
+
+
 def test_buildings_omitted_or_zero_safety_weight_ignores_known_values(api):
     inject(_building_fake())
     base = _buildings(api, fx.P1["weights"])
