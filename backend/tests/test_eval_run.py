@@ -111,6 +111,21 @@ def test_missing_engine_conversion_rate_stops_the_run(seeded_dsn, world, monkeyp
         run.evaluate(conn, world, [persona], SETTINGS)
 
 
+def test_line_dongs_takes_any_line_of_the_destination_station_not_all(world):
+    # 교대(GYO)는 2·3호선 환승역이다. 둘 중 어느 한 노선이라도 같으면 그 노선의 역이 폴리곤 안에
+    # 있는 동이 들어간다(2호선 신림·서울대입구·낙성대, 3호선 종로3가). 5호선 서대문은 빠진다.
+    # 두 노선을 모두 지나는 역만 본다면 교대 자신의 동 하나뿐이다.
+    # 폴리곤 밖의 역(사당·광화문 등)은 노선이 같아도 넣지 않는다.
+    assert run._line_dongs(world, "GYO") == {
+        "1162064500",  # 신림(2)
+        "1162059500",  # 서울대입구(2)
+        "1162058500",  # 낙성대(2)
+        "1165051000",  # 교대(2·3)
+        "1111061500",  # 종로3가(3·5)
+    }
+    assert run._line_dongs(world, "GHM") == {"1111061500", "1141056500"}  # 5호선
+
+
 def test_world_maps_stations_to_dongs_and_gus_to_neighbors(world):
     assert world.station_dong["SNU"] == ("1162059500", True)  # 청룡동 폴리곤 안
     assert world.station_dong["GN"][1] is False  # 어느 동 폴리곤에도 없다(가장 가까운 동만)

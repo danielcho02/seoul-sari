@@ -420,6 +420,23 @@ def test_b5_b6_order_in_budget_dongs_with_a_commute_by_rent_or_by_commute():
     assert rent_sorted(P, facts, {}) == [] and commute_sorted(P, facts, {}) == []
 
 
+def test_b6_breaks_commute_ties_by_rent_then_deposit_then_code():
+    # 통근이 같은 동들: 월세가 낮은 쪽이 먼저(보증금·코드가 더 앞서도). 월세도 같으면 보증금,
+    # 그것도 같으면 코드. 맨 앞(⑥ = 1위)이 이 순서의 첫 동이다.
+    facts = {
+        "z_cheap_rent": _facts("z_cheap_rent", rent=40, deposit=1000),
+        "b_dear_deposit": _facts("b_dear_deposit", rent=50, deposit=1000),
+        "c_low_deposit": _facts("c_low_deposit", rent=50, deposit=500),
+        "a_same_as_b": _facts("a_same_as_b", rent=50, deposit=1000),
+    }
+    minutes = dict.fromkeys(facts, 20.0)
+
+    ranked = commute_sorted(P, facts, minutes)
+
+    assert ranked == ["z_cheap_rent", "c_low_deposit", "a_same_as_b", "b_dear_deposit"]
+    assert ranked[0] == "z_cheap_rent"
+
+
 # ── 사전 등록 값 ─────────────────────────────────────────────
 
 

@@ -311,7 +311,7 @@ uv run python -m sari.eval.run --split heldout --seed <공개한 시드> --out .
 ```
 
 - `DATABASE_URL`, `SARI_COMMUTE_GRAPH`, `SARI_DONG_WALK`는 API와 같다. 연결은 읽기 전용이다.
-- `protocol.py`의 TODO가 하나라도 비어 있으면 조정용 실행도 멈춘다. 예산·목적지·통근 후보·전환율·운임이 실행 전에 고정돼야 하기 때문이다.
+- 시뮬레이션은 `protocol.settings()`가 `RONE_RATE_PCT`·`RONE_RATE_MONTH`·`BOK_BASE_RATE_PCT`·`MAX_COMMUTE_CHOICES`·`HELDOUT_SEED_SHA256`·`KPI1_MARGIN_MAN` 가운데 하나라도 비어 있으면(또는 형식이 틀리면) 조정용 실행도 멈춘다. 전환율·통근 후보·검증용 시드 해시·KPI 1 허용 폭이 실행 전에 고정돼야 하기 때문이다. 과제 목적지 역(`TASKS`의 `station`)과 `SATISFACTION_MIN`(X_s)은 시뮬레이션을 막지 않는다. 비어 있으면 보고서가 그 판정만 "보류"로 적는다.
 - 결과 보고(S8b)에는 검증용 출력 폴더를 그대로 붙이고, 조정용 실행 기록(시드, 바꾼 설정)을 적는다. 검증용을 돌린 뒤에는 `docs/eval/heldout-runs.tsv`를 커밋한다(2.2).
 
 ## 7. 실행 전 확인 — 팀이 정할 값

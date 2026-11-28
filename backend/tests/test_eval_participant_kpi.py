@@ -117,6 +117,17 @@ def test_k1_is_met_when_the_median_reduction_reaches_50_percent():
     assert _analyze(half)["decisions"]["k1_met"] is True  # 경계값 0.5는 충족
 
 
+@pytest.mark.parametrize(("service", "met"), [(5.01, False), (5.0, True)])
+def test_k1_median_reduction_of_0_499_misses_and_0_5_meets_the_target(service, met):
+    # 모든 참가자의 단축률이 같으면 중앙값도 그 값: 1 − 5.01 ÷ 10 = 0.499, 1 − 5 ÷ 10 = 0.5
+    people = tuple(dataclasses.replace(p, a_minutes=10.0, b_minutes=service) for p in PEOPLE)
+
+    k1 = _analyze(people)
+
+    assert k1["k1"]["reduction"]["median"] == pytest.approx(1 - service / 10)
+    assert k1["decisions"]["k1_met"] is met
+
+
 # ── K2 과제 성공률(#56 2·3행) ───────────────────────────────
 
 

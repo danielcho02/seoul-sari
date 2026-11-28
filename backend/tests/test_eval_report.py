@@ -261,6 +261,17 @@ def test_a_negative_value_rounded_to_zero_is_not_written_as_minus_zero(summary):
     assert "+0.0분 [+0.0, +1.0]" in render(s, None, synthetic=True)
 
 
+def test_target_numbers_in_the_no_participant_rows_come_from_protocol(summary, monkeypatch):
+    from sari.eval import report
+
+    monkeypatch.setattr(report, "K1_TARGET", 0.6)
+    monkeypatch.setattr(report, "K2_TARGET", 0.75)
+
+    text = render(summary, None, synthetic=True)
+
+    assert "중앙값 ≥ 60%" in text and "서비스 ≥ 75%이고" in text
+
+
 def test_missing_participants_are_reported_not_hidden(summary):
     text = render(summary, None, synthetic=True)
 

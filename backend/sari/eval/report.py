@@ -17,7 +17,7 @@ from typing import Any
 from sari.eval.baselines import AUX_BASELINES, BASELINES, LABELS
 from sari.eval.participant_kpi import MIN_GROUP
 from sari.eval.participants import ORDERS
-from sari.eval.protocol import MIN_PARTICIPANTS
+from sari.eval.protocol import K1_TARGET, K2_TARGET, MIN_PARTICIPANTS
 
 BANNER = "합성 데이터 예시 — 실제 결과 아님"
 TEAM_PLACEHOLDER = (
@@ -104,8 +104,8 @@ def _participant_rows(analysis: Mapping[str, Any] | None) -> list[list[str]]:
     if analysis is None:
         none = ["값 없음", _verdict(None)]
         return [
-            [K1_LABEL, "중앙값 ≥ 50%", *none],
-            [K2_LABEL, "서비스 ≥ 90%이고 기존 방식보다 높음", *none],
+            [K1_LABEL, f"중앙값 ≥ {K1_TARGET:.0%}", *none],
+            [K2_LABEL, f"서비스 ≥ {K2_TARGET:.0%}이고 기존 방식보다 높음", *none],
             ["만족도 (서비스 과제)", "평균 ≥ X_s", *none],
             ["SUS (K4 사용성)", "평균 ≥ X_sus", *none],
         ]
