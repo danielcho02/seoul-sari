@@ -347,6 +347,14 @@ def test_an_empty_result_with_a_chip_or_manual_recovery_parses():
     assert (manual.b_empty, manual.b_relax_path, manual.b_recovered) == (True, "manual", False)
 
 
+def test_an_empty_result_with_no_relaxation_attempt_parses_as_not_recovered():
+    row = _row(b_empty="1", b_relax_path="none", b_recovered="0")  # 시간 초과·포기
+
+    (person,) = parse_participants(_csv([row]))
+
+    assert (person.b_empty, person.b_relax_path, person.b_recovered) == (True, "none", False)
+
+
 @pytest.mark.parametrize(
     ("over", "column"),
     [
@@ -359,6 +367,8 @@ def test_an_empty_result_with_a_chip_or_manual_recovery_parses():
         ({"b_empty": "1", "b_relax_path": "chip"}, "b_recovered"),  # 회복 여부가 없다
         ({"b_empty": "1", "b_relax_path": "칩", "b_recovered": "1"}, "b_relax_path"),
         ({"b_empty": "1", "b_relax_path": "manual", "b_recovered": "2"}, "b_recovered"),
+        ({"b_empty": "1", "b_relax_path": "none", "b_recovered": "1"}, "b_recovered"),  # 안 넓혔다
+        ({"b_empty": "1", "b_relax_path": "", "b_recovered": "0"}, "b_relax_path"),  # 빈칸≠none
     ],
 )
 def test_k9_columns_must_agree_with_b_empty(over, column):

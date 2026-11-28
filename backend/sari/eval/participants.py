@@ -33,7 +33,7 @@ ORDERS = {
 }
 TOOLS = ("a", "b")  # 열 접두어: a = 도구 A(기존 방식), b = 도구 B(우리 서비스)
 SLOTS = tuple(range(1, N_CANDIDATES + 1))
-K9_PATHS = ("chip", "manual")  # 완화 칩으로 회복 / 칩 없이 '조건 바꾸기'로 직접 조정
+K9_PATHS = ("chip", "manual", "none")  # 칩 누름 / 직접 조정 / 시도 안 함(참가자 행동 기준)
 MAX_APPS = 10
 K9_COLUMNS = ("b_empty", "b_relax_path", "b_recovered")  # 우리 서비스(B) 과제만
 SUS_COLUMNS = tuple(f"sus_{i:02d}" for i in range(1, 11))
@@ -121,10 +121,10 @@ class Participant:
     commute_station: str | None
     commute_minutes: float | None  # 평소 편도 통근(자기 보고)
     commute_bus: bool
-    a_apps: int  # K3: 과제 중 쓴 앱·사이트 수(기존 방식은 설계상 2 이상)
+    a_apps: int  # K3: 과제 중 쓴 앱·사이트 수(1~MAX_APPS)
     b_apps: int
     b_empty: bool  # K9: 우리 서비스 과제에서 빈 결과 화면이 한 번이라도 떴나
-    b_relax_path: str | None  # "chip" | "manual", 빈 결과가 없었으면 None
+    b_relax_path: str | None  # "chip" | "manual" | "none", 빈 결과가 없었으면 None
     b_recovered: bool | None  # 조건을 넓힌 뒤 후보를 1곳 이상 얻었나, 빈 결과가 없었으면 None
 
 
@@ -281,7 +281,10 @@ def _parse_k9(row: _Row) -> tuple[bool, str | None, bool | None]:
     if not recovered:
         row._bad("b_recovered", "빈 결과가 있었으면(b_empty=1) 0 또는 1로 적는다")
         return True, None, None
-    return True, path if path in K9_PATHS else None, row.flag("b_recovered")
+    is_recovered = row.flag("b_recovered")
+    if path == "none" and is_recovered:  # 조건을 안 바꿨는데 후보를 얻을 수 없다
+        row._bad("b_recovered", "시도 안 함(none)이면 회복(1)일 수 없다. 0으로 적는다")
+    return True, path if path in K9_PATHS else None, is_recovered
 
 
 def _parse_row(row: _Row) -> Participant | None:

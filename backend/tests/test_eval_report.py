@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from sari.eval import protocol, run
+from sari.eval.participant_kpi import analyze
 from sari.eval.participants import COLUMNS, parse_participants, participant_rows
 from sari.eval.report import BANNER, render
 from sari.eval.synthetic import (
@@ -133,9 +134,9 @@ def test_participant_decisions_and_pending_thresholds(summary, analysis):
     assert "X_s" in text.split("## 5. 계획서와 달라진 점")[1]  # 미정 기준값은 변경점으로 올린다
 
 
-def _k9(n_empty, recovered, chip=(0, 0)):
-    """by_path는 chip=(n, 회복 수)이고 나머지는 직접 조정이다."""
-    manual = (n_empty - chip[0], recovered - chip[1])
+def _k9(n_empty, recovered, chip=(0, 0), none=(0, 0)):
+    """by_path는 chip·none=(n, 회복 수)이고 나머지는 직접 조정이다."""
+    manual = (n_empty - chip[0] - none[0], recovered - chip[1] - none[1])
     return {
         "n_empty": n_empty,
         "n_recovered": recovered,
@@ -143,6 +144,7 @@ def _k9(n_empty, recovered, chip=(0, 0)):
         "by_path": {
             "chip": {"n": chip[0], "recovered": chip[1]},
             "manual": {"n": manual[0], "recovered": manual[1]},
+            "none": {"n": none[0], "recovered": none[1]},
         },
     }
 
@@ -165,8 +167,13 @@ def test_k3_row_shows_both_medians_and_the_service_share_with_one_app(summary, a
     ("k9", "met", "verdict", "cell"),
     [
         (_k9(0, 0), None, "측정 불가", "k/n 없음"),
-        (_k9(3, 3, chip=(2, 2)), None, "보류 (빈 결과 3건)", "3/3 (칩 2/2·직접 1/1)"),
-        (_k9(5, 4), True, "충족", "4/5"),
+        (
+            _k9(3, 3, chip=(2, 2)),
+            None,
+            "보류 (빈 결과 3건)",
+            "3/3 (칩 2/2·직접 1/1·시도 안 함 0/0)",
+        ),
+        (_k9(5, 4, none=(1, 0)), True, "충족", "4/5 (칩 0/0·직접 4/4·시도 안 함 0/1)"),
         (_k9(5, 3), False, "미충족", "3/5"),
     ],
 )
@@ -198,15 +205,35 @@ def test_k9_under_the_planned_participant_count_says_so(summary, analysis):
 
 def test_k3_k9_section_reports_the_path_split_and_the_caveats(summary, analysis):
     a = copy.deepcopy(analysis)
-    a["k9"], a["decisions"]["k9_met"] = _k9(6, 5, chip=(4, 4)), True
+    a["k9"], a["decisions"]["k9_met"] = _k9(6, 5, chip=(4, 4), none=(1, 0)), True
 
     section = render(summary, a, synthetic=True).split("### 3.5")[1].split("## 4.")[0]
 
-    assert "칩 4건 중 4건" in section and "직접 조정 2건 중 1건" in section
+    assert (
+        "칩 4건 중 4건" in section
+        and "직접 조정 1건 중 1건" in section
+        and "시도 안 함 1건" in section
+    )
     assert "비교가 없다" in section  # 서비스에만 있는 지표
     assert "구조적으로" in section  # 칩은 후보가 늘 때만 뜬다
     assert "K2 성공이 아니다" in section
-    assert "설계상" in section  # 기존 방식의 앱 수는 2 이상
+    assert (
+        "안내받으므로" in section
+    )  # 기존 방식은 두 도구를 안내받는다(앱 수 하한을 단정하지 않는다)
+
+
+def test_the_report_does_not_claim_the_old_way_always_uses_two_apps(summary):
+    # a_apps=1도 원자료로 허용되므로, 기존 방식 중앙값이 1인 실제 분석으로 렌더링한다
+    people = tuple(dataclasses.replace(p, a_apps=1) for p in synthetic_participants(3))
+    a = analyze(
+        people, {}, validity=None, valid_dongs=None, n_boot=10, seed=1,
+        satisfaction_min=None, sus_min=None,
+    )  # fmt: skip
+
+    text = render(summary, a, synthetic=True)
+
+    assert a["k3"]["a_median"] == 1.0
+    assert "2 이상" not in text and "설계상" not in text
 
 
 def test_k3_k9_rows_without_participants_are_unavailable(summary):
