@@ -35,7 +35,8 @@ from sari.recommend import (
     UNKNOWN_PERCENTILE,
     Fallback,
     fmt_num,
-    weighted_score,
+    safety_weighted_score,
+    sort_by_score,
 )
 
 Basis = Literal["building", "dong"]
@@ -153,6 +154,7 @@ class Candidate:
     basis: Basis  # 통근·역 거리 기준
     scores: Scores | None
     score_basis: Basis  # 교통·생활편의 점수 기준
+    safety_score: float | None = None  # S10b 순위용 원점수(좌표 건물은 건물 값, 나머지는 동 값)
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,7 @@ class RankedBuilding:
     candidate: Candidate
     breakdown: dict[str, float | None]
     score: float
+    safety: float | None = None  # 안심 백분위. breakdown과 따로 둔다
 
 
 # ── 순수 함수 ──────────────────────────────────────────────
@@ -233,9 +236,15 @@ def pooled_percentiles(keys: Sequence[str], values: Sequence[float | None]) -> l
 
 
 def rank_buildings(
-    candidates: Sequence[Candidate], weights: Mapping[str, float], rate_pct: float | None
+    candidates: Sequence[Candidate],
+    weights: Mapping[str, float],
+    rate_pct: float | None,
+    safety_weight: float = 0.0,
 ) -> list[RankedBuilding]:
-    """모든 대상 동의 후보 건물 안 백분위를 가중합한다. 같은 점수는 건물 키 순."""
+    """모든 대상 동의 후보 건물 안 백분위를 가중합한다. 같은 점수는 건물 키 순.
+
+    safety_weight는 S10b 안심 중요도다(0이면 기존). 안심 백분위도 (건물 키, 값) 중복 없이 센다.
+    """
     if not candidates:
         return []
     keys = [c.row.key for c in candidates]
@@ -247,11 +256,13 @@ def rank_buildings(
     amenity = pooled_percentiles(
         keys, [None if c.scores is None else c.scores.amenity_score for c in candidates]
     )
+    safety = pooled_percentiles(keys, [c.safety_score for c in candidates])
     ranked = []
-    for c, a, b, s, m in zip(candidates, cost, commute, station, amenity, strict=True):
+    for c, a, b, s, m, p in zip(candidates, cost, commute, station, amenity, safety, strict=True):
         breakdown: dict[str, float | None] = {"cost": a, "commute": b, "station": s, "amenity": m}
-        ranked.append(RankedBuilding(c, breakdown, weighted_score(breakdown, weights)))
-    return sorted(ranked, key=lambda r: (-r.score, r.candidate.row.key))
+        score = safety_weighted_score(breakdown, p, weights, safety_weight)
+        ranked.append(RankedBuilding(c, breakdown, score, p))
+    return sort_by_score(ranked, lambda r: r.candidate.row.key)
 
 
 def shown_step(
