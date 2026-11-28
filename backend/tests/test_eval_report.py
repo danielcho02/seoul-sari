@@ -165,7 +165,7 @@ def test_k3_row_shows_both_medians_and_the_service_share_with_one_app(summary, a
     ("k9", "met", "verdict", "cell"),
     [
         (_k9(0, 0), None, "측정 불가", "k/n 없음"),
-        (_k9(3, 3), None, "보류 (n=3)", "3/3"),
+        (_k9(3, 3, chip=(2, 2)), None, "보류 (빈 결과 3건)", "3/3 (칩 2/2·직접 1/1)"),
         (_k9(5, 4), True, "충족", "4/5"),
         (_k9(5, 3), False, "미충족", "3/5"),
     ],
@@ -178,8 +178,10 @@ def test_k9_row_shows_k_of_n_and_withholds_the_verdict_under_five(
 
     row = _verdict_row(render(summary, a, synthetic=True), "K9")
 
+    cells = row.strip("| ").split(" | ")
     assert cell in row and "≥ 80%" in row
-    assert row.strip("| ").split(" | ")[-1] == verdict
+    assert cells[-1] == verdict
+    assert ("%" in cells[2]) == (met is not None)  # 판정이 없으면 비율을 싣지 않는다
 
 
 def test_k9_under_the_planned_participant_count_says_so(summary, analysis):

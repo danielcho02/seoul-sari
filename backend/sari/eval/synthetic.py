@@ -104,7 +104,9 @@ def _task_run(
 
 def _k3_k9(rng: random.Random) -> dict[str, Any]:
     """K3 앱 수와 K9 빈 결과 회복 필드. 기존 값이 달라지지 않게 따로 만든 난수로 뽑는다."""
-    empty = rng.random() < 0.75  # 예시에서 K9 판정이 보이게 빈 결과를 자주 겪게 한다
+    empty = (
+        rng.random() < 0.75
+    )  # 빈 결과를 자주 겪게 한다(예시는 8명 중 3건이라 분모 5건 미만 "보류" 경로를 보인다)
     path = rng.choice(("chip", "chip", "manual")) if empty else None
     return {
         "a_apps": rng.randint(2, 4),
