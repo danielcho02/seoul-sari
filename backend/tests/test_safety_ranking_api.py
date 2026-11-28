@@ -1,0 +1,261 @@
+"""S10b 순위 규칙(#93)을 두 API 응답으로 본다: 안심 값이 있을 때의 상태·점수·정렬·표시 값.
+
+S10a 자료가 아직 없어 실제 값은 모두 NULL이다. 값은 주입 지점(SafetySource)을 가짜로 바꿔 끼워
+만든다. 서버·DB 픽스처는 test_safety_contract.py와 같은 것을 쓴다. 순수 규칙은 test_safety_rank.py.
+"""
+
+import copy
+
+import pytest
+import s4_fixtures as fx
+import s6b_fixtures as bx
+import test_safety_contract as base
+from s10b_cases import AREAS_URL, BUILDINGS_URL, DONGS
+from test_safety_contract import ZERO, dumps, strip_new_keys
+
+from sari.api.main import app
+from sari.api.safety_ranking import DEFAULT_WEIGHTS
+from sari.api.safety_source import UNKNOWN, SafetySource, SafetyValue, get_safety_source
+
+DONGS_P1 = DONGS["P1"]
+MIXED = {**fx.P1["weights"], "safety": 40}
+seeded_dsn, api = base.seeded_dsn, base.api  # 같은 픽스처를 이 모듈에서도 쓴다
+
+
+class FakeSafety(SafetySource):
+    """S10a 자리에 끼우는 가짜 자료. 동 코드·건물 키 → 값. 없는 키는 모른다."""
+
+    def __init__(self, dongs=None, buildings=None):
+        self.by_dong, self.by_building = dongs or {}, buildings or {}
+
+    def dongs(self, codes):
+        return {c: self.by_dong.get(c, UNKNOWN) for c in codes}
+
+    def buildings(self, keys):
+        return {k: self.by_building[k] for k in keys if k in self.by_building}
+
+
+def value(score, cctv=None, bell=None):
+    band = (
+        None if score is None else ("high" if score >= 67 else "medium" if score >= 33 else "low")
+    )
+    return SafetyValue(score, band, cctv, bell)
+
+
+def inject(fake: SafetySource) -> None:
+    app.dependency_overrides[get_safety_source] = lambda: fake  # api 픽스처가 끝에 비운다
+
+
+# ── 지역 추천 ──────────────────────────────────────────────
+
+
+def _areas(api, weights, **kw) -> dict:
+    res = api.post(AREAS_URL, json={**copy.deepcopy(fx.P1), "limit": 20, "weights": weights, **kw})
+    assert res.status_code == 200
+    return res.json()
+
+
+def _codes(api) -> list[str]:
+    """P1의 하드 필터 통과 동 전체(기존 순위 순서). limit에 잘리지 않는다."""
+    res = _areas(api, fx.P1["weights"])
+    assert res["meta"]["candidates"] == len(res["data"]["areas"]) >= 5
+    return [a["adm_cd10"] for a in res["data"]["areas"]]
+
+
+def _by_code(res) -> dict[str, dict]:
+    return {a["adm_cd10"]: a for a in res["data"]["areas"]}
+
+
+def test_areas_safety_only_sorts_by_safety_and_counts_zero(api):
+    codes = _codes(api)
+    inject(FakeSafety({c: value(i, cctv=i, bell=0) for i, c in enumerate(codes)}))  # 0점도 유효
+
+    res = _areas(api, {**ZERO, "safety": 100})
+
+    areas = res["data"]["areas"]
+    assert res["meta"]["safety_ranking"] == "applied"
+    assert [a["adm_cd10"] for a in areas] == codes[::-1]
+    assert areas[-1]["breakdown"]["safety"] == round(50 / len(codes), 1) > 0  # 0점도 백분위가 있다
+    assert [a["score"] for a in areas] == [a["breakdown"]["safety"] for a in areas]
+
+
+def test_areas_mixed_weights_partial_renormalises_only_null_dongs(api):
+    codes = _codes(api)
+    nulls = set(codes[::2])
+    inject(FakeSafety({c: value(None if c in nulls else 10 * i) for i, c in enumerate(codes)}))
+    old = _by_code(_areas(api, fx.P1["weights"]))
+
+    res = _areas(api, MIXED)
+
+    assert res["meta"]["safety_ranking"] == "partial"
+    for code, a in _by_code(res).items():
+        b = a["breakdown"]
+        if code in nulls:  # 네 중요도만 합 100으로 다시 나눈 점수 = 안심 없이 요청한 점수
+            assert b["safety"] is None
+            assert a["score"] == old[code]["score"]
+        else:  # 다섯 중요도(모르는 교통·생활편의는 50)
+            four = {f: 50 if b[f] is None else b[f] for f in fx.P1["weights"]}
+            total = sum(w * four[f] for f, w in fx.P1["weights"].items()) + 40 * b["safety"]
+            assert a["score"] == pytest.approx(total / 140, abs=0.1)
+
+
+def test_areas_safety_only_with_one_null_uses_default_weights_for_the_whole_list(api):
+    codes = _codes(api)
+    inject(FakeSafety({c: value(None if i == 0 else i) for i, c in enumerate(codes)}))
+    default = _areas(api, DEFAULT_WEIGHTS)
+
+    res = _areas(api, {**ZERO, "safety": 100})
+
+    assert res["meta"]["safety_ranking"] == "fallback_partial"
+    assert dumps(strip_new_keys(res)) == dumps(strip_new_keys(default))
+    assert sum(a["breakdown"]["safety"] is None for a in res["data"]["areas"]) == 1
+
+
+def test_areas_null_outside_the_limit_still_decides_the_state(api):
+    codes = _codes(api)  # 기존 순위의 꼴찌만 모른다
+    inject(FakeSafety({c: value(None if c == codes[-1] else 50 + i) for i, c in enumerate(codes)}))
+    default = _areas(api, DEFAULT_WEIGHTS, limit=1)
+
+    only = _areas(api, {**ZERO, "safety": 100}, limit=1)
+    mixed = _areas(api, MIXED, limit=1)
+
+    assert only["meta"]["safety_ranking"] == "fallback_partial"
+    assert dumps(strip_new_keys(only)) == dumps(strip_new_keys(default))
+    assert mixed["meta"]["safety_ranking"] == "partial"
+    assert mixed["meta"]["candidates"] == len(codes) and len(mixed["data"]["areas"]) == 1
+
+
+def test_areas_display_values_do_not_depend_on_the_safety_weight(api):
+    codes = _codes(api)
+    inject(FakeSafety({c: value(None if i == 1 else 20 * i, cctv=i) for i, c in enumerate(codes)}))
+
+    results = [
+        _areas(api, {**fx.P1["weights"], **extra}) for extra in ({}, {"safety": 0}, {"safety": 40})
+    ]
+
+    shown = [{c: a["safety"] for c, a in _by_code(r).items()} for r in results]
+    assert shown[0] == shown[1] == shown[2]
+    assert shown[0][codes[1]] == {"band": None, "cctv_count": 1, "bell_count": None}
+    assert shown[0][codes[2]] == {"band": "medium", "cctv_count": 2, "bell_count": None}
+    assert len({r["meta"]["scores_missing"] for r in results}) == 1  # 안심 NULL은 세지 않는다
+    # 안심 중요도 생략·0이면 값이 있어도 점수·순서가 그대로이고 상태 필드가 없다
+    assert dumps(strip_new_keys(results[0])) == dumps(strip_new_keys(results[1]))
+    assert all("safety_ranking" not in r["meta"] for r in results[:2])
+
+
+# ── 건물 추천 ──────────────────────────────────────────────
+
+
+def _buildings(api, weights, **kw) -> dict:
+    payload = {**copy.deepcopy(fx.P1), "adm_cd10s": DONGS_P1, "limit": 20, "weights": weights, **kw}
+    res = api.post(BUILDINGS_URL, json=payload)
+    assert res.status_code == 200
+    return res.json()
+
+
+def _building_fake(null_dong=None) -> FakeSafety:
+    """좌표 건물은 건물 값(키마다 다름), 나머지는 동 값. null_dong의 동 값만 모른다."""
+    dongs = {c: value(None if c == null_dong else 30 + 20 * i) for i, c in enumerate(DONGS_P1)}
+    buildings = {
+        b.key: value(1 + (i * 7) % 90, cctv=i, bell=1)
+        for i, b in enumerate(bx.BUILDINGS)
+        if b.point is not None
+    }
+    return FakeSafety(dongs, buildings)
+
+
+def test_buildings_safety_only_sorts_each_dong_by_its_raw_value_and_shows_basis(api):
+    fake = _building_fake()
+    inject(fake)
+
+    res = _buildings(api, {**ZERO, "safety": 100})
+
+    assert res["meta"]["safety_ranking"] == "applied"
+    seen = set()
+    for dong in res["data"]["dongs"]:
+        raw = {}
+        for b in dong["buildings"]:
+            by_building = b["location"] is not None  # 저장된 좌표가 있는 아파트만 건물 기준
+            src = (
+                fake.by_building[b["building_id"]]
+                if by_building
+                else fake.by_dong[dong["adm_cd10"]]
+            )
+            assert b["safety"] == {
+                "band": src.band, "cctv_count": src.cctv_count, "bell_count": src.bell_count,
+                "basis": "building" if by_building else "dong",
+            }  # fmt: skip
+            raw[b["building_id"]] = src.score
+            seen.add(by_building)
+        assert [b["building_id"] for b in dong["buildings"]] == sorted(
+            raw, key=lambda k: (-raw[k], k)
+        )
+        assert [b["score"] for b in dong["buildings"]] == [
+            b["breakdown"]["safety"] for b in dong["buildings"]
+        ]
+    assert seen == {True, False}
+
+
+@pytest.mark.parametrize("null_dong", DONGS_P1)
+def test_buildings_one_dong_null_gives_partial_then_one_default_ranking_for_all_dongs(
+    api, null_dong
+):
+    inject(_building_fake(null_dong))
+    old = {
+        d["adm_cd10"]: d["buildings"] for d in _buildings(api, fx.P1["weights"])["data"]["dongs"]
+    }
+    default = _buildings(api, DEFAULT_WEIGHTS)
+
+    mixed = _buildings(api, MIXED)
+    only = _buildings(api, {**ZERO, "safety": 100})
+
+    assert mixed["meta"]["safety_ranking"] == "partial"
+    nulls = known = 0
+    for dong in mixed["data"]["dongs"]:
+        for b in dong["buildings"]:
+            if b["breakdown"]["safety"] is None:  # 그 후보만 네 중요도 재정규화 = 안심 없는 점수
+                before = next(
+                    o for o in old[dong["adm_cd10"]] if o["building_id"] == b["building_id"]
+                )
+                assert b["score"] == before["score"]
+                nulls += 1
+            else:
+                known += 1
+    assert nulls and known  # 한 동만 모르니 값이 있는 후보도 있다
+    assert only["meta"]["safety_ranking"] == "fallback_partial"  # 모든 대상 동에 같은 선택
+    assert dumps(strip_new_keys(only)) == dumps(strip_new_keys(default))
+
+
+def test_buildings_null_outside_the_per_dong_limit_still_decides_the_state(api):
+    fake = _building_fake()
+    inject(fake)
+    full = _buildings(api, fx.P1["weights"])
+    # 어떤 동의 꼴찌 좌표 건물 하나만 모른다(limit=1이면 목록에 나오지 않는다)
+    null_id = next(
+        d["buildings"][-1]["building_id"]
+        for d in full["data"]["dongs"]
+        if len(d["buildings"]) > 1 and d["buildings"][-1]["location"] is not None
+    )
+    fake.by_building[null_id] = value(None)
+    default = _buildings(api, DEFAULT_WEIGHTS, limit=1)
+
+    mixed = _buildings(api, MIXED, limit=1)
+    only = _buildings(api, {**ZERO, "safety": 100}, limit=1)
+
+    shown = {b["building_id"] for d in mixed["data"]["dongs"] for b in d["buildings"]}
+    assert null_id not in shown
+    assert mixed["meta"]["safety_ranking"] == "partial"
+    assert only["meta"]["safety_ranking"] == "fallback_partial"
+    assert dumps(strip_new_keys(only)) == dumps(strip_new_keys(default))
+
+
+def test_buildings_omitted_or_zero_safety_weight_ignores_known_values(api):
+    inject(_building_fake())
+    base = _buildings(api, fx.P1["weights"])
+
+    zero = _buildings(api, {**fx.P1["weights"], "safety": 0})
+
+    assert dumps(zero) == dumps(base)
+    assert "safety_ranking" not in base["meta"]
+    shown = [b["safety"] for d in base["data"]["dongs"] for b in d["buildings"]]
+    assert all(s["band"] is not None for s in shown)  # 표시용 값은 중요도와 무관하게 늘 나온다

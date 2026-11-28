@@ -8,11 +8,11 @@ D5=A: 순위는 가중합이고 이유 문장은 계산된 수치만 넣은 템�
 """
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Literal, Protocol
 
 import psycopg
 
@@ -30,6 +30,9 @@ FACTORS = ("cost", "commute", "station", "amenity")
 MIN_BUDGET_SHARE = 0.2  # 예산 안 거래 비율 하한(plan S4 설정값)
 # 모르는 점수는 총점에서 후보 안 중간 백분위로 본다(좋다고도 나쁘다고도 하지 않는다).
 UNKNOWN_PERCENTILE = 50.0
+SCORE_TIE_TOL = (
+    1e-9  # 점수 동률 허용 오차(상대). float 오차(~1e-14)보다 크고 백분위 단위(100/2n)보다 훨씬 작다
+)
 CONVERSION_STALE_MONTHS = 3  # 전환율이 월세 통계 기간 끝보다 이만큼 넘게 오래되면 stale
 CONNECT_TIMEOUT_S = 3
 # 서울 1년치 계약을 훑는 쿼리가 느려져도 Lambda 제한(15초) 전에 503으로 끝낸다.
@@ -42,6 +45,11 @@ HOUSING_TYPES = {
 }
 # R-ONE 전환율 규모 구간(30㎡ 기준)을 면적 구간(33㎡ 기준)에 가장 가까운 것으로 맞춘다.
 SIZE_BAND = {"le33": "le30", "33to60": "30to60", "gt60": "gt60"}
+
+
+class _Scored(Protocol):
+    @property
+    def score(self) -> float: ...
 
 
 @dataclass(frozen=True)
@@ -92,6 +100,7 @@ class Candidate:
     facts: AreaFacts
     rent: RentFacts
     commute: CommuteResult
+    safety_score: float | None = None  # S10b 순위용 원점수(안심 백분위의 재료). None = 모름
 
 
 @dataclass(frozen=True)
@@ -99,6 +108,7 @@ class Ranked:
     candidate: Candidate
     breakdown: dict[str, float | None]  # None = 그 항목 점수를 모른다
     score: float
+    safety: float | None = None  # 안심 백분위(후보 안 값이 있는 후보끼리). breakdown과 따로 둔다
 
 
 # ── 순수 함수 ──────────────────────────────────────────────
@@ -165,17 +175,40 @@ def _factor_percentiles(candidates: Sequence[Candidate]) -> list[dict[str, float
     ]
 
 
-def rank(candidates: Sequence[Candidate], weights: Mapping[str, float]) -> list[Ranked]:
+def sort_by_score[T: _Scored](items: Sequence[T], code: Callable[[T], str]) -> list[T]:
+    """점수 내림차순, 동률이면 code 오름차순(plan 순위 규칙, 지역은 행정동·건물은 건물 키).
+
+    수학적으로 같은 총점도 요인 조합에 따라 float 오차가 달라 (-score, code)로는 코드 순이 깨진다.
+    반올림은 격자 경계에서 같은 값을 가르므로, 앞 항목과 SCORE_TIE_TOL 안이면 같은 묶음으로 본다.
+    shortcut: 요인마다 백분위 분모가 다르면(결측) 후보 ~2000개에서 1e-8 차이의 다른 점수도 묶일 수
+    있다. 응답은 소수 한 자리라 화면 순서와는 맞는다. 정확해야 하면 Fraction 키로 바꾼다.
+    """
+    ordered = sorted(items, key=lambda r: -r.score)
+    groups: list[list[T]] = []
+    for item in ordered:
+        if groups and groups[-1][-1].score - item.score <= SCORE_TIE_TOL * max(
+            1.0, abs(item.score)
+        ):
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+    return [item for g in groups for item in sorted(g, key=code)]
+
+
+def rank(
+    candidates: Sequence[Candidate], weights: Mapping[str, float], safety_weight: float = 0.0
+) -> list[Ranked]:
     """Σ 중요도 × 백분위 / Σ 중요도(전체 합)로 정렬한다. 같은 점수는 행정동 코드 순.
 
     모르는 점수는 UNKNOWN_PERCENTILE로 넣는다. 분모를 동마다 다시 나누면 모르는 동이 중요도에
-    따라 1위와 꼴찌를 오간다(santa 2차 리뷰).
+    따라 1위와 꼴찌를 오간다(santa 2차 리뷰). safety_weight는 S10b 안심 중요도다(0이면 기존).
     """
+    safety = known_percentiles([c.safety_score for c in candidates])
     ranked = [
-        Ranked(c, b, weighted_score(b, weights))
-        for c, b in zip(candidates, _factor_percentiles(candidates), strict=True)
+        Ranked(c, b, safety_weighted_score(b, s, weights, safety_weight), s)
+        for c, b, s in zip(candidates, _factor_percentiles(candidates), safety, strict=True)
     ]
-    return sorted(ranked, key=lambda r: (-r.score, r.candidate.facts.adm_cd10))
+    return sort_by_score(ranked, lambda r: r.candidate.facts.adm_cd10)
 
 
 def weighted_score(breakdown: Mapping[str, float | None], weights: Mapping[str, float]) -> float:
@@ -185,6 +218,24 @@ def weighted_score(breakdown: Mapping[str, float | None], weights: Mapping[str, 
         raise ValueError("중요도 합이 0이다")
     used = {f: UNKNOWN_PERCENTILE if (v := breakdown[f]) is None else v for f in FACTORS}
     return sum(weights[f] * used[f] for f in FACTORS) / total
+
+
+def safety_weighted_score(
+    breakdown: Mapping[str, float | None],
+    safety: float | None,
+    weights: Mapping[str, float],
+    safety_weight: float,
+) -> float:
+    """S10b: 안심 백분위가 있고 안심 중요도가 양수면 다섯 항목 가중합, 아니면 기존 네 항목.
+
+    안심 값이 없는 후보의 네 항목 합은 weighted_score가 그 후보의 네 중요도만으로 나눈다(합 100
+    재정규화와 같다). 네 중요도가 모두 0이어도 안심 값이 있으면 안심 백분위가 곧 점수다.
+    """
+    if safety is None or safety_weight <= 0:
+        return weighted_score(breakdown, weights)
+    used = {f: UNKNOWN_PERCENTILE if (v := breakdown[f]) is None else v for f in FACTORS}
+    total = sum(weights[f] for f in FACTORS) + safety_weight
+    return (sum(weights[f] * used[f] for f in FACTORS) + safety_weight * safety) / total
 
 
 def fmt_num(value: float) -> str:
