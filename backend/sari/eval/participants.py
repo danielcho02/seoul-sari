@@ -11,6 +11,9 @@
 과제의 끝은 후보 동네 3곳이고 시간 제한은 15분이다(#56). 도구마다 시간, 완료 여부(15분 안에 3곳을
 다 골랐나), 후보 3칸(구·행정동, 참가자 판정)을 적는다. 못 고른 칸은 비운다. 후보가 유효한지
 (예산·통근)는 판정 스크립트가 보고서를 만들 때 정하고 원자료에는 적지 않는다(#56 2행).
+
+K3(사용한 앱 수)는 도구마다 `{a,b}_apps`(1~10), K9(빈 결과 회복)는 우리 서비스 과제에만
+`b_empty`·`b_relax_path`·`b_recovered`를 적는다(계획서 3.2, #57 council 결정).
 """
 
 import csv
@@ -30,6 +33,9 @@ ORDERS = {
 }
 TOOLS = ("a", "b")  # 열 접두어: a = 도구 A(기존 방식), b = 도구 B(우리 서비스)
 SLOTS = tuple(range(1, N_CANDIDATES + 1))
+K9_PATHS = ("chip", "manual", "none")  # 칩 누름 / 직접 조정 / 시도 안 함(참가자 행동 기준)
+MAX_APPS = 10
+K9_COLUMNS = ("b_empty", "b_relax_path", "b_recovered")  # 우리 서비스(B) 과제만
 SUS_COLUMNS = tuple(f"sus_{i:02d}" for i in range(1, 11))
 HOME_COLUMNS = ("home_gu", "home_dong", "commute_station", "commute_minutes", "commute_bus")
 
@@ -41,6 +47,7 @@ def _tool_columns(t: str) -> tuple[str, ...]:
         # 후보 칸마다 구·행정동 이름과 참가자 판정(예산·통근 조건을 모두 맞는다고 보나, 1/0)
         *(f"{t}_cand{i}_{part}" for i in SLOTS for part in ("gu", "dong", "self")),
         f"{t}_satisfaction",  # 1~5
+        f"{t}_apps",  # K3: 과제 중 쓴 앱·사이트 수(1~10, 진행자가 관찰해 센다)
     )
 
 
@@ -49,6 +56,7 @@ COLUMNS = (
     "order",
     *_tool_columns("a"),
     *_tool_columns("b"),
+    *K9_COLUMNS,
     *SUS_COLUMNS,  # 우리 서비스 과제 뒤 SUS 10문항(1~5)
     *HOME_COLUMNS,  # 지금 사는 집(모두 비우거나 모두 채운다)
 )
@@ -113,6 +121,11 @@ class Participant:
     commute_station: str | None
     commute_minutes: float | None  # 평소 편도 통근(자기 보고)
     commute_bus: bool
+    a_apps: int  # K3: 과제 중 쓴 앱·사이트 수(1~MAX_APPS)
+    b_apps: int
+    b_empty: bool  # K9: 우리 서비스 과제에서 빈 결과 화면이 한 번이라도 떴나
+    b_relax_path: str | None  # "chip" | "manual" | "none", 빈 결과가 없었으면 None
+    b_recovered: bool | None  # 조건을 넓힌 뒤 후보를 1곳 이상 얻었나, 빈 결과가 없었으면 None
 
 
 def expected_order(participant_id: str) -> int:
@@ -215,11 +228,11 @@ class _Row:
         return value
 
 
-Tool = tuple[float, bool, tuple[Candidate | None, ...], tuple[bool | None, ...], int]
+Tool = tuple[float, bool, tuple[Candidate | None, ...], tuple[bool | None, ...], int, int]
 
 
 def _parse_tool(row: _Row, t: str) -> Tool:
-    """도구 하나의 과제 기록: 시간, 완료 여부, 후보 칸, 참가자 판정, 만족도."""
+    """도구 하나의 과제 기록: 시간, 완료 여부, 후보 칸, 참가자 판정, 만족도, 사용한 앱 수."""
     minutes = row.minutes(f"{t}_minutes", TASK_LIMIT_MIN)
     completed = row.flag(f"{t}_completed")
     candidates: list[Candidate | None] = []
@@ -247,7 +260,31 @@ def _parse_tool(row: _Row, t: str) -> Tool:
     if not completed and minutes != TASK_LIMIT_MIN:
         row._bad(f"{t}_minutes", f"미완료(0)면 시간 제한 {TASK_LIMIT_MIN:g}분으로 적는다")
     satisfaction = row.integer(f"{t}_satisfaction", 1, 5)
-    return minutes, completed, tuple(candidates), tuple(judged), satisfaction
+    apps = row.integer(f"{t}_apps", 1, MAX_APPS)
+    return minutes, completed, tuple(candidates), tuple(judged), satisfaction, apps
+
+
+def _parse_k9(row: _Row) -> tuple[bool, str | None, bool | None]:
+    """K9 세 칸: 빈 결과가 없었으면(0) 경로·회복 여부는 비우고, 있었으면(1) 둘 다 적는다."""
+    before = len(row.problems)
+    empty = row.flag("b_empty")
+    if len(row.problems) > before:  # b_empty가 틀렸으면 뒤 칸 검사는 하지 않는다(오류 하나만)
+        return False, None, None
+    path, recovered = row.text("b_relax_path"), row.text("b_recovered")
+    if not empty:
+        for column, value in (("b_relax_path", path), ("b_recovered", recovered)):
+            if value:
+                row._bad(column, "빈 결과가 없었으면(b_empty=0) 비운다")
+        return False, None, None
+    if path not in K9_PATHS:  # 잘못 적은 값은 되풀이하지 않는다
+        row._bad("b_relax_path", f"빈 결과가 있었으면(b_empty=1) {' 또는 '.join(K9_PATHS)}")
+    if not recovered:
+        row._bad("b_recovered", "빈 결과가 있었으면(b_empty=1) 0 또는 1로 적는다")
+        return True, None, None
+    is_recovered = row.flag("b_recovered")
+    if path == "none" and is_recovered:  # 조건을 안 바꿨는데 후보를 얻을 수 없다
+        row._bad("b_recovered", "시도 안 함(none)이면 회복(1)일 수 없다. 0으로 적는다")
+    return True, path if path in K9_PATHS else None, is_recovered
 
 
 def _parse_row(row: _Row) -> Participant | None:
@@ -268,8 +305,9 @@ def _parse_row(row: _Row) -> Participant | None:
     has_home = all(home_filled)
     if any(home_filled) and not has_home:
         row._bad("home_*", f"{', '.join(HOME_COLUMNS)}는 함께 채우거나 함께 비운다")
-    a_minutes, a_completed, a_candidates, a_self, a_satisfaction = _parse_tool(row, "a")
-    b_minutes, b_completed, b_candidates, b_self, b_satisfaction = _parse_tool(row, "b")
+    a_minutes, a_completed, a_candidates, a_self, a_satisfaction, a_apps = _parse_tool(row, "a")
+    b_minutes, b_completed, b_candidates, b_self, b_satisfaction, b_apps = _parse_tool(row, "b")
+    b_empty, b_relax_path, b_recovered = _parse_k9(row)
     p = Participant(
         id=pid,
         order=order,
@@ -289,6 +327,11 @@ def _parse_row(row: _Row) -> Participant | None:
         commute_station=row.name("commute_station", None, "역 이름") if has_home else None,
         commute_minutes=row.minutes("commute_minutes") if has_home else None,
         commute_bus=row.flag("commute_bus") if has_home else False,
+        a_apps=a_apps,
+        b_apps=b_apps,
+        b_empty=b_empty,
+        b_relax_path=b_relax_path,
+        b_recovered=b_recovered,
     )
     return None if len(row.problems) > before else p
 
@@ -338,7 +381,11 @@ def participant_rows(people: Sequence[Participant]) -> list[list[str]]:
         cells = [num(getattr(p, f"{t}_minutes")), str(int(getattr(p, f"{t}_completed")))]
         for c, j in zip(getattr(p, f"{t}_candidates"), getattr(p, f"{t}_self"), strict=True):
             cells += ["", "", ""] if c is None or j is None else [*c, str(int(j))]
-        return [*cells, str(getattr(p, f"{t}_satisfaction"))]
+        return [*cells, str(getattr(p, f"{t}_satisfaction")), str(getattr(p, f"{t}_apps"))]
+
+    def k9(p: Participant) -> list[str]:
+        recovered = "" if p.b_recovered is None else str(int(p.b_recovered))
+        return [str(int(p.b_empty)), p.b_relax_path or "", recovered]
 
     rows = []
     for p in people:
@@ -349,6 +396,14 @@ def participant_rows(people: Sequence[Participant]) -> list[list[str]]:
             else [""] * len(HOME_COLUMNS)
         )  # fmt: skip
         rows.append(
-            [p.id, str(p.order), *tool(p, "a"), *tool(p, "b"), *(str(r) for r in p.sus), *home]
+            [
+                p.id,
+                str(p.order),
+                *tool(p, "a"),
+                *tool(p, "b"),
+                *k9(p),
+                *(str(r) for r in p.sus),
+                *home,
+            ]
         )
     return rows

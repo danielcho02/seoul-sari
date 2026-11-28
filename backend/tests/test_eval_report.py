@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from sari.eval import protocol, run
+from sari.eval.participant_kpi import analyze
 from sari.eval.participants import COLUMNS, parse_participants, participant_rows
 from sari.eval.report import BANNER, render
 from sari.eval.synthetic import (
@@ -58,6 +59,7 @@ def test_synthetic_participants_pass_the_raw_data_validator():
     writer.writerows(participant_rows(people))
 
     assert parse_participants(buffer.getvalue()) == people
+    assert {p.b_empty for p in people} == {True, False}  # K9 분모 안팎이 모두 있다
     assert [p.order for p in people] == [1, 2, 3, 4, 1, 2, 3, 4]
 
 
@@ -130,6 +132,115 @@ def test_participant_decisions_and_pending_thresholds(summary, analysis):
     assert _verdict(text, "만족도") == "보류(기준값 미정)"
     assert _verdict(text, "SUS") == "미충족"
     assert "X_s" in text.split("## 5. 계획서와 달라진 점")[1]  # 미정 기준값은 변경점으로 올린다
+
+
+def _k9(n_empty, recovered, chip=(0, 0), none=(0, 0)):
+    """by_path는 chip·none=(n, 회복 수)이고 나머지는 직접 조정이다."""
+    manual = (n_empty - chip[0] - none[0], recovered - chip[1] - none[1])
+    return {
+        "n_empty": n_empty,
+        "n_recovered": recovered,
+        "rate": recovered / n_empty if n_empty else None,
+        "by_path": {
+            "chip": {"n": chip[0], "recovered": chip[1]},
+            "manual": {"n": manual[0], "recovered": manual[1]},
+            "none": {"n": none[0], "recovered": none[1]},
+        },
+    }
+
+
+def test_k3_row_shows_both_medians_and_the_service_share_with_one_app(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k3"] = {"n": 8, "a_median": 3.0, "b_median": 1.0, "b_one_share": 0.75}
+    a["decisions"]["k3_met"] = True
+
+    text = render(summary, a, synthetic=True)
+
+    row = _verdict_row(text, "K3")
+    assert "중앙값 ≤ 1" in row and "서비스 1개" in row and "기존 3개" in row and "75%" in row
+    assert _verdict(text, "K3") == "충족"
+    a["decisions"]["k3_met"] = False
+    assert _verdict(render(summary, a, synthetic=True), "K3") == "미충족"
+
+
+@pytest.mark.parametrize(
+    ("k9", "met", "verdict", "cell"),
+    [
+        (_k9(0, 0), None, "측정 불가", "k/n 없음"),
+        (
+            _k9(3, 3, chip=(2, 2)),
+            None,
+            "보류 (빈 결과 3건)",
+            "3/3 (칩 2/2·직접 1/1·시도 안 함 0/0)",
+        ),
+        (_k9(5, 4, none=(1, 0)), True, "충족", "4/5 (칩 0/0·직접 4/4·시도 안 함 0/1)"),
+        (_k9(5, 3), False, "미충족", "3/5"),
+    ],
+)
+def test_k9_row_shows_k_of_n_and_withholds_the_verdict_under_five(
+    summary, analysis, k9, met, verdict, cell
+):
+    a = copy.deepcopy(analysis)
+    a["k9"], a["decisions"]["k9_met"] = k9, met
+
+    row = _verdict_row(render(summary, a, synthetic=True), "K9")
+
+    cells = row.strip("| ").split(" | ")
+    assert cell in row and "≥ 80%" in row
+    assert cells[-1] == verdict
+    assert ("%" in cells[2]) == (met is not None)  # 판정이 없으면 비율을 싣지 않는다
+
+
+def test_k9_under_the_planned_participant_count_says_so(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k9"], a["decisions"]["k9_met"] = _k9(5, 5), True
+    a["decisions"] |= {"min_participants_met": False, "k3_met": True}
+    a["n"] = 5
+
+    text = render(summary, a, synthetic=True)
+
+    assert _verdict(text, "K9") == "충족 (n=5, 계획 미달)"
+    assert _verdict(text, "K3") == "충족 (n=5, 계획 미달)"
+
+
+def test_k3_k9_section_reports_the_path_split_and_the_caveats(summary, analysis):
+    a = copy.deepcopy(analysis)
+    a["k9"], a["decisions"]["k9_met"] = _k9(6, 5, chip=(4, 4), none=(1, 0)), True
+
+    section = render(summary, a, synthetic=True).split("### 3.5")[1].split("## 4.")[0]
+
+    assert (
+        "칩 4건 중 4건" in section
+        and "직접 조정 1건 중 1건" in section
+        and "시도 안 함 1건" in section
+    )
+    assert "비교가 없다" in section  # 서비스에만 있는 지표
+    assert "구조적으로" in section  # 칩은 후보가 늘 때만 뜬다
+    assert "K2 성공이 아니다" in section
+    assert (
+        "안내받으므로" in section
+    )  # 기존 방식은 두 도구를 안내받는다(앱 수 하한을 단정하지 않는다)
+
+
+def test_the_report_does_not_claim_the_old_way_always_uses_two_apps(summary):
+    # a_apps=1도 원자료로 허용되므로, 기존 방식 중앙값이 1인 실제 분석으로 렌더링한다
+    people = tuple(dataclasses.replace(p, a_apps=1) for p in synthetic_participants(3))
+    a = analyze(
+        people, {}, validity=None, valid_dongs=None, n_boot=10, seed=1,
+        satisfaction_min=None, sus_min=None,
+    )  # fmt: skip
+
+    text = render(summary, a, synthetic=True)
+
+    assert a["k3"]["a_median"] == 1.0
+    assert "2 이상" not in text and "설계상" not in text
+
+
+def test_k3_k9_rows_without_participants_are_unavailable(summary):
+    text = render(summary, None, synthetic=True)
+
+    assert _verdict(text, "K3") == "판정 불가(값 없음)"
+    assert _verdict(text, "K9") == "판정 불가(값 없음)"
 
 
 def test_the_k2_cell_shows_how_many_participants_each_tool_rate_uses(summary, analysis):
@@ -259,6 +370,17 @@ def test_a_negative_value_rounded_to_zero_is_not_written_as_minus_zero(summary):
     s["rone"]["B1"]["kpi2"] = {"n": 3, "mean": -0.04, "ci": [-0.04, 1.0]}
 
     assert "+0.0분 [+0.0, +1.0]" in render(s, None, synthetic=True)
+
+
+def test_target_numbers_in_the_no_participant_rows_come_from_protocol(summary, monkeypatch):
+    from sari.eval import report
+
+    monkeypatch.setattr(report, "K1_TARGET", 0.6)
+    monkeypatch.setattr(report, "K2_TARGET", 0.75)
+
+    text = render(summary, None, synthetic=True)
+
+    assert "중앙값 ≥ 60%" in text and "서비스 ≥ 75%이고" in text
 
 
 def test_missing_participants_are_reported_not_hidden(summary):
