@@ -70,18 +70,38 @@ def test_default_weights_match_the_eval_engine_screen_default():
 
 
 @pytest.mark.parametrize(
-    ("kw", "candidates", "expected_weights", "state"),
+    ("kw", "scores", "expected_weights", "state"),
     [
-        ({"cost": 7, "commute": 3}, 5, {**ZERO, "cost": 7, "commute": 3}, None),
-        ({"cost": 7, "safety": 0}, 5, {**ZERO, "cost": 7}, None),
-        ({"cost": 7, "safety": 50}, 5, {**ZERO, "cost": 7}, "unavailable"),
-        ({"safety": 100}, 5, DEFAULT_WEIGHTS, "fallback_unavailable"),
-        ({"cost": 7, "safety": 50}, 0, {**ZERO, "cost": 7}, None),
-        ({"safety": 100}, 0, ZERO, None),
+        ({"cost": 7, "commute": 3}, [None] * 5, {**ZERO, "cost": 7, "commute": 3}, None),
+        ({"cost": 7, "safety": 0}, [None] * 5, {**ZERO, "cost": 7}, None),
+        ({"cost": 7, "safety": 50}, [None] * 5, {**ZERO, "cost": 7}, "unavailable"),
+        ({"safety": 100}, [None] * 5, DEFAULT_WEIGHTS, "fallback_unavailable"),
+        ({"cost": 7, "safety": 50}, [], {**ZERO, "cost": 7}, None),
+        ({"safety": 100}, [], ZERO, None),
     ],
 )
-def test_plan_ranking(kw, candidates, expected_weights, state):
-    assert plan_ranking(weights(**kw), candidates) == (expected_weights, state)
+def test_plan_ranking_with_no_known_safety_value(kw, scores, expected_weights, state):
+    four, safety, got = plan_ranking(weights(**kw), scores)
+
+    assert (four, safety, got) == (
+        expected_weights,
+        0,
+        state,
+    )  # 안심 값이 없으니 안심 중요도는 쓰지 않는다
+
+
+@pytest.mark.parametrize(
+    ("kw", "scores", "expected_weights", "safety", "state"),
+    [
+        ({"cost": 7, "safety": 50}, [0.0, 5.0], {**ZERO, "cost": 7}, 50, "applied"),  # 0점도 값
+        ({"cost": 7, "safety": 50}, [0.0, None], {**ZERO, "cost": 7}, 50, "partial"),
+        ({"safety": 100}, [0.0, 5.0], ZERO, 100, "applied"),
+        ({"safety": 100}, [0.0, None], DEFAULT_WEIGHTS, 0, "fallback_partial"),
+        ({"cost": 7, "safety": 0}, [0.0, 5.0], {**ZERO, "cost": 7}, 0, None),
+    ],
+)
+def test_plan_ranking_with_known_safety_values(kw, scores, expected_weights, safety, state):
+    assert plan_ranking(weights(**kw), scores) == (expected_weights, safety, state)
 
 
 # ── 입력 검증 ───────────────────────────────────────────────
