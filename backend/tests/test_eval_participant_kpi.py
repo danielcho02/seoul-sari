@@ -179,6 +179,7 @@ def test_k9_counts_only_tasks_with_an_empty_result_and_splits_chip_from_manual()
     assert k9["by_path"] == {
         "chip": {"n": 2, "recovered": 2},
         "manual": {"n": 2, "recovered": 1},
+        "none": {"n": 0, "recovered": 0},
     }
 
 
@@ -189,6 +190,7 @@ def test_k9_has_no_denominator_when_no_service_task_hit_an_empty_result():
     assert a["k9"]["by_path"] == {
         "chip": {"n": 0, "recovered": 0},
         "manual": {"n": 0, "recovered": 0},
+        "none": {"n": 0, "recovered": 0},
     }
     assert a["decisions"]["k9_met"] is None
 
@@ -211,6 +213,17 @@ def test_k9_verdict_is_rate_at_least_80_percent_from_five_empty_results(recovere
 
     assert a["k9"]["rate"] == recovered / 5
     assert a["decisions"]["k9_met"] is met
+
+
+def test_k9_counts_an_empty_result_without_relaxation_in_the_denominator_as_not_recovered():
+    people = tuple(dataclasses.replace(PEOPLE[i % 4], id=f"P{i + 1:02d}") for i in range(5))
+    people = _empty(people, ["chip", "chip", "manual", "manual", "none"], [True] * 4 + [False])
+
+    k9 = _analyze(people, validity=None, valid_dongs=None)
+
+    assert (k9["k9"]["n_empty"], k9["k9"]["n_recovered"], k9["k9"]["rate"]) == (5, 4, 0.8)
+    assert k9["k9"]["by_path"]["none"] == {"n": 1, "recovered": 0}
+    assert k9["decisions"]["k9_met"] is True
 
 
 def test_k3_k9_targets_are_recorded_in_the_settings():

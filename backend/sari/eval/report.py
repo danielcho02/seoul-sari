@@ -17,7 +17,7 @@ from typing import Any
 
 from sari.eval.baselines import AUX_BASELINES, BASELINES, LABELS
 from sari.eval.participant_kpi import MIN_GROUP
-from sari.eval.participants import ORDERS
+from sari.eval.participants import K9_PATHS, ORDERS
 from sari.eval.protocol import (
     K1_TARGET,
     K2_TARGET,
@@ -122,8 +122,11 @@ def _k9_cell(k9: Mapping[str, Any], min_n: int) -> str:
     n = k9["n_empty"]
     if not n:
         return "빈 결과 0건 (k/n 없음)"
-    chip, manual = k9["by_path"]["chip"], k9["by_path"]["manual"]
-    split = f"칩 {chip['recovered']}/{chip['n']}·직접 {manual['recovered']}/{manual['n']}"
+    chip, manual, none = (k9["by_path"][path] for path in K9_PATHS)
+    split = (
+        f"칩 {chip['recovered']}/{chip['n']}·직접 {manual['recovered']}/{manual['n']}"
+        f"·시도 안 함 {none['recovered']}/{none['n']}"
+    )
     rate = f" · {k9['rate']:.0%}" if n >= min_n else ""
     return f"{k9['n_recovered']}/{n} ({split}){rate}"
 
@@ -495,7 +498,7 @@ def _k2_lines(analysis: Mapping[str, Any]) -> list[str]:
 
 def _k3_k9_lines(analysis: Mapping[str, Any]) -> list[str]:
     k3, k9 = analysis["k3"], analysis["k9"]
-    chip, manual = k9["by_path"]["chip"], k9["by_path"]["manual"]
+    chip, manual, none = (k9["by_path"][path] for path in K9_PATHS)
     return [
         "### 3.5 K3 사용한 앱 수",
         "",
@@ -503,15 +506,17 @@ def _k3_k9_lines(analysis: Mapping[str, Any]) -> list[str]:
         f" {analysis['settings']['k3_target']}), 기존 방식은 {k3['a_median']:g}개이고,"
         f" 서비스 과제 중 앱이 1개였던 과제는 {k3['b_one_share']:.0%}다."
         " 진행자가 관찰해 센 값이다(녹화 없음)."
-        " 기존 방식은 부동산 앱과 지도 앱을 쓰도록 설계해 앱 수가 설계상 2 이상이므로,"
-        " 두 도구의 차이는 일부가 설계에서 나온다.",
+        " 기존 방식은 부동산 앱과 지도 앱 두 가지를 안내받으므로,"
+        " 두 도구의 차이 일부는 과제 안내에서 나온다.",
         "",
         "### 3.6 K9 빈 결과 회복률",
         "",
         f"빈 결과 화면이 뜬 서비스 과제 {k9['n_empty']}건 가운데 조건을 넓혀 후보를 1곳 이상 얻은"
         f" 과제는 {k9['n_recovered']}건이다. 경로별로는 완화 칩 {chip['n']}건 중"
         f" {chip['recovered']}건, 직접 조정 {manual['n']}건 중 {manual['recovered']}건"
-        f"(칩 없이 '조건 바꾸기')이다. 분모가 {analysis['settings']['min_k9_n']}건 미만이면"
+        f"('조건 바꾸기'로 직접), 시도 안 함 {none['n']}건(조건을 바꿔 보지 않고 끝난 과제,"
+        " 시간 초과·포기 포함)이다. 시도 안 함은 분모에 들고 회복하지 못한 것으로 센다."
+        f" 분모가 {analysis['settings']['min_k9_n']}건 미만이면"
         " k/n만 싣고 판정하지 않는다.",
         "",
         "- K9는 서비스에만 있는 지표라 기존 방식과 비교가 없다.",
