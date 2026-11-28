@@ -31,6 +31,8 @@ def _row(pid="P01", order=1, **over):
                 f"{tool}_cand{i}_self": judged,
             }
         row[f"{tool}_satisfaction"] = satisfaction
+    # K3 사용한 앱 수(도구마다), K9 빈 결과 회복(서비스 과제만): 빈 결과가 없던 기본 줄
+    row |= {"a_apps": "3", "b_apps": "1", "b_empty": "0", "b_relax_path": "", "b_recovered": ""}
     row |= {f"sus_{i:02d}": "4" if i % 2 else "2" for i in range(1, 11)}
     row |= {
         "home_gu": "관악구",
@@ -66,6 +68,8 @@ def test_a_valid_file_parses_into_participants():
     assert p.a_candidates == (("관악구", "청룡동"), ("관악구", "낙성대동"), ("동작구", "사당1동"))
     assert p.a_self == (True, True, False) and p.b_self == (True, True, True)
     assert (p.a_satisfaction, p.b_satisfaction) == (3, 4)
+    assert (p.a_apps, p.b_apps) == (3, 1)
+    assert (p.b_empty, p.b_relax_path, p.b_recovered) == (False, None, None)
     assert p.sus == (4, 2, 4, 2, 4, 2, 4, 2, 4, 2)
     assert (p.home_gu, p.home_dong, p.commute_station) == ("관악구", "청룡동", "서울대입구")
     assert (p.commute_minutes, p.commute_bus) == (35.0, False)
@@ -120,6 +124,9 @@ def test_participant_ids_are_numbers_not_names_and_unique():
         ("b_minutes", "15.5", "b_minutes"),  # 과제 시간 제한 15분(#56)
         ("a_completed", "2", "a_completed"),
         ("a_satisfaction", "6", "a_satisfaction"),
+        ("a_apps", "0", "a_apps"),  # K3: 1~10개
+        ("b_apps", "11", "b_apps"),
+        ("b_apps", "", "b_apps"),  # 두 도구 모두 해 본 과제라 비울 수 없다
         ("sus_03", "0", "sus_03"),
         ("a_cand1_self", "예", "a_cand1_self"),
         ("commute_bus", "2", "commute_bus"),
@@ -323,3 +330,45 @@ def test_a_task_marked_incomplete_cannot_have_all_three_candidates():
 
 def test_a_completed_task_may_take_exactly_the_time_limit():
     assert parse_participants(_csv([_row(a_minutes="15")]))[0].a_minutes == 15.0
+
+
+# ── K3 사용한 앱 수·K9 빈 결과 회복(계획서 1장, 3.2) ─────────
+
+
+def test_an_empty_result_with_a_chip_or_manual_recovery_parses():
+    rows = [
+        _row("P01", b_empty="1", b_relax_path="chip", b_recovered="1"),
+        _row("P02", 2, b_empty="1", b_relax_path="manual", b_recovered="0"),
+    ]
+
+    chip, manual = parse_participants(_csv(rows))
+
+    assert (chip.b_empty, chip.b_relax_path, chip.b_recovered) == (True, "chip", True)
+    assert (manual.b_empty, manual.b_relax_path, manual.b_recovered) == (True, "manual", False)
+
+
+@pytest.mark.parametrize(
+    ("over", "column"),
+    [
+        ({"b_empty": "2"}, "b_empty"),
+        ({"b_empty": ""}, "b_empty"),  # 빈 결과가 없었으면 0이라고 적는다
+        ({"b_relax_path": "chip"}, "b_relax_path"),  # b_empty=0이면 비운다
+        ({"b_recovered": "1"}, "b_recovered"),
+        ({"b_empty": "1", "b_recovered": "1"}, "b_relax_path"),  # 경로가 없다
+        ({"b_empty": "1", "b_relax_path": "chip"}, "b_recovered"),  # 회복 여부가 없다
+        ({"b_empty": "1", "b_relax_path": "칩", "b_recovered": "1"}, "b_relax_path"),
+        ({"b_empty": "1", "b_relax_path": "manual", "b_recovered": "2"}, "b_recovered"),
+    ],
+)
+def test_k9_columns_must_agree_with_b_empty(over, column):
+    with pytest.raises(ParticipantDataError, match=f"2행 {column}"):
+        parse_participants(_csv([_row(**over)]))
+
+
+def test_a_bad_relax_path_is_not_echoed_in_the_error():
+    row = _row(b_empty="1", b_relax_path="010-1234-5678", b_recovered="1")
+
+    with pytest.raises(ParticipantDataError) as err:
+        parse_participants(_csv([row]))
+
+    assert "010" not in str(err.value)

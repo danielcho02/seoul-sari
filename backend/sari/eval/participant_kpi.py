@@ -7,6 +7,13 @@
   못 고른 칸은 실패다. 유효 동이 MIN_VALID_DONGS곳 미만인 과제는 뺀다. 판정은 서비스 평균 ≥
   K2_TARGET이고 기존 방식 평균보다 높다(점 추정). 참가자 판정으로 같은 값을 따로 내고, 두 판정이
   다른 비율(고른 칸 기준)을 공개한다. 스크립트 판정이 없으면(과제 목적지 역 미정) K2 판정은 보류다.
+- K3 사용한 앱 수(#57 council 결정): 도구마다 진행자가 센 앱·사이트 수. 판정은 서비스(B) 중앙값
+  ≤ K3_TARGET(1). 기존 방식(A) 중앙값과 서비스 과제 중 값이 1인 비율을 함께 낸다. A는 설계상
+  2 이상이라(부동산 앱 + 지도 앱) A와의 차이는 일부가 설계에서 나온다.
+- K9 빈 결과 회복률(#57): 분모 = 서비스 과제 중 빈 결과 화면이 뜬 과제(칩 경로·칩 없이 직접
+  조정 모두), 분자 = 조건을 넓혀 후보를 1곳 이상 얻은 과제. 분모가 MIN_K9_N 미만이면 k/n만 내고
+  판정은 보류(None)다. 칩 경로와 직접 조정 경로의 k/n을 따로 낸다. 서비스에만 있어 비교가 없고,
+  K9 회복은 K2 성공이 아니다.
 - 만족도(5점)·K4 SUS: 평균과 신뢰구간. SUS는 표준 채점. 판정은 평균 ≥ X_s, 평균 ≥ X_sus(점 추정).
 - 순서 상쇄: 과제·도구 짝과 순서는 순서 4가지를 번호대로 돌려 상쇄한다. 순서별 수·균형 여부·번호와
   다른 순서를 쓴 참가자·순서별 K1(설명용)을 함께 낸다. 추정량은 바꾸지 않는다.
@@ -20,10 +27,20 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from sari.eval.kpi import bootstrap_ci
-from sari.eval.participants import ORDERS, TOOLS, Participant, expected_order, task_of
+from sari.eval.participants import (
+    K9_PATHS,
+    ORDERS,
+    TOOLS,
+    Participant,
+    expected_order,
+    task_of,
+)
 from sari.eval.protocol import (
     K1_TARGET,
     K2_TARGET,
+    K3_TARGET,
+    K9_TARGET,
+    MIN_K9_N,
     MIN_PARTICIPANTS,
     MIN_VALID_DONGS,
     N_CANDIDATES,
@@ -208,6 +225,39 @@ def _k2(
     }
 
 
+def _k3(people: Sequence[Participant]) -> dict[str, Any]:
+    b_apps = [float(p.b_apps) for p in people]
+    return {
+        "n": len(people),
+        "a_median": _median([float(p.a_apps) for p in people]),
+        "b_median": _median(b_apps),
+        "b_one_share": _mean([float(v == 1) for v in b_apps]),
+    }
+
+
+def _k9(people: Sequence[Participant]) -> dict[str, Any]:
+    empty = [p for p in people if p.b_empty]
+    recovered = sum(p.b_recovered is True for p in empty)
+    by_path = {
+        path: {
+            "n": sum(p.b_relax_path == path for p in empty),
+            "recovered": sum(p.b_relax_path == path and p.b_recovered is True for p in empty),
+        }
+        for path in K9_PATHS
+    }
+    return {
+        "n_empty": len(empty),
+        "n_recovered": recovered,
+        "rate": recovered / len(empty) if empty else None,
+        "by_path": by_path,
+    }
+
+
+def _k9_met(k9: Mapping[str, Any]) -> bool | None:
+    """분모가 MIN_K9_N 미만이면 판정하지 않는다(k/n만 보고)."""
+    return None if k9["n_empty"] < MIN_K9_N else _at_least(k9["rate"], K9_TARGET)
+
+
 def _k2_met(k2: Mapping[str, Any]) -> bool | None:
     service, existing = k2["script"]["b"], k2["script"]["a"]
     if service is None or existing is None or None in (service["mean"], existing["mean"]):
@@ -253,6 +303,7 @@ def analyze(
 
     k1 = _k1(people, n_boot, seed)
     k2 = _k2(people, validity, valid_dongs, n_boot, seed)
+    k3, k9 = _k3(people), _k9(people)
     service = s([float(p.b_satisfaction) for p in people])
     sus = s([sus_score(p.sus) for p in people])
     median = k1["reduction"]["median"]
@@ -261,6 +312,8 @@ def analyze(
         "orders": _orders(people),
         "k1": k1,
         "k2": k2,
+        "k3": k3,
+        "k9": k9,
         "satisfaction": {
             "service": service,
             "existing": s([float(p.a_satisfaction) for p in people]),
@@ -272,6 +325,8 @@ def analyze(
             "min_participants_met": len(people) >= MIN_PARTICIPANTS,
             "k1_met": _at_least(median, K1_TARGET),
             "k2_met": _k2_met(k2),
+            "k3_met": k3["b_median"] <= K3_TARGET,
+            "k9_met": _k9_met(k9),
             "satisfaction_met": _at_least(service["mean"], satisfaction_min),
             "sus_met": _at_least(sus["mean"], sus_min),
         },
@@ -284,6 +339,9 @@ def analyze(
             "task_limit_min": TASK_LIMIT_MIN,
             "k1_target": K1_TARGET,
             "k2_target": K2_TARGET,
+            "k3_target": K3_TARGET,
+            "k9_target": K9_TARGET,
+            "min_k9_n": MIN_K9_N,
             "min_valid_dongs": MIN_VALID_DONGS,
             "k2_rent_period": None if rent_period is None else list(rent_period),
         },
