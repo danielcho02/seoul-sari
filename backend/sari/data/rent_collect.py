@@ -9,15 +9,18 @@ import json
 import os
 import time
 import urllib.error
-import urllib.request
 from datetime import date
 from http.client import IncompleteRead
 from pathlib import Path
-from threading import local
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from sari.data.rent_clean import API_KEY, clean_rows, parse_contract_date
 from sari.data.rent_source import parse_api_page
+from sari.data.seoul_http import (
+    RETRYABLE_HTTP_CODES,
+    validate_seoul_url,
+)
+from sari.data.seoul_http import get_opener as _get_opener
 from sari.data.snapshot import read_snapshot, write_snapshot
 
 PAGE_SIZE = 1000
@@ -31,24 +34,6 @@ API_HOST = os.environ.get(
 )
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        # 최초 요청에서 허용한 호스트와 전송 방식만 사용한다.
-        return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
-_THREAD_LOCAL = local()
-
-
-def _get_opener():
-    """각 작업 스레드에서 독립적인 HTTP opener를 사용한다."""
-    if not hasattr(_THREAD_LOCAL, "opener"):
-        _THREAD_LOCAL.opener = urllib.request.build_opener(_NoRedirect)
-
-    return _THREAD_LOCAL.opener
-
-
 def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
     """원본 응답 바이트, 전체 건수, 원본 행을 반환한다."""
     start = (page_number - 1) * PAGE_SIZE + 1
@@ -57,26 +42,7 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
     url = f"{API_HOST}/{quote(key, safe='')}/json/{API_KEY}/{start}/{end}/"
 
     # 허용된 서울시 API 주소만 요청한다.
-    parsed = urlsplit(url)
-
-    if (
-        parsed.scheme not in {"http", "https"}
-        or parsed.hostname != "openapi.seoul.go.kr"
-        or (parsed.port if parsed.port is not None else 443)
-        != (8088 if parsed.scheme == "http" else 443)
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("허용되지 않은 서울시 API 주소")
-
-    if parsed.scheme == "http" and os.environ.get("SARI_ALLOW_INSECURE_SEOUL_API") != "1":
-        raise RuntimeError(
-            "서울시 API가 HTTP를 사용합니다. "
-            "docs/deploy.md의 로컬 전월세 수집 조건과 인증키 노출 위험을 확인한 뒤 "
-            "SARI_ALLOW_INSECURE_SEOUL_API=1을 설정하세요."
-        )
+    validate_seoul_url(url)
 
     for attempt in range(1, 4):
         try:
@@ -108,7 +74,7 @@ def fetch_page(key: str, page_number: int) -> tuple[bytes, int, list[dict]]:
 
         except urllib.error.HTTPError as error:
             error.close()
-            if error.code not in (429, 500, 502, 503, 504):
+            if error.code not in RETRYABLE_HTTP_CODES:
                 raise RuntimeError(f"{page_number}페이지 HTTP 오류: {error.code}") from None
 
             reason = f"HTTP {error.code}"
