@@ -102,8 +102,8 @@ DONG_WALK_VERSION = 1
 REP_POINT_TOLERANCE_DEG = 1e-7  # 약 1cm. 이보다 다르면 대표점을 옮긴 것으로 본다
 REBUILD_HINT = "python -m sari.commute.build <스냅샷...> --dong-walk로 그래프와 함께 다시 만든다"
 DONG_WALK_FILE = "dong_station_walk_v1.json"
-REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_OUT = REPO_ROOT / "data" / "derived" / "commute_graph_v1.json"
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUT = BACKEND_ROOT / "data" / "derived" / "commute_graph_v1.json"
 
 SOURCES: dict[str, Callable[[bytes], list[Any]]] = {
     "seoul-station-master": parse_station_master,

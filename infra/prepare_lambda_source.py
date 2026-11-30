@@ -1,56 +1,90 @@
-from pathlib import Path
+import argparse
+import hashlib
+import json
 import shutil
+from pathlib import Path
 
-root = Path(__file__).resolve().parent.parent
-backend = root / "backend"
-target = root / "infra" / ".lambda-src"
+ROOT = Path(__file__).resolve().parent.parent
+BACKEND = ROOT / "backend"
+TARGET = ROOT / "infra" / ".lambda-src"
+DERIVED = BACKEND / "data" / "derived"
 
-derived = backend / "data" / "derived"
-
-commute_files = (
+COMMUTE_FILES = (
     "commute_graph_v1.json",
     "dong_station_walk_v1.json",
 )
 
-if not (backend / "sari" / "api" / "main.py").is_file():
-    raise RuntimeError("Lambda API source not found")
 
-if not (backend / "requirements.txt").is_file():
-    raise RuntimeError("requirements.txt not found")
+def validate_commute_data() -> None:
+    for name in COMMUTE_FILES:
+        if not (DERIVED / name).is_file():
+            raise RuntimeError(f"Commute data not found: {DERIVED / name}")
 
-for name in commute_files:
-    if not (derived / name).is_file():
-        raise RuntimeError(f"Commute data not found: {derived / name}")
+    graph_path = DERIVED / COMMUTE_FILES[0]
+    walk_path = DERIVED / COMMUTE_FILES[1]
 
-if target.is_symlink():
-    raise RuntimeError("Build target must not be a symbolic link")
+    graph_hash = hashlib.sha256(graph_path.read_bytes()).hexdigest()
+    walk_data = json.loads(walk_path.read_text(encoding="utf-8"))
 
-if target.exists():
-    shutil.rmtree(target)
+    if walk_data.get("graph_sha256") != graph_hash:
+        raise RuntimeError("Commute graph hash mismatch")
 
-shutil.copytree(
-    backend / "sari",
-    target / "sari",
-    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-)
 
-shutil.copy2(
-    backend / "requirements.txt",
-    target / "requirements.txt",
-)
+def prepare_package(destination: Path, include_commute: bool) -> None:
+    shutil.copytree(
+        BACKEND / "sari",
+        destination / "sari",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
 
-target_derived = target / "data" / "derived"
-target_derived.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        BACKEND / "requirements.txt",
+        destination / "requirements.txt",
+    )
 
-for name in commute_files:
-    source = derived / name
-    destination = target_derived / name
+    if include_commute:
+        target_derived = destination / "data" / "derived"
+        target_derived.mkdir(parents=True, exist_ok=True)
 
-    shutil.copy2(source, destination)
+        for name in COMMUTE_FILES:
+            source = DERIVED / name
+            target = target_derived / name
 
-    if source.read_bytes() != destination.read_bytes():
-        raise RuntimeError(f"Commute data copy mismatch: {name}")
+            shutil.copy2(source, target)
 
-    print(f"Commute data included: {name} ({destination.stat().st_size} bytes)")
+            if source.read_bytes() != target.read_bytes():
+                raise RuntimeError(f"Commute data copy mismatch: {name}")
 
-print(f"Lambda source prepared: {target}")
+            print(f"Commute data included: {name} ({target.stat().st_size} bytes)")
+
+    print(f"Lambda source prepared: {destination}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--common-only", action="store_true")
+    args = parser.parse_args()
+
+    if not (BACKEND / "sari" / "api" / "main.py").is_file():
+        raise RuntimeError("Lambda API source not found")
+
+    if not (BACKEND / "requirements.txt").is_file():
+        raise RuntimeError("requirements.txt not found")
+
+    if TARGET.is_symlink():
+        raise RuntimeError("Build target must not be a symbolic link")
+
+    if not args.common_only:
+        validate_commute_data()
+
+    if TARGET.exists():
+        shutil.rmtree(TARGET)
+
+    prepare_package(TARGET / "common", include_commute=False)
+
+    if not args.common_only:
+        prepare_package(TARGET / "api", include_commute=True)
+
+
+if __name__ == "__main__":
+    main()
