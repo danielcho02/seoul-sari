@@ -104,6 +104,13 @@ Resources:
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
+      DefinitionBody:
+        openapi: "3.0.1"
+        info:
+          title: seoul-sari
+          version: "1.0"
+        paths: {}
+
       DefaultRouteSettings:
         ThrottlingBurstLimit: 20
         ThrottlingRateLimit: 10
@@ -121,19 +128,24 @@ Resources:
           ThrottlingBurstLimit: 2
           ThrottlingRateLimit: 1
       CorsConfiguration:
-        AllowMethods: [GET, POST, OPTIONS]
-        AllowHeaders: [content-type]
+        AllowOrigins:
+          - !If
+            - UseCloudFront
+            - !Sub "https://${Distribution.DomainName}"
+            - !GetAtt SiteBucket.WebsiteURL
+          - !If [HasDevOrigin, !Ref DevOrigin, !Ref "AWS::NoValue"]
+        AllowHeaders:
+          - content-type
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
         MaxAge: 600
-        AllowOrigins: !If
-          - HasDevOrigin
-          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
-            - !Ref DevOrigin
-          - - !If [UseCloudFront, !Sub "https://${Distribution.DomainName}", !GetAtt SiteBucket.WebsiteURL]
 
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.api.main.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       VpcConfig:
@@ -147,6 +159,8 @@ Resources:
           PGUSER: sari_api
           PGPASSWORD: !Ref ApiDbPassword
           PGSSLMODE: require
+          SARI_COMMUTE_GRAPH: /var/task/data/derived/commute_graph_v1.json
+          SARI_DONG_WALK: /var/task/data/derived/dong_station_walk_v1.json
           # Lambda가 15초에 끊겨도 DB 쪽 쿼리는 계속 돈다. t3.micro를 지키려고 10초에 끊는다.
           # 그룹 역할(sari_read)에 걸면 구성원에게 상속되지 않으므로 연결 옵션으로 건다.
           PGOPTIONS: "-c statement_timeout=10000"
@@ -182,7 +196,7 @@ Resources:
   MigrateFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.db.migrate.handler
       Timeout: 120
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
@@ -267,7 +281,7 @@ Resources:
   LoadFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.jobs.load_handler.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       MemorySize: !Ref LoaderMemorySize
@@ -315,7 +329,7 @@ Resources:
   CollectFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend
+      CodeUri: .lambda-src
       Handler: sari.jobs.collect_handler.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       Timeout: 900
@@ -463,7 +477,7 @@ Resources:
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
-      DBSubnetGroupDescription: seoul-sari 프라이빗 서브넷
+      DBSubnetGroupDescription: seoul-sari private subnets
       SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
 
   Database:

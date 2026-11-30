@@ -9,12 +9,14 @@
 - 사용자 데이터는 다루지 않는다. 로그에는 출처·수집일·파일 수·바이트·행 수만 남긴다.
 """
 
+import hashlib
 import json
 import logging
 import os
 import re
 import tempfile
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -67,6 +69,115 @@ def _connect() -> psycopg.Connection:
     return psycopg.connect(database_url())
 
 
+def verify_rent_contracts(month: str) -> dict[str, Any]:
+    """계약월별 실제 DB 데이터와 적재 기록을 읽기 전용으로 검증한다."""
+    with _connect() as conn:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+
+            actual = conn.execute(rent._MONTH_CHECKSUM, (month,)).fetchone()
+
+            if actual is None:
+                raise RuntimeError("계약월 체크섬 조회 실패")
+
+            row_count, checksum = actual
+
+            recorded = conn.execute(
+                """
+                SELECT row_count, checksum, snapshot
+                FROM load_unit
+                WHERE source = %s AND unit = %s
+                """,
+                (rent.SOURCE, month),
+            ).fetchone()
+
+            digest = hashlib.sha256()
+
+            for (row,) in conn.execute(
+                """
+                SELECT row_to_json(r)::text
+                FROM rent_contract r
+                WHERE contract_month = %s
+                ORDER BY natural_key
+                """,
+                (month,),
+            ):
+                digest.update(row.encode("utf-8") + b"\n")
+
+            recorded_count = recorded[0] if recorded else None
+            recorded_checksum = recorded[1] if recorded else None
+            snapshot = recorded[2] if recorded else None
+
+            return {
+                "status": "verified",
+                "month": month,
+                "row_count": row_count,
+                "checksum": checksum,
+                "content_sha256": digest.hexdigest(),
+                "recorded_row_count": recorded_count,
+                "recorded_checksum": recorded_checksum,
+                "snapshot": snapshot,
+                "matches_load_unit": (
+                    recorded is not None
+                    and row_count == recorded_count
+                    and checksum == recorded_checksum
+                ),
+            }
+
+
+def refresh_rent_statistics(as_of: date) -> dict[str, Any]:
+    """기존 통계 정책에 따라 rent_stats를 다시 생성한다."""
+    with _connect() as conn:
+        with conn.transaction():
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (rent.SOURCE,),
+            )
+
+            result = rent.refresh_rent_stats(conn, as_of)
+
+            summary = asdict(result)
+            summary["period_start"] = result.period_start.isoformat()
+            summary["period_end"] = result.period_end.isoformat()
+
+        return {
+            "status": "refreshed",
+            "as_of": as_of.isoformat(),
+            **summary,
+        }
+
+
+def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
+    """허용된 내부 명령과 정확한 입력 형식만 받는다."""
+    action = event.get("action")
+
+    if action == "verify_rent_contracts":
+        if set(event) != {"action", "month"}:
+            raise ValueError("계약 검증 명령의 입력 필드 오류")
+
+        month = event["month"]
+
+        if not isinstance(month, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
+            raise ValueError("계약월은 YYYY-MM 형식이어야 한다")
+
+        date.fromisoformat(f"{month}-01")
+
+        return verify_rent_contracts(month)
+
+    if action == "refresh_rent_stats":
+        if set(event) != {"action", "as_of"}:
+            raise ValueError("통계 갱신 명령의 입력 필드 오류")
+
+        as_of = event["as_of"]
+
+        if not isinstance(as_of, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", as_of):
+            raise ValueError("기준일은 YYYY-MM-DD 형식이어야 한다")
+
+        return refresh_rent_statistics(date.fromisoformat(as_of))
+
+    raise ValueError("허용되지 않은 내부 명령")
+
+
 def _fetch(s3: S3Client, bucket: str, key: str, path: Path) -> None:
     try:
         s3.download_file(Bucket=bucket, Key=key, Filename=str(path))
@@ -111,9 +222,12 @@ def load_object(
         logger.info("%s %s: 지하철 그래프 원천이라 DB에 넣지 않는다", source, collected)
         return {"status": "skipped", "source": source, "collected": collected}
     loader = LOADERS.get(source)
+    # 전월세 백필 원본은 시세 통계 계산 없이 계약만 먼저 적재한다.
+    if loader is None and rent._RAW_BACKFILL_RE.fullmatch(source):
+        loader = rent.stage_rent_contracts
+
     if loader is None:
         raise ValueError(f"적재기가 없는 출처: {source!r} (키 {key!r})")
-
     prefix = key.rsplit("/", 1)[0]
     # /tmp는 따뜻한 실행 환경의 다음 호출로 이어지므로 성공·실패 모두 지운다.
     with tempfile.TemporaryDirectory(dir=tmp_dir) as tmp:
@@ -140,9 +254,13 @@ def load_object(
     }
 
 
-def handler(event: dict[str, Any], context: object) -> list[dict[str, Any]]:
+def handler(event: dict[str, Any], context: object) -> list[dict[str, Any]] | dict[str, Any]:
     # 루트 로거 기본 수준(WARNING)이면 INFO가 걸러져 단계별 행 수 로그가 남지 않는다.
     logging.getLogger().setLevel(logging.INFO)
+
+    if "action" in event:
+        return _internal_action(event)
+
     records = event.get("Records") or []
     if not records:
         raise ValueError("S3 이벤트에 Records가 없다")

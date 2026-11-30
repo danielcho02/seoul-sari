@@ -254,7 +254,7 @@ def test_staged_backfill_snapshot_can_be_read_by_building_loader(
 
     monkeypatch.setenv("SEOUL_OPEN_API_KEY", "test-key")
     monkeypatch.setenv("SARI_ALLOW_INSECURE_SEOUL_API", "1")
-    monkeypatch.setattr(rent_collect._OPENER, "open", open_page)
+    monkeypatch.setattr(rent_collect._get_opener(), "open", open_page)
     monkeypatch.setattr(rent_backfill, "date", CollectionDate)
     rent_backfill.collect("2026-09", "2026-10", 1, tmp_path)
     assert len(requests) == 2 and requests[0] == requests[1]

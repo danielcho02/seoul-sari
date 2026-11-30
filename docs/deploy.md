@@ -30,6 +30,7 @@ aws sts get-caller-identity
 ```bash
 cd infra
 env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
+python prepare_lambda_source.py
 sam build
 sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
 ```
@@ -68,6 +69,54 @@ curl -s <ApiUrl>/health
 ```
 
 `{"status":"ok"}`가 나와야 한다. PowerShell 5.1에서 `curl`은 `Invoke-WebRequest`의 별칭이므로 `curl.exe -s <ApiUrl>/health`로 쓴다.
+
+### 기존 스택 재배포
+
+기존 스택을 갱신할 때는 새로 생성하는 배포와 구분한다.
+DB 비밀번호, 서울 열린데이터 API 키, CloudFront 사용 여부, 수집 일정 등
+기존 파라미터가 의도하지 않게 바뀌지 않도록 한다.
+
+- 배포 전에 현재 스택 상태와 파라미터 이름을 확인한다.
+- `sam deploy --no-execute-changeset`으로 변경 세트를 먼저 생성한다.
+- 변경 세트의 리소스 변경 내용과 파라미터 변경 여부를 확인한다.
+- 기존 파라미터를 유지하는 갱신이면 CloudFormation 변경 세트에서
+  기존 파라미터에 `UsePreviousValue=true`를 명시한다.
+- NoEcho 파라미터의 마스킹된 표시값만으로 기존 값이 유지되는지
+  판단하지 않는다. 마스킹된 문자열을 실제 파라미터 값으로 전달하지 않는다.
+- 의도하지 않은 RDS, VPC, 데이터 버킷 교체가 없는지 확인한 뒤
+  변경 세트를 실행한다.
+
+변경 세트 확인:
+
+```bash
+aws cloudformation describe-change-set \
+    --stack-name seoul-sari \
+    --change-set-name <ChangeSetName>
+```
+
+검토한 변경 세트만 실행한다.
+
+```bash
+aws cloudformation execute-change-set \
+    --stack-name seoul-sari \
+    --change-set-name <ChangeSetName>
+
+aws cloudformation wait stack-update-complete \
+    --stack-name seoul-sari
+```
+
+배포 후 다음 항목을 확인한다.
+
+- 스택 상태가 `UPDATE_COMPLETE`인지 확인한다.
+- 갱신 대상 Lambda의 상태가 `Active`이고 마지막 갱신이
+  `Successful`인지 확인한다.
+- `/health`와 `/health/db`가 HTTP 200을 반환하는지 확인한다.
+- 기존 RDS 인스턴스와 데이터 버킷이 유지되는지 확인한다.
+- S3의 `raw/` 및 `/manifest.json` 이벤트 필터와
+  적재 Lambda 연결이 유지되는지 확인한다.
+
+실제 갱신 및 검증 결과는
+`docs/eval/aws-integration-check.md`를 참조한다.
 
 ## 3. 프런트 배포
 
@@ -166,6 +215,36 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
 
 `stage-contracts`에는 `<root>/raw/<manifest의 source>/<manifest의 collected>` 폴더를 전달한다. 건물 적재기는 여기에 기록된 경로로 원본을 다시 읽는다.
 
+백필 수집에서는 `--workers`로 페이지 수집의 병렬 작업 수를 지정할 수
+있다. 허용 범위는 1~4이며, 원본 페이지 순서 및 두 번째 조회를 통한
+원문 비교 검사는 유지한다.
+
+`seoul-rent-backfill-YYYY-MM-YYYY-MM` 스냅샷은 수집 원본과 manifest를
+그대로 보관한다. API 페이지 경계에서 계약월의 완전성을 판별하므로
+대상 계약월의 행만 임의로 추출하여 원본 페이지를 재구성하지 않는다.
+
+백필 스냅샷이 S3 이벤트로 적재되면 계약 데이터(`rent_contract`)를
+교체하지만 시세 통계(`rent_stats`)는 갱신하지 않는다.
+
+백필 적재 및 검증 순서:
+
+1. manifest의 파일 목록, 행 수, SHA-256을 확인한다.
+2. 원본 파일을 먼저 S3에 올린다.
+3. S3 파일 목록 및 크기를 확인한 뒤 manifest를 마지막에 올린다.
+4. CloudWatch에서 다운로드 및 계약 데이터 적재 결과를 확인한다.
+5. 9장의 `verify_rent_contracts` 명령으로 계약월별 RDS 행 수와
+   체크섬을 확인한다.
+6. 통계 산출 기간에 필요한 모든 계약월을 적재한 뒤 9장의
+   `refresh_rent_stats` 명령을 실행한다.
+7. 추천 API 응답의 `meta.rent_period`와 추천 결과를 확인한다.
+
+manifest의 행 수는 원본 페이지에 포함된 행 수다. 갱신 계약,
+신규·갱신 빈 값, 중복 및 대상 계약월 밖의 행을 제외하므로
+RDS의 정제된 계약 행 수와 반드시 같아야 하는 값은 아니다.
+
+각 단계의 완료를 확인한 뒤 다음 단계로 넘어간다.
+계약 적재와 시세 통계 갱신을 동시에 실행하지 않는다.
+
 ### 실패했을 때: DLQ와 알람
 
 - 실패한 적재는 **재시도 없이** `LoadDlq`로 간다. 메시지에 원래 S3 이벤트(키)와 오류(`errorType`, `errorMessage`)가 들어 있다.
@@ -199,3 +278,243 @@ aws lambda invoke --function-name <CollectFunctionName> --cli-binary-format raw-
 ## 비용 메모
 
 S0 스택은 요청이 없으면 거의 0원이다(Lambda·HTTP API·S3·CloudFront 모두 사용량 과금). RDS가 들어오는 S1a부터 상시 과금이 생긴다(`docs/plan.md` 8장). 수집·적재 부분은 CloudWatch 알람 3개(개당 월 약 $0.10)와 S3 보관 용량 정도다.
+
+
+## 7. Windows PowerShell에서 SAM 빌드
+
+프로젝트 루트에서 실행한다.
+
+```powershell
+uv venv --python 3.12 --seed .\infra\.venv
+.\infra\.venv\Scripts\Activate.ps1
+
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
+python .\infra\prepare_lambda_source.py
+
+Push-Location .\infra
+sam build --no-cached
+Pop-Location
+
+deactivate
+```
+
+기존 `.aws-sam/build.toml`을 읽는 중 UnicodeDecodeError가
+발생하면, 해당 파일을 백업한 뒤 다시 빌드한다.
+
+```powershell
+# infra 폴더에서 실행
+Rename-Item .\.aws-sam\build.toml `
+    "build.toml.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+
+sam build --no-cached
+```
+
+SAM 빌드에는 원본 데이터, 인증 정보 및 로컬 검증 산출물이
+포함되지 않아야 한다. 다만 8장에서 설명하는 통근 가공 JSON
+두 개는 Lambda 실행에 필요하므로 포함한다.
+
+`.lambda-src` 및 각 Lambda의 SAM 빌드 결과물에서
+`data/derived/commute_graph_v1.json`과
+`data/derived/dong_station_walk_v1.json`의 포함 여부를 확인한다.
+`data/raw/`, 원천 CSV·XLSX, `.env`, 로컬 가상환경은 포함하지 않는다.
+
+
+## 8. 통근 데이터 Lambda 패키징
+
+추천 API에서 사용하는 통근 데이터는 로컬에서 생성한 다음 두 파일이다.
+
+- `backend/data/derived/commute_graph_v1.json`
+- `backend/data/derived/dong_station_walk_v1.json`
+
+`infra/prepare_lambda_source.py`는 기존 백엔드 코드와 requirements.txt에 더해 위 두 파일을 `.lambda-src/data/derived/`로 복사한다.
+
+두 파일 중 하나라도 없으면 패키지 준비 단계에서 실패한다. 최초 배포 또는 통근 데이터 갱신 시 가공 파일을 먼저 생성해야 한다.
+
+API Lambda 환경변수:
+
+| 환경변수 | 값 |
+|---|---|
+| SARI_COMMUTE_GRAPH | /var/task/data/derived/commute_graph_v1.json |
+| SARI_DONG_WALK | /var/task/data/derived/dong_station_walk_v1.json |
+
+기존 공통 CodeUri를 유지하므로 다른 Lambda 패키지에도 두 가공 파일이 포함될 수 있다.
+
+원천 API JSON, CSV, XLSX, 보완 스냅샷, 인증키 및 `.env`는 패키징하지 않는다. 기존 `data/` 전체 제외 방침에서 필요한 가공 JSON 두 개만 예외로 포함한다.
+
+### 통근 그래프 재생성
+
+backend 디렉터리에서 실행한다.
+
+```powershell
+uv run --with openpyxl python -m sari.commute.build `
+    data/raw/seoul-station-master/2026-11-27 `
+    data/raw/seoul-metro-coords/2026-11-27 `
+    data/raw/seoul-metro-intervals/2026-11-27 `
+    data/supplemented/raw/seoul-timetable/2026-11-27 `
+    --national-timetable data/raw/_incoming/national_rail_timetable.xlsx `
+    --out data/derived/commute_graph_v1.json `
+    --dong-walk
+```
+
+`DATABASE_URL`은 서비스 DB와 동일한 행정동 대표점을 가진 DB를 가리켜야 한다.
+
+### 배포 검증 조건
+
+- 그래프 생성 종료 코드 0, failures 및 gaps 없음.
+- 두 가공 파일의 그래프 SHA256 및 행정동 대표점 일치.
+- `.lambda-src` 및 SAM 빌드 결과물에 가공 JSON 두 개 포함.
+- 원천 데이터 및 인증 정보 미포함.
+- 배포된 추천 API에서 COMMUTE_DATA_UNAVAILABLE 오류가 발생하지 않는지 확인.
+
+통근 데이터 원천 및 보정 정책은 `docs/tdd/s2b-station-graph.tdd.md`의 후속 5 항목을 참조한다.
+
+
+## 9. 전월세 적재 검증 및 시세 통계 갱신
+
+전월세 백필 적재 결과를 확인하고 시세 통계를 갱신하기 위해
+적재 Lambda에 두 개의 내부 운영 명령을 제공한다.
+
+| action | 입력 | 동작 |
+|---|---|---|
+| `verify_rent_contracts` | `month` (`YYYY-MM`) | 계약월별 RDS 행 수와 체크섬 확인 |
+| `refresh_rent_stats` | `as_of` (`YYYY-MM-DD`) | 기준일에 따른 시세 통계 갱신 |
+
+두 명령은 HTTP API가 아니라 AWS Lambda 직접 호출로 실행한다.
+Lambda 호출 권한이 있는 운영자가 사용하며, 임의 SQL을 전달하는
+기능은 제공하지 않는다. S3 이벤트와 내부 명령을 혼합하여 전달하지 않는다.
+
+기존 S3 manifest 이벤트 기반 적재 방식은 유지한다.
+
+### 계약월별 적재 결과 검증
+
+`verify_rent_contracts`는 읽기 전용 트랜잭션에서 다음을 조회한다.
+
+- 실제 `rent_contract`의 계약월별 행 수
+- 정렬된 natural_key를 기준으로 계산한 MD5 체크섬
+- 전체 계약 행 내용을 기준으로 계산한 SHA-256
+- `load_unit`에 기록된 행 수, 체크섬, 원본 스냅샷 경로
+
+실제 RDS 행 수와 MD5가 `load_unit` 기록과 일치하는지는
+`matches_load_unit`으로 반환한다.
+
+`content_sha256`은 재적재 전후 전체 행 내용의 동일성을 확인할
+때 사용한다. MD5와 SHA-256은 서로 다른 검사 목적이며,
+`matches_load_unit`만으로 SHA-256까지 일치했다고 판단하지 않는다.
+
+PowerShell에서 실행하는 예시:
+
+```powershell
+$loaderFunction = "<LoadFunctionName>"
+$verifyDir = Join-Path $env:TEMP ("sari-verify-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $verifyDir | Out-Null
+
+$payloadFile = Join-Path $verifyDir "verify-request.json"
+$resultFile = Join-Path $verifyDir "verify-result.json"
+
+$payload = @{
+    action = "verify_rent_contracts"
+    month = "2026-09"
+}
+
+[System.IO.File]::WriteAllText(
+    $payloadFile,
+    ($payload | ConvertTo-Json -Compress),
+    [System.Text.UTF8Encoding]::new($false)
+)
+
+aws lambda invoke `
+    --function-name $loaderFunction `
+    --cli-binary-format raw-in-base64-out `
+    --payload "fileb://$payloadFile" `
+    $resultFile
+
+Get-Content $resultFile -Raw -Encoding UTF8
+```
+
+공유 자격 증명의 별도 프로파일을 사용하는 경우 AWS CLI 명령에
+`--profile <ProfileName>`을 지정한다. 리전은 배포된 스택의 리전과
+일치해야 한다.
+
+확인 조건:
+
+- Lambda 호출 응답에 `FunctionError`가 없다.
+- 결과의 `status`가 `verified`다.
+- `row_count`가 해당 계약월의 예상 정제 행 수와 일치한다.
+- `matches_load_unit`이 `true`다.
+- `snapshot`이 적재한 원본 스냅샷과 일치한다.
+
+멱등성 검증 시에는 동일 스냅샷의 manifest만 다시 올리고
+CloudWatch에서 재적재 완료를 확인한 뒤 같은 명령을 다시 실행한다.
+재적재 전후 `row_count`, `checksum`, `content_sha256`을 비교한다.
+
+### 시세 통계 갱신
+
+통계 계산에 필요한 계약월의 적재가 모두 완료된 뒤 실행한다.
+
+기본 정책:
+
+- 최근 2개월 제외
+- 이전 12개월 통계 산출
+- 신규 월세 계약 사용
+- 최소 표본 수 30
+- 행정동 → 자치구 → 서울 전체 순서로 대체
+- 전체 유형 427개 행정동 × 3개 면적 구간 커버리지 검사
+
+기존 계약 데이터 적재와 동시에 실행하지 않는다.
+
+```powershell
+$payloadFile = Join-Path $verifyDir "refresh-request.json"
+$resultFile = Join-Path $verifyDir "refresh-result.json"
+
+$payload = @{
+    action = "refresh_rent_stats"
+    as_of = "2026-11-28"
+}
+
+[System.IO.File]::WriteAllText(
+    $payloadFile,
+    ($payload | ConvertTo-Json -Compress),
+    [System.Text.UTF8Encoding]::new($false)
+)
+
+aws lambda invoke `
+    --function-name $loaderFunction `
+    --cli-binary-format raw-in-base64-out `
+    --payload "fileb://$payloadFile" `
+    $resultFile
+
+Get-Content $resultFile -Raw -Encoding UTF8
+```
+
+`as_of`는 원하는 통계 기준일로 변경한다.
+예시 기준일인 2026-11-28의 통계 산출 기간은
+2025-10-01~2026-09-30이다.
+
+응답의 `status`, `period_start`, `period_end`, `levels`, `unmapped`를
+확인한다. `levels`는 행정동·자치구·서울 전체 대체 수준별 통계 행 수다.
+
+통계 기간의 계약월이 누락됐거나 매핑 누락 비율이 상한을 넘거나
+전체 유형 통계 커버리지가 충족되지 않으면 통계 갱신은 실패하고
+트랜잭션이 롤백된다.
+
+Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행이
+실패할 수 있으므로 호출 결과의 `FunctionError`와 실제 응답
+본문을 함께 확인한다.
+
+### 추천 API 확인
+
+시세 통계 갱신 후 `POST /v1/recommendations/areas`를 호출한다.
+기존 `backend/tests/s4_fixtures.py`의 P1~P3 조건을 재사용할 수 있다.
+
+- HTTP 200, `success=true`
+- `meta.rent_period`가 갱신한 통계 기간과 일치
+- 반환된 추천 결과가 통근시간 및 예산 내 거래 비율 조건을 충족
+- 전환율 및 동 점수 데이터가 없다면 해당 누락 상태를 확인
+
+추천 후보가 없을 때의 정상적인 빈 응답과 서버 오류를 구분한다.
+지역 추천 성공만으로 건물 추천이나 전체 API 성능 검증이
+완료됐다고 판단하지 않는다.
+
+실환경 검증 결과는 `docs/eval/aws-integration-check.md`에 기록한다.
