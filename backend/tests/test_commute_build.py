@@ -849,3 +849,9 @@ def test_supplement_missing_kachisan_platform():
 
     # 보완을 다시 실행해도 역이 중복되지 않는다.
     assert supplement_master(result, coords) == result
+
+def test_default_output_uses_backend_data_directory():
+    backend = Path(__file__).resolve().parents[1]
+    expected = backend / "data" / "derived" / "commute_graph_v1.json"
+
+    assert build.DEFAULT_OUT == expected

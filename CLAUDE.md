@@ -37,7 +37,7 @@
 
 ## 명령어
 
-CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --locked --group model`·ruff check·ruff format --check·`uv run pyright sari`·pytest(PostGIS 서비스로 DB 테스트 포함, `--cov-fail-under=80`)·requirements.txt 일치, 프런트 `npm ci`·lint·`npm run coverage`(vitest 임계값 80%)·build·`npm run check:bundle`, 인프라 `sam validate --lint`·`sam build`·API 패키지 크기(240MB 미만). 아래 목록 중 개발 서버·`sam deploy`는 CI가 돌리지 않는다. 배포는 `docs/deploy.md`.
+CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --locked --group model`·ruff check·ruff format --check·`uv run pyright sari`·pytest(PostGIS 서비스로 DB 테스트 포함, `--cov-fail-under=80`)·requirements.txt 일치, 프런트 `npm ci`·lint·`npm run coverage`(vitest 임계값 80%)·build·`npm run check:bundle`, 인프라 `sam validate --lint`·`python infra/build_lambda.py`·API 패키지 크기(240MB 미만). 아래 목록 중 개발 서버·`sam deploy`는 CI가 돌리지 않는다. 배포는 `docs/deploy.md`.
 
 - 백엔드(`backend/`): `uv sync --group model`(CI와 같다. 빼면 `sari.model` 테스트가 import 오류) · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
 - DB(로컬): `docker compose up -d db` · `uv run python -m sari.db.migrate` · 행정동 `uv run python -m sari.data.adm_dong fetch|load <스냅샷 폴더>|export-map`, 행정동↔법정동 `uv run python -m sari.data.kikmix fetch|load <스냅샷 폴더>`(adm_dong 다음에). DB 테스트는 `TEST_DATABASE_URL`이 있어야 돈다(`.env.example`). 마이그레이션 파일은 `backend/sari/db/migrations/YYYYMMDDHHMM_설명.sql`(적용기가 모든 파일을 한 트랜잭션에서 돌리므로 `CREATE INDEX CONCURRENTLY`는 쓸 수 없고, `ALTER TYPE ... ADD VALUE`로 더한 값은 같은 실행 안에서 쓸 수 없다)
@@ -45,4 +45,5 @@ CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --l
 - KPI 평가(S8a·S8b): 시뮬레이션 `uv run python -m sari.eval.run --split tuning|heldout --seed <시드> --out <폴더>` · 참가자 원자료 `participants-template --out ../data/participants/<csv>`·`check-participants <csv>`(원자료는 `.gitignore`가 막는 `data/participants/` 아래에만 둔다) · 보고서 `report --sim <폴더> [--participants <csv>] [--changes <md>] --out <md>`(합성 예시는 `report --synthetic <시드>`, `docs/eval/kpi-report.example.md`). 계획서 `docs/eval/kpi-protocol.md`, 사전 등록 값 `sari/eval/protocol.py`
 - 의존성을 바꾸면: `uv export --no-dev --no-hashes --no-emit-project -o requirements.txt`(SAM 빌드용, CI가 일치를 검사한다)
 - 프런트(`frontend/`): `npm ci` · `npm run lint` · `npm test` · `npm run coverage` · `npm run build` · 개발 서버 `npm run dev`(`/health`·`/v1`을 8000으로 프록시. 실제 API는 `frontend/.env.local`에 `VITE_API_MODE=live`, 기본은 목업) · API 계약 타입 `npm run gen:api`(`docs/api/openapi.json` → `src/api/openapi.snapshot.json`·`schema.gen.ts`)
-- 인프라(`infra/`): `sam validate --lint` · `sam build` · `sam deploy`
+- 인프라(저장소 루트): `sam validate --lint --template infra/template.yaml` · `python infra/build_lambda.py`
+- 인프라 배포(`infra/`): `sam deploy` (전체 빌드 성공 후)

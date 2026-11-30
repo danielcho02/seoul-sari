@@ -30,8 +30,7 @@ aws sts get-caller-identity
 ```bash
 cd infra
 env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
-python prepare_lambda_source.py
-sam build
+python build_lambda.py
 sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
 ```
 
@@ -315,9 +314,13 @@ SAM 빌드에는 원본 데이터, 인증 정보 및 로컬 검증 산출물이
 포함되지 않아야 한다. 다만 8장에서 설명하는 통근 가공 JSON
 두 개는 Lambda 실행에 필요하므로 포함한다.
 
-`.lambda-src` 및 각 Lambda의 SAM 빌드 결과물에서
+`.lambda-src/api/` 및 `.aws-sam/build/ApiFunction/`에서
 `data/derived/commute_graph_v1.json`과
-`data/derived/dong_station_walk_v1.json`의 포함 여부를 확인한다.
+`data/derived/dong_station_walk_v1.json`의 포함 여부와
+원본 파일 대비 SHA-256 일치 여부를 확인한다.
+
+`.lambda-src/common/` 및 MigrateFunction, LoadFunction,
+CollectFunction의 빌드 결과물에는 위 두 파일이 포함되지 않아야 한다.
 `data/raw/`, 원천 CSV·XLSX, `.env`, 로컬 가상환경은 포함하지 않는다.
 
 
@@ -328,9 +331,95 @@ SAM 빌드에는 원본 데이터, 인증 정보 및 로컬 검증 산출물이
 - `backend/data/derived/commute_graph_v1.json`
 - `backend/data/derived/dong_station_walk_v1.json`
 
-`infra/prepare_lambda_source.py`는 기존 백엔드 코드와 requirements.txt에 더해 위 두 파일을 `.lambda-src/data/derived/`로 복사한다.
+`infra/prepare_lambda_source.py`는 백엔드 코드와 requirements.txt를
+API용 패키지와 공통 패키지로 분리한다.
 
-두 파일 중 하나라도 없으면 패키지 준비 단계에서 실패한다. 최초 배포 또는 통근 데이터 갱신 시 가공 파일을 먼저 생성해야 한다.
+| 패키지 경로 | 대상 Lambda | 통근 데이터 |
+|---|---|---|
+| `.lambda-src/api/` | ApiFunction | 포함 |
+| `.lambda-src/common/` | MigrateFunction, LoadFunction, CollectFunction | 미포함 |
+
+API용 통근 데이터는 `.lambda-src/api/data/derived/`에 복사한다.
+복사 전 통근 그래프의 SHA-256과 도보 데이터에 기록된 그래프
+SHA-256의 일치 여부를 검사하며, 복사 후 원본과 패키지 파일의
+동일성을 검사한다.
+
+전체 빌드는 저장소 루트에서 `python infra/build_lambda.py`로 실행한다.
+
+통근 데이터 없이 공통 Lambda를 개별 빌드하려면
+`python infra/build_lambda.py --common-function MigrateFunction`과
+같이 대상 Lambda의 논리 ID를 지정한다.
+
+개별 빌드 결과물은 `infra/.aws-sam/partial/`에 별도로 저장하며
+전체 스택 배포에는 사용하지 않는다.
+배포 전에는 반드시 전체 빌드를 다시 실행한다.
+
+전체 빌드에서는 두 파일 중 하나라도 없으면 패키지 준비 단계에서 실패한다.
+통근 데이터가 없는 환경에서는 공통 Lambda만 개별 빌드할 수 있다.
+최초 전체 빌드 전에는 운영용 통근 가공 파일을 복구하거나 생성해야 한다.
+
+### 운영용 통근 데이터 스냅샷 복구
+
+운영용 통근 그래프와 행정동별 역 도보 데이터는 기존 데이터 버킷의
+`derived/commute-v1/<스냅샷 날짜>/`에 보관한다.
+
+스냅샷은 다음 세 파일로 구성한다.
+
+- `commute_graph_v1.json`
+- `dong_station_walk_v1.json`
+- `manifest.json`
+
+manifest에는 각 파일의 SHA-256, 가공 파일 생성일(base_date),
+스냅샷 보관일(collected), 행정동 수(row_count)를 기록한다.
+
+현재 스냅샷은 `derived/commute-v1/2026-12-01/`이며,
+2026-11-27에 생성한 통근 가공 파일을 사용한다.
+
+저장소를 새로 clone한 환경에서는 AWS 자격 증명을 설정하고
+DataBucketName 스택 출력값으로 데이터 버킷을 확인한 뒤,
+운영 스냅샷을 다운로드한다.
+
+다음은 Windows PowerShell 기준 복구 절차다.
+저장소 루트에서 실행하며, AWS 프로필은 본인 환경에 맞게 지정한다.
+
+```powershell
+$profile = "cloudproject"
+
+$bucket = aws cloudformation describe-stacks `
+    --stack-name seoul-sari `
+    --profile $profile `
+    --region us-east-1 `
+    --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue | [0]" `
+    --output text
+
+$snap = "derived/commute-v1/2026-12-01"
+
+aws s3 cp "s3://$bucket/$snap/" "backend/data/$snap/" `
+    --recursive --profile $profile --region us-east-1
+```
+
+다운로드가 성공하면 backend 폴더에서 복구한다.
+
+```powershell
+cd backend
+uv sync --locked
+uv run --locked python -m sari.commute.snapshot restore data/derived/commute-v1/2026-12-01
+cd ..
+```
+
+복구 시 manifest에 기록된 파일 해시와 그래프·도보 데이터의
+해시 관계를 확인한다. 기존 운영 파일의 내용이 다르면
+덮어쓰지 않고 실패한다.
+
+복구 후 Windows SAM 빌드 환경을 준비하고 전체 빌드를 실행한다.
+
+통근 데이터 갱신 시에는 새로운 날짜의 스냅샷을 생성하고
+JSON 파일 두 개를 먼저, manifest.json을 마지막에 업로드한다.
+기존 스냅샷은 덮어쓰지 않는다.
+
+통근 스냅샷은 Lambda 패키징용 가공 데이터이므로
+RDS 적재 대상이 아니며 raw/ 적재 이벤트를 발생시키지 않는다.
+CI 전용 합성 통근 데이터는 운영 스냅샷으로 저장하지 않는다.
 
 API Lambda 환경변수:
 
@@ -364,7 +453,9 @@ uv run --with openpyxl python -m sari.commute.build `
 
 - 그래프 생성 종료 코드 0, failures 및 gaps 없음.
 - 두 가공 파일의 그래프 SHA256 및 행정동 대표점 일치.
-- `.lambda-src` 및 SAM 빌드 결과물에 가공 JSON 두 개 포함.
+- API용 패키지 및 ApiFunction 빌드 결과물에 통근 가공 JSON 두 개 포함.
+- 두 JSON 파일의 SHA-256이 로컬 원본과 일치.
+- MigrateFunction, LoadFunction, CollectFunction의 빌드 결과물에는 통근 가공 JSON 미포함.
 - 원천 데이터 및 인증 정보 미포함.
 - 배포된 추천 API에서 COMMUTE_DATA_UNAVAILABLE 오류가 발생하지 않는지 확인.
 
