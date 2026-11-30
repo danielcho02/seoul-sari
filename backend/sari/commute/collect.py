@@ -23,7 +23,11 @@ from sari.commute.sources import (
     parse_station_master,
     parse_timetable,
 )
-from sari.data.rent_collect import _OPENER
+from sari.data.seoul_http import (
+    RETRYABLE_HTTP_CODES,
+    get_opener,
+    validate_seoul_url,
+)
 from sari.data.snapshot import read_snapshot, write_snapshot
 
 API_HOST = "http://openapi.seoul.go.kr:8088"
@@ -108,9 +112,11 @@ def fetch_page(
     if suffix:
         url += suffix + "/"
 
+    validate_seoul_url(url)
+
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            with _OPENER.open(url, timeout=TIMEOUT) as response:
+            with get_opener().open(url, timeout=TIMEOUT) as response:
                 raw = response.read()
 
             decode_page(raw, service)
@@ -120,7 +126,7 @@ def fetch_page(
         except urllib.error.HTTPError as error:
             error.close()
 
-            if error.code not in (429, 500, 502, 503, 504):
+            if error.code not in RETRYABLE_HTTP_CODES:
                 raise RuntimeError(f"{service}: HTTP {error.code}") from None
 
             reason = f"HTTP {error.code}"
@@ -306,6 +312,9 @@ def collect_csv(
         ),
     )
 
+    # 모든 원천을 검증하기 전에는 스냅샷을 저장하지 않는다.
+    prepared = []
+
     for source, filename, parser, url, base_date in specs:
         raw = (incoming / filename).read_bytes()
         rows = parser(raw)
@@ -313,13 +322,46 @@ def collect_csv(
         if not rows:
             raise ValueError(f"빈 CSV: {filename}")
 
+        prepared.append((source, filename, raw, url, len(rows), base_date))
+
+    pending = []
+
+    # 기존 스냅샷도 모두 검증한 뒤 신규 저장을 시작한다.
+    for source, filename, raw, url, row_count, base_date in prepared:
+        folder = root / "raw" / source / collected.isoformat()
+
+        if folder.is_symlink():
+            raise ValueError(f"심볼릭 링크 스냅샷: {folder}")
+
+        if not folder.exists():
+            pending.append((source, filename, raw, url, row_count, base_date))
+            continue
+
+        manifest, saved = read_snapshot(folder)
+
+        expected = {
+            "source": source,
+            "source_url": url,
+            "collected": collected.isoformat(),
+            "base_date": base_date,
+            "row_count": row_count,
+        }
+
+        if any(manifest.get(key) != value for key, value in expected.items()) or saved != {
+            filename: raw
+        }:
+            raise FileExistsError(f"기존 CSV 스냅샷 불일치: {folder}")
+
+        print(f"기존 스냅샷 재사용: {folder}")
+
+    for source, filename, raw, url, row_count, base_date in pending:
         save_snapshot(
             root,
             source,
             collected,
             {filename: raw},
             url,
-            len(rows),
+            row_count,
             base_date,
         )
 
