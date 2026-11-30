@@ -184,6 +184,35 @@ def test_downloads_snapshot_calls_loader_and_cleans_tmp(tmp_path, work, monkeypa
     assert "파일 2개" in logged and "manifest 행 2" in logged and "rows=2" in logged
 
 
+def test_backfill_uses_contract_stage(tmp_path, work, monkeypatch):
+    source = "seoul-rent-backfill-2026-09-2026-10"
+    key = f"raw/{source}/2026-10-19/manifest.json"
+
+    folder = _snapshot(tmp_path / "src", source=source)
+    s3 = FakeS3(_objects(folder))
+    calls = []
+
+    # 실제 DB 적재 대신 어떤 함수가 호출되는지만 기록한다.
+    monkeypatch.setattr(rent, "stage_rent_contracts", _recording_loader(calls))
+    conn = FakeConn()
+
+    result = load_object(
+        s3,
+        BUCKET,
+        key,
+        connect=lambda: conn,
+        tmp_dir=work,
+    )
+
+    assert result["status"] == "loaded"
+    assert result["source"] == source
+    assert len(calls) == 1
+    assert calls[0][0] is conn
+    assert calls[0][2] == source
+    assert conn.entered and conn.exited
+    assert list(work.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -416,3 +445,439 @@ def test_end_to_end_amenity_snapshot_loads_as_loader_role(migrated_db, tmp_path,
     snap = "raw/sbiz_store/2026-10-19"
     assert units == [(c, 1, snap) for c in sorted(amenity.CATEGORIES)]
     assert list(work.iterdir()) == []
+
+
+def test_handler_dispatches_rent_verification(monkeypatch):
+    calls = []
+
+    def verify(month):
+        calls.append(month)
+        return {
+            "status": "verified",
+            "month": month,
+            "row_count": 25690,
+        }
+
+    monkeypatch.setattr(load_handler, "verify_rent_contracts", verify)
+
+    result = load_handler.handler(
+        {
+            "action": "verify_rent_contracts",
+            "month": "2026-09",
+        },
+        None,
+    )
+
+    assert calls == ["2026-09"]
+    assert result == {
+        "status": "verified",
+        "month": "2026-09",
+        "row_count": 25690,
+    }
+
+
+def test_handler_dispatches_rent_stats_refresh(monkeypatch):
+    calls = []
+
+    def refresh(as_of):
+        calls.append(as_of)
+        return {
+            "status": "refreshed",
+            "as_of": as_of.isoformat(),
+        }
+
+    monkeypatch.setattr(load_handler, "refresh_rent_statistics", refresh)
+
+    result = load_handler.handler(
+        {
+            "action": "refresh_rent_stats",
+            "as_of": "2026-11-28",
+        },
+        None,
+    )
+
+    assert calls == [date(2026, 11, 28)]
+    assert result == {
+        "status": "refreshed",
+        "as_of": "2026-11-28",
+    }
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"action": "unknown"},
+        {"action": "verify_rent_contracts"},
+        {
+            "action": "verify_rent_contracts",
+            "month": "2026-13",
+        },
+        {
+            "action": "verify_rent_contracts",
+            "month": "2026-9",
+        },
+        {
+            "action": "verify_rent_contracts",
+            "month": "2026-09",
+            "sql": "SELECT 1",
+        },
+        {"action": "refresh_rent_stats"},
+        {
+            "action": "refresh_rent_stats",
+            "as_of": "2026-02-30",
+        },
+        {
+            "action": "refresh_rent_stats",
+            "as_of": "2026-11-28",
+            "window_months": 1,
+        },
+        {
+            "action": "verify_rent_contracts",
+            "month": "2026-09",
+            "Records": [],
+        },
+    ],
+)
+def test_handler_rejects_invalid_internal_action(monkeypatch, event):
+    monkeypatch.setattr(load_handler, "_connect", _no_connect)
+
+    with pytest.raises(ValueError):
+        load_handler.handler(event, None)
+
+
+def test_verify_rent_contracts_with_real_db(migrated_db, tmp_path, monkeypatch):
+    from tests.test_rent_stage import make_snapshot
+
+    folder = make_snapshot(tmp_path)
+
+    with psycopg.connect(migrated_db) as conn:
+        rent.stage_rent_contracts(conn, folder)
+
+        expected_count, expected_checksum = conn.execute(
+            rent._MONTH_CHECKSUM, ("2026-09",)
+        ).fetchone()
+
+        ensure_login_role(
+            conn,
+            "sari_loader",
+            "sari_write",
+            "test-only-password",
+        )
+
+    loader_dsn = make_conninfo(
+        migrated_db,
+        user="sari_loader",
+        password="test-only-password",
+    )
+
+    monkeypatch.setenv("DATABASE_URL", loader_dsn)
+
+    event = {
+        "action": "verify_rent_contracts",
+        "month": "2026-09",
+    }
+
+    first = load_handler.handler(event, None)
+
+    assert first["status"] == "verified"
+    assert first["month"] == "2026-09"
+    assert first["row_count"] == expected_count == 1
+    assert first["checksum"] == expected_checksum
+    assert first["recorded_row_count"] == expected_count
+    assert first["recorded_checksum"] == expected_checksum
+    assert first["matches_load_unit"] is True
+
+    assert first["snapshot"] == ("raw/seoul-rent-backfill-2026-09-2026-10/2026-11-23")
+
+    assert re.fullmatch(r"[0-9a-f]{64}", first["content_sha256"])
+
+    with psycopg.connect(migrated_db) as conn:
+        rent.stage_rent_contracts(conn, folder)
+
+    second = load_handler.handler(event, None)
+
+    assert first == second
+
+    # Lambda 응답으로 직렬화할 수 있는지도 확인한다.
+    json.dumps(second)
+
+
+def test_verify_rent_contracts_without_loaded_month(migrated_db, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+
+    result = load_handler.handler(
+        {
+            "action": "verify_rent_contracts",
+            "month": "2026-09",
+        },
+        None,
+    )
+
+    assert result["status"] == "verified"
+    assert result["row_count"] == 0
+    assert result["recorded_row_count"] is None
+    assert result["recorded_checksum"] is None
+    assert result["snapshot"] is None
+    assert result["matches_load_unit"] is False
+
+
+def test_verify_rent_contracts_detects_record_mismatch(migrated_db, tmp_path, monkeypatch):
+    from tests.test_rent_stage import make_snapshot
+
+    folder = make_snapshot(tmp_path)
+
+    with psycopg.connect(migrated_db) as conn:
+        rent.stage_rent_contracts(conn, folder)
+
+        conn.execute("""
+            UPDATE load_unit
+            SET checksum = 'incorrect-checksum'
+            WHERE source = 'seoul-rent'
+              AND unit = '2026-09'
+        """)
+
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+
+    result = load_handler.handler(
+        {
+            "action": "verify_rent_contracts",
+            "month": "2026-09",
+        },
+        None,
+    )
+
+    assert result["row_count"] == 1
+    assert result["recorded_row_count"] == 1
+    assert result["recorded_checksum"] == "incorrect-checksum"
+    assert result["checksum"] != result["recorded_checksum"]
+    assert result["matches_load_unit"] is False
+
+
+def _seed_rent_refresh_data(conn, tmp_path):
+    """운영 통계 정책과 동일하게 427개 동과 12개월 계약을 준비한다."""
+    from sari.data.rent_clean import parse_row
+    from tests.test_rent_load import (
+        PRIOR_MONTHS,
+        _boundary_rows,
+        _seed_dongs,
+        _snapshot,
+        contract,
+    )
+
+    _seed_dongs(conn)
+
+    # 기존 3개 테스트 행정동에 가상 행정동 424개를 추가한다.
+    conn.execute("""
+        INSERT INTO adm_dong (
+            adm_cd10, adm_cd8, sgg_cd5, gu_name, dong_name,
+            geom, rep_point, code_base_date
+        )
+        SELECT
+            '11140' || lpad(i::text, 3, '0') || '00',
+            '11140' || lpad(i::text, 3, '0'),
+            '11140',
+            '중구',
+            '테스트동' || i::text,
+            ST_Multi(
+                ST_MakeEnvelope(
+                    127.0, 37.5, 127.009, 37.51, 4326
+                )
+            ),
+            ST_SetSRID(
+                ST_MakePoint(127.005, 37.505), 4326
+            ),
+            '2026-07-01'
+        FROM generate_series(1, 424) AS g(i)
+        WHERE i <> 520
+    """)
+
+    conn.execute("""
+        INSERT INTO adm_beop_map (
+            adm_cd10, beop_cd10, beop_name, code_base_date
+        )
+        SELECT adm_cd10, '1114010300', 'Z동', '2026-07-01'
+        FROM adm_dong
+        WHERE dong_name LIKE '테스트동%'
+    """)
+
+    for month in PRIOR_MONTHS:
+        if month < "2025-10":
+            continue
+
+        raw = contract(
+            "1114010300",
+            f"{month.replace('-', '')}15",
+            0,
+            30000,
+            BLDG_NM="prior",
+        )
+
+        rent._replace_month(
+            conn,
+            month,
+            [parse_row(raw)],
+            "prior",
+        )
+
+    folder = _snapshot(
+        tmp_path,
+        _boundary_rows(),
+        collected=date(2026, 11, 28),
+    )
+
+    rent.stage_rent_contracts(conn, folder)
+
+    assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 427
+
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM load_unit WHERE source = %s",
+            (rent.SOURCE,),
+        ).fetchone()[0]
+        == 12
+    )
+
+
+def test_refresh_rent_statistics_with_real_db(migrated_db, tmp_path, monkeypatch):
+    with psycopg.connect(migrated_db) as conn:
+        _seed_rent_refresh_data(conn, tmp_path)
+
+        ensure_login_role(
+            conn,
+            "sari_loader",
+            "sari_write",
+            "test-only-password",
+        )
+
+        contracts_before = conn.execute("""
+            SELECT *
+            FROM rent_contract
+            ORDER BY natural_key
+        """).fetchall()
+
+        units_before = conn.execute("""
+            SELECT *
+            FROM load_unit
+            ORDER BY source, unit
+        """).fetchall()
+
+    loader_dsn = make_conninfo(
+        migrated_db,
+        user="sari_loader",
+        password="test-only-password",
+    )
+
+    monkeypatch.setenv("DATABASE_URL", loader_dsn)
+
+    event = {
+        "action": "refresh_rent_stats",
+        "as_of": "2026-11-28",
+    }
+
+    first = load_handler.handler(event, None)
+
+    assert first["status"] == "refreshed"
+    assert first["as_of"] == "2026-11-28"
+    assert first["period_start"] == "2025-10-01"
+    assert first["period_end"] == "2026-09-30"
+
+    json.dumps(first)
+
+    with psycopg.connect(migrated_db) as conn:
+        stats_before = conn.execute("""
+            SELECT *
+            FROM rent_stats
+            ORDER BY adm_cd10, type_mask, area_band
+        """).fetchall()
+
+        all_type_count = conn.execute("""
+            SELECT count(*)
+            FROM rent_stats
+            WHERE type_mask = 15
+        """).fetchone()[0]
+
+    assert all_type_count == 427 * 3
+    assert sum(first["levels"].values()) == len(stats_before)
+
+    second = load_handler.handler(event, None)
+
+    assert first == second
+
+    with psycopg.connect(migrated_db) as conn:
+        stats_after = conn.execute("""
+            SELECT *
+            FROM rent_stats
+            ORDER BY adm_cd10, type_mask, area_band
+        """).fetchall()
+
+        contracts_after = conn.execute("""
+            SELECT *
+            FROM rent_contract
+            ORDER BY natural_key
+        """).fetchall()
+
+        units_after = conn.execute("""
+            SELECT *
+            FROM load_unit
+            ORDER BY source, unit
+        """).fetchall()
+
+    # 통계 생성 시각(computed_at)을 제외하면 통계는 동일해야 한다.
+    assert [row[:-1] for row in stats_before] == [row[:-1] for row in stats_after]
+
+    assert contracts_before == contracts_after
+    assert units_before == units_after
+
+
+def test_refresh_rent_statistics_preserves_existing_stats_on_failure(
+    migrated_db, tmp_path, monkeypatch
+):
+    with psycopg.connect(migrated_db) as conn:
+        _seed_rent_refresh_data(conn, tmp_path)
+
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+
+    event = {
+        "action": "refresh_rent_stats",
+        "as_of": "2026-11-28",
+    }
+
+    load_handler.handler(event, None)
+
+    with psycopg.connect(migrated_db) as conn:
+        stats_before = conn.execute("""
+            SELECT *
+            FROM rent_stats
+            ORDER BY adm_cd10, type_mask, area_band
+        """).fetchall()
+
+        # 한 계약월의 적재가 누락된 상황을 재현한다.
+        conn.execute(
+            """
+            DELETE FROM load_unit
+            WHERE source = %s AND unit = '2025-10'
+        """,
+            (rent.SOURCE,),
+        )
+
+        conn.execute("""
+            DELETE FROM rent_contract
+            WHERE contract_month = '2025-10'
+        """)
+
+    assert stats_before
+
+    with pytest.raises(RentLoadError) as exc:
+        load_handler.handler(event, None)
+
+    assert exc.value.code == "missing_months"
+    assert "2025-10" in str(exc.value)
+
+    with psycopg.connect(migrated_db) as conn:
+        stats_after = conn.execute("""
+            SELECT *
+            FROM rent_stats
+            ORDER BY adm_cd10, type_mask, area_band
+        """).fetchall()
+
+    assert stats_before == stats_after

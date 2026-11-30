@@ -768,3 +768,84 @@ def test_cli_dong_walk_only_loads_with_the_graph_it_was_built_from(
     assert build.main([*second, *SMALL]) == 0
     with pytest.raises(build.StaleDongWalkError, match="--dong-walk"):
         load_dong_walk(walk_path, graph_sha256=build.file_sha256(out), rep_points=points)
+
+
+def test_interval_branch_predecessors():
+    from sari.commute.build import interval_edges
+    from sari.commute.sources import IntervalRow
+
+    rows = [
+        IntervalRow("2", "시청", 0, 0),
+        IntervalRow("2", "용답", 3.0, 2.3),
+        IntervalRow("2", "신설동", 1.5, 1.2),
+        IntervalRow("2", "도림천", 1.5, 1.0),
+        IntervalRow("5", "하남검단산", 0, 0),
+        IntervalRow("5", "둔촌동", 110 / 60, 1.2),
+    ]
+
+    code_of = {
+        ("2", "시청"): "0201",
+        ("2", "성수"): "0211",
+        ("2", "용답"): "0244",
+        ("2", "신설동"): "0246",
+        ("2", "신도림"): "0234",
+        ("2", "도림천"): "0247",
+        ("5", "하남검단산"): "2566",
+        ("5", "강동"): "2549",
+        ("5", "둔촌동"): "2555",
+    }
+
+    edges, unmatched = interval_edges(rows, code_of)
+
+    assert unmatched == []
+
+    assert edges[("2", "0211", "0244")] == (3.0, 2.3)
+    assert edges[("2", "0234", "0247")] == (1.5, 1.0)
+    assert edges[("5", "2549", "2555")] == (110 / 60, 1.2)
+
+    assert ("2", "0201", "0244") not in edges
+    assert ("2", "0246", "0247") not in edges
+    assert ("5", "2555", "2566") not in edges
+
+
+def test_supplement_missing_kachisan_platform():
+    from sari.commute.build import group_complexes, supplement_master
+    from sari.commute.sources import CoordRow, MasterRow
+
+    master = [
+        MasterRow(
+            code="2519",
+            name="까치산",
+            line="5",
+            lat=37.531768,
+            lng=126.846683,
+        ),
+    ]
+
+    coords = [
+        CoordRow(
+            line="2",
+            name="까치산",
+            lat=37.53181,
+            lng=126.846706,
+        ),
+    ]
+
+    result = supplement_master(master, coords)
+
+    assert len(master) == 1
+    assert len(result) == 2
+
+    extra = next(r for r in result if r.code == "0200")
+
+    assert extra.line == "2"
+    assert extra.name == "까치산"
+    assert extra.lat == coords[0].lat
+    assert extra.lng == coords[0].lng
+
+    complexes = group_complexes(result)
+
+    assert complexes["0200"] == complexes["2519"]
+
+    # 보완을 다시 실행해도 역이 중복되지 않는다.
+    assert supplement_master(result, coords) == result

@@ -54,6 +54,19 @@ LINE_ALIASES = {
     "우이신설경전철": "우이신설",
     "신림선": "신림",
     "신림경전철": "신림",
+    "경부선": "1",
+    "경원선": "1",
+    "경인선": "1",
+    "장항선": "1",
+    "일산선": "3",
+    "과천선": "4",
+    "안산선": "4",
+    "진접선": "4",
+    "7호선(인천)": "7",
+    "별내선": "8",
+    "9호선(연장)": "9",
+    "신분당선(연장)": "신분당",
+    "신분당선(연장2)": "신분당",
 }
 MASTER_LAT = "LAT"
 MASTER_LNG = "LOT"
@@ -126,10 +139,20 @@ class StopTime:
     express: bool
 
 
+STATION_NAME_ALIASES = {
+    "당고개": "불암산",
+    "뚝섬유원지": "자양",
+}
+
+
 def normalize_name(name: str) -> str:
-    """환승역 묶기·원천 간 대조용 역명: 괄호 부기와 끝의 "역"을 뗀다."""
+    """환승역 묶기·원천 간 대조용 역명 정규화."""
     name = _PAREN.sub("", name).strip()
-    return name[:-1] if name.endswith("역") and len(name) > 2 else name
+
+    if name.endswith("역") and len(name) > 2:
+        name = name[:-1]
+
+    return STATION_NAME_ALIASES.get(name, name)
 
 
 def normalize_line(line: str) -> str:
