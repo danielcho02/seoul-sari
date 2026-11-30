@@ -11,7 +11,7 @@ import tempfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 from urllib.parse import quote_plus
 
 import boto3
@@ -614,7 +614,7 @@ def test_verify_rent_contracts_without_loaded_month(migrated_db, monkeypatch):
         None,
     )
 
-    assert result["status"] == "verified"
+    assert result["status"] == "missing_load_unit"
     assert result["row_count"] == 0
     assert result["recorded_row_count"] is None
     assert result["recorded_checksum"] is None
@@ -647,6 +647,7 @@ def test_verify_rent_contracts_detects_record_mismatch(migrated_db, tmp_path, mo
         None,
     )
 
+    assert result["status"] == "mismatch"
     assert result["row_count"] == 1
     assert result["recorded_row_count"] == 1
     assert result["recorded_checksum"] == "incorrect-checksum"
@@ -903,3 +904,122 @@ def test_skip_national_timetable_without_database():
 
     s3.download_file.assert_not_called()
     connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("actual", "recorded", "expected_status", "expected_match"),
+    [
+        (
+            (10, "abc"),
+            (10, "abc", "snapshot"),
+            "verified",
+            True,
+        ),
+        (
+            (0, None),
+            None,
+            "missing_load_unit",
+            False,
+        ),
+        (
+            (10, "abc"),
+            None,
+            "missing_load_unit",
+            False,
+        ),
+        (
+            (10, "abc"),
+            (9, "abc", "snapshot"),
+            "mismatch",
+            False,
+        ),
+        (
+            (10, "abc"),
+            (10, "different", "snapshot"),
+            "mismatch",
+            False,
+        ),
+    ],
+)
+def test_verify_rent_contract_status(
+    monkeypatch,
+    actual,
+    recorded,
+    expected_status,
+    expected_match,
+):
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+
+    conn.execute.side_effect = [
+        Mock(),
+        Mock(fetchone=Mock(return_value=actual)),
+        Mock(fetchone=Mock(return_value=recorded)),
+        [],
+    ]
+
+    monkeypatch.setattr(load_handler, "_connect", lambda: conn)
+
+    result = load_handler.verify_rent_contracts("2026-09")
+
+    assert result["status"] == expected_status
+    assert result["matches_load_unit"] is expected_match
+    assert result["row_count"] == actual[0]
+    assert result["checksum"] == actual[1]
+
+
+@pytest.mark.parametrize(
+    ("current_end", "as_of", "rejected"),
+    [
+        (None, date(2026, 11, 28), False),
+        (date(2026, 9, 30), date(2026, 11, 28), False),
+        (date(2026, 9, 30), date(2026, 12, 1), False),
+        (date(2026, 9, 30), date(2026, 10, 28), True),
+    ],
+)
+def test_refresh_rent_statistics_period_guard(
+    monkeypatch,
+    current_end,
+    as_of,
+    rejected,
+):
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+
+    conn.execute.side_effect = [
+        Mock(),
+        Mock(fetchone=Mock(return_value=(current_end,))),
+    ]
+
+    start, end = rent.stats_period(
+        as_of,
+        rent.EXCLUDE_RECENT_MONTHS,
+        rent.WINDOW_MONTHS,
+    )
+
+    refresh = Mock(
+        return_value=rent.StatsResult(
+            start,
+            end,
+            {"dong": 1, "gu": 0, "seoul": 0},
+            0,
+        )
+    )
+
+    monkeypatch.setattr(load_handler, "_connect", lambda: conn)
+    monkeypatch.setattr(rent, "refresh_rent_stats", refresh)
+
+    if rejected:
+        with pytest.raises(
+            rent.RentLoadError,
+            match="운영 통계 기간을 과거로 변경할 수 없다",
+        ):
+            load_handler.refresh_rent_statistics(as_of)
+
+        refresh.assert_not_called()
+    else:
+        result = load_handler.refresh_rent_statistics(as_of)
+
+        assert result["status"] == "refreshed"
+        assert result["period_end"] == end.isoformat()
+        refresh.assert_called_once_with(conn, as_of)

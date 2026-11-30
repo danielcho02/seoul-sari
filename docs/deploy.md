@@ -514,6 +514,14 @@ Lambda 호출 권한이 있는 운영자가 사용하며, 임의 SQL을 전달�
 때 사용한다. MD5와 SHA-256은 서로 다른 검사 목적이며,
 `matches_load_unit`만으로 SHA-256까지 일치했다고 판단하지 않는다.
 
+검증 결과의 `status`는 다음과 같이 구분한다.
+
+- `verified`: 실제 계약 데이터와 적재 기록의 행 수·체크섬이 일치한다.
+- `missing_load_unit`: 해당 계약월의 적재 기록이 없다.
+- `mismatch`: 실제 계약 데이터와 적재 기록이 일치하지 않는다.
+
+`matches_load_unit`은 기존과 동일하게 일치 여부를 반환한다.
+
 PowerShell에서 실행하는 예시:
 
 ```powershell
@@ -613,6 +621,13 @@ Get-Content $resultFile -Raw -Encoding UTF8
 Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행이
 실패할 수 있으므로 호출 결과의 `FunctionError`와 실제 응답
 본문을 함께 확인한다.
+
+운영 통계가 이미 존재하면 요청한 통계 종료일이
+기존 통계 종료일보다 오래된 경우 갱신을 거부한다.
+동일 기간의 재계산과 최신 기간으로의 갱신은 허용한다.
+
+검사는 기존 advisory lock을 획득한 트랜잭션 안에서
+통계 재계산 전에 수행한다.
 
 ### 추천 API 확인
 

@@ -109,8 +109,21 @@ def verify_rent_contracts(month: str) -> dict[str, Any]:
             recorded_checksum = recorded[1] if recorded else None
             snapshot = recorded[2] if recorded else None
 
+            matches = (
+                recorded is not None
+                and row_count == recorded_count
+                and checksum == recorded_checksum
+            )
+
+            if recorded is None:
+                status = "missing_load_unit"
+            elif not matches:
+                status = "mismatch"
+            else:
+                status = "verified"
+
             return {
-                "status": "verified",
+                "status": status,
                 "month": month,
                 "row_count": row_count,
                 "checksum": checksum,
@@ -118,11 +131,7 @@ def verify_rent_contracts(month: str) -> dict[str, Any]:
                 "recorded_row_count": recorded_count,
                 "recorded_checksum": recorded_checksum,
                 "snapshot": snapshot,
-                "matches_load_unit": (
-                    recorded is not None
-                    and row_count == recorded_count
-                    and checksum == recorded_checksum
-                ),
+                "matches_load_unit": matches,
             }
 
 
@@ -135,8 +144,27 @@ def refresh_rent_statistics(as_of: date) -> dict[str, Any]:
                 (rent.SOURCE,),
             )
 
-            result = rent.refresh_rent_stats(conn, as_of)
+            _, requested_end = rent.stats_period(
+                as_of,
+                rent.EXCLUDE_RECENT_MONTHS,
+                rent.WINDOW_MONTHS,
+            )
 
+            current = conn.execute("SELECT max(period_end) FROM rent_stats").fetchone()
+
+            if current is None:
+                raise RuntimeError("기존 통계 기간 조회 실패")
+
+            current_end = current[0]
+
+            if current_end is not None and requested_end < current_end:
+                raise rent.RentLoadError(
+                    "stale_stats_period",
+                    f"운영 통계 기간을 과거로 변경할 수 없다: "
+                    f"현재 종료일 {current_end}, 요청 종료일 {requested_end}",
+                )
+
+            result = rent.refresh_rent_stats(conn, as_of)
             summary = asdict(result)
             summary["period_start"] = result.period_start.isoformat()
             summary["period_end"] = result.period_end.isoformat()
