@@ -13,6 +13,7 @@ dependencies = [
 dev = [
     "boto3>=1.43.114",
     "httpx>=0.28.1",
+    "openpyxl==3.1.5",
     "pyright>=1.1.414",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",

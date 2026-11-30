@@ -11,6 +11,7 @@ import tempfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import quote_plus
 
 import boto3
@@ -150,7 +151,7 @@ def test_dispatch_table_maps_each_source_to_its_loader():
 
 
 def test_graph_sources_are_known_but_not_loaded_into_the_db():
-    assert GRAPH_SOURCES == set(build.SOURCES)
+    assert GRAPH_SOURCES == set(build.SOURCES) | {"national-rail-timetable"}
     assert not GRAPH_SOURCES & LOADERS.keys()
 
 
@@ -881,3 +882,24 @@ def test_refresh_rent_statistics_preserves_existing_stats_on_failure(
         """).fetchall()
 
     assert stats_before == stats_after
+
+
+def test_skip_national_timetable_without_database():
+    s3 = Mock()
+    connect = Mock()
+
+    result = load_object(
+        s3,
+        "test-bucket",
+        "raw/national-rail-timetable/2026-11-27/manifest.json",
+        connect=connect,
+    )
+
+    assert result == {
+        "status": "skipped",
+        "source": "national-rail-timetable",
+        "collected": "2026-11-27",
+    }
+
+    s3.download_file.assert_not_called()
+    connect.assert_not_called()

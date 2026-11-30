@@ -51,11 +51,11 @@ import psycopg
 
 from sari.commute.calc import DongWalk, dong_station_walk, haversine_km
 from sari.commute.graph import GRAPH_VERSION, Graph, isolated_stations, parse_graph
+from sari.commute.national_snapshot import read_national_snapshot
 from sari.commute.national_timetable import (
     MORNING_EXCLUDED_STATIONS,
     consolidate_duplicate_stations,
     merge_stop_times,
-    read_national_timetable,
     supplement_service_master,
     to_stop_times,
 )
@@ -868,7 +868,7 @@ def main(argv: list[str] | None = None) -> int:
         "--national-timetable",
         type=Path,
         default=None,
-        help="추가 전국 철도 운행정보 XLSX 경로",
+        help="manifest가 있는 전국 철도 운행정보 스냅샷의 XLSX 경로",
     )
     parser.add_argument("--min-stations", type=int, default=DEFAULT_MINIMUMS.stations)
     parser.add_argument("--min-lines", type=int, default=DEFAULT_MINIMUMS.lines)
@@ -903,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
     rows["seoul-timetable"] = [r for r in rows["seoul-timetable"] if r.station in supported_codes]
 
     if args.national_timetable is not None:
-        national_rows, national_counts = read_national_timetable(args.national_timetable)
+        national_rows, national_counts = read_national_snapshot(args.national_timetable)
 
         national_stops = to_stop_times(
             national_rows,

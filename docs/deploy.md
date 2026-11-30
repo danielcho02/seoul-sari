@@ -437,15 +437,35 @@ API Lambda 환경변수:
 backend 디렉터리에서 실행한다.
 
 ```powershell
-uv run --with openpyxl python -m sari.commute.build `
+uv run --locked python -m sari.commute.build `
     data/raw/seoul-station-master/2026-11-27 `
     data/raw/seoul-metro-coords/2026-11-27 `
     data/raw/seoul-metro-intervals/2026-11-27 `
     data/supplemented/raw/seoul-timetable/2026-11-27 `
-    --national-timetable data/raw/_incoming/national_rail_timetable.xlsx `
+    --national-timetable data/raw/national-rail-timetable/2026-11-27/national_rail_timetable.xlsx `
     --out data/derived/commute_graph_v1.json `
     --dong-walk
 ```
+
+전국도시철도운행정보표준데이터(15013206)의 XLSX 원본은
+223,425행이며, 데이터 기준일은 2022-04-27부터
+2026-06-25까지 총 19개로 구성되어 있다.
+2026-05-31 기준 자료는 184,385행이다.
+
+manifest의 base_date는 원본에 포함된 가장 최근 기준일인
+2026-06-25를 기록한다. 이는 모든 노선의 공통 기준일을
+의미하지 않는다.
+
+기존 XLSX 원본은 보존하며, 그래프 생성 시에는 manifest에
+기록된 SHA-256을 검증한 원천 스냅샷을 사용한다.
+
+실제 그래프 생성에 사용하는 대상 8개 노선의 평일 일반열차
+원본은 26,659행이며, 기준일은 2022-04-30부터
+2026-06-18까지 분포한다.
+
+특히 우이신설선(2022-05-30)과 7호선(2022-04-30)의
+전국 철도 원천 자료는 기준일이 오래되었으므로 통근시간
+추정 정확도의 한계로 기록한다.
 
 `DATABASE_URL`은 서비스 DB와 동일한 행정동 대표점을 가진 DB를 가리켜야 한다.
 

@@ -564,3 +564,74 @@ def test_duplicate_station_line_mismatch():
 
     with pytest.raises(ValueError, match="통합 불일치"):
         consolidate_duplicate_stations(master, [])
+
+
+def make_national_trip(train, stations, minutes):
+    return [
+        NationalStop(
+            line="신림",
+            route="L11SL",
+            train=train,
+            origin=stations[0],
+            destination=stations[-1],
+            station=station,
+            minute=minute,
+        )
+        for station, minute in zip(stations, minutes, strict=True)
+    ]
+
+
+def test_direction_conflict_rejected():
+    master = [
+        MasterRow("A", "샛강", "신림", 37.51, 126.92),
+        MasterRow("B", "대방", "신림", 37.51, 126.93),
+        MasterRow("C", "보라매", "신림", 37.50, 126.93),
+    ]
+
+    stops = make_national_trip(
+        "T1001",
+        ["샛강", "대방", "보라매"],
+        [420, 422, 424],
+    )
+
+    stops += make_national_trip(
+        "T1002",
+        ["샛강", "대방", "샛강"],
+        [430, 432, 434],
+    )
+
+    with pytest.raises(ValueError, match="운행 방향 충돌"):
+        to_stop_times(stops, master)
+
+
+def test_midnight_rollover():
+    master = [
+        MasterRow("A", "샛강", "신림", 37.51, 126.92),
+        MasterRow("B", "대방", "신림", 37.51, 126.93),
+    ]
+
+    stops = make_national_trip(
+        "T1001",
+        ["샛강", "대방"],
+        [1438, 3],
+    )
+
+    result = to_stop_times(stops, master)
+
+    assert [stop.minute for stop in result] == [1438, 1443]
+
+
+def test_reversed_stop_time_rejected():
+    master = [
+        MasterRow("A", "샛강", "신림", 37.51, 126.92),
+        MasterRow("B", "대방", "신림", 37.51, 126.93),
+    ]
+
+    stops = make_national_trip(
+        "T1001",
+        ["샛강", "대방"],
+        [430, 429],
+    )
+
+    with pytest.raises(ValueError, match="정차 시각 역전"):
+        to_stop_times(stops, master)
