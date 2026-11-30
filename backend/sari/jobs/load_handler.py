@@ -26,6 +26,7 @@ import boto3
 import psycopg
 
 from sari.commute.build import SOURCES as _GRAPH_SOURCES
+from sari.commute.national_snapshot import SOURCE as NATIONAL_TIMETABLE_SOURCE
 from sari.data import adm_dong, amenity, kikmix, rent
 from sari.data.snapshot import FILE_RE, MANIFEST, SOURCE_RE
 from sari.db.env import database_url
@@ -44,7 +45,7 @@ LOADERS: dict[str, Callable[[psycopg.Connection, Path], object]] = {
     amenity.SBIZ_SOURCE: amenity.load_amenity,
     amenity.BUS_FILE_SOURCE: amenity.load_bus_stops,
 }
-GRAPH_SOURCES = frozenset(_GRAPH_SOURCES)
+GRAPH_SOURCES = frozenset((*_GRAPH_SOURCES, NATIONAL_TIMETABLE_SOURCE))
 
 
 class S3Client(Protocol):
