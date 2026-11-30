@@ -850,8 +850,121 @@ def test_supplement_missing_kachisan_platform():
     # 보완을 다시 실행해도 역이 중복되지 않는다.
     assert supplement_master(result, coords) == result
 
+
 def test_default_output_uses_backend_data_directory():
     backend = Path(__file__).resolve().parents[1]
     expected = backend / "data" / "derived" / "commute_graph_v1.json"
 
     assert build.DEFAULT_OUT == expected
+
+
+def test_gyeongchun_morning_oneway_segments():
+    master = [
+        MasterRow("D", "청량리", "경춘", 37.58, 127.04),
+        MasterRow("C", "회기", "경춘", 37.59, 127.06),
+        MasterRow("B", "중랑", "경춘", 37.59, 127.08),
+        MasterRow("A", "상봉", "경춘", 37.60, 127.09),
+        MasterRow("E", "망우", "경춘", 37.60, 127.10),
+    ]
+
+    stops = _trip(
+        "경춘",
+        "T1",
+        [
+            ("D", _hm(7, 30)),
+            ("C", _hm(7, 33)),
+            ("B", _hm(7, 36)),
+            ("A", _hm(7, 39)),
+            ("E", _hm(7, 42)),
+        ],
+    )
+
+    # 분석 시간대 밖의 역방향 운행은 역간 시간 계산에서 제외한다.
+    stops += _trip(
+        "경춘",
+        "T2",
+        [
+            ("A", _hm(10, 0)),
+            ("B", _hm(10, 3)),
+            ("C", _hm(10, 6)),
+            ("D", _hm(10, 9)),
+        ],
+        inout="2",
+    )
+
+    # 상봉~망우는 출근시간대 양방향으로 운행한다.
+    stops += _trip(
+        "경춘",
+        "T3",
+        [
+            ("E", _hm(8, 0)),
+            ("A", _hm(8, 3)),
+        ],
+        inout="2",
+    )
+
+    line_of = {row.code: row.line for row in master}
+    by_code = {row.code: row for row in master}
+
+    directed = timetable_minutes(stops, line_of)
+
+    assert ("경춘", "D", "C") in directed
+    assert ("경춘", "C", "D") not in directed
+
+    segments, _ = build._undirected(directed)
+
+    oneway = build._allowlisted_oneway(segments, by_code)
+
+    assert oneway == {
+        ("경춘", "C", "D"): ("D", "C"),
+        ("경춘", "B", "C"): ("C", "B"),
+        ("경춘", "A", "B"): ("B", "A"),
+    }
+
+    assert ("경춘", "A", "E") not in oneway
+
+
+def test_excluded_timetable_segment_removed():
+    segment = ("4", "1751", "1754")
+    normal = ("4", "1751", "1752")
+
+    timetable = {
+        segment: 4.0,
+        normal: 2.0,
+    }
+    one_direction = {
+        segment: ("1751", "1754"),
+    }
+    by_code = {
+        "1751": MasterRow("1751", "산본", "4", 37.36, 126.93),
+        "1754": MasterRow("1754", "상록수", "4", 37.30, 126.87),
+    }
+
+    build._exclude_timetable_segments(timetable, one_direction, by_code)
+
+    assert segment not in timetable
+    assert segment not in one_direction
+    assert timetable == {normal: 2.0}
+
+
+def test_missing_excluded_segment_warns():
+    by_code = {
+        "1751": MasterRow("1751", "산본", "4", 37.36, 126.93),
+        "1754": MasterRow("1754", "상록수", "4", 37.30, 126.87),
+    }
+
+    with pytest.warns(
+        RuntimeWarning,
+        match="제외 대상 시간표 간선 없음",
+    ):
+        build._exclude_timetable_segments({}, {}, by_code)
+
+
+def test_excluded_segment_outside_graph_does_not_warn(recwarn):
+    by_code = {
+        "1751": MasterRow("1751", "산본", "4", 37.36, 126.93),
+    }
+
+    build._exclude_timetable_segments({}, {}, by_code)
+
+    assert len(recwarn) == 0
