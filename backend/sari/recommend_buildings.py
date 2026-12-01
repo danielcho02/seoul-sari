@@ -268,8 +268,9 @@ def rank_buildings(
 def shown_step(
     source: ExpectedSource, steps: Sequence[tuple[float, float]], stats: BandStats, max_deposit: int
 ) -> tuple[float, float] | None:
-    """이유 문장과 화면이 보이는 예상 월세 단계 하나(#95, PRD 5.5). steps는 (보증금, 월세) 오름차순.
+    """화면에 표시할 예상 월세 단계 하나(#95, PRD 5.5). steps는 (보증금, 월세) 오름차순.
 
+    model·baseline은 이유 문장에도 이 단계를 쓴다.
     model·baseline은 min(보증금 상한, 건물 보증금 p75) 이하에서 가장 높은 단계다. 거래된 적 없는
     높은 보증금으로 외삽하지 않으려는 상한이고, 표본이 QUANTILE_SAMPLE건보다 적으면 p50을 쓴다.
     그런 단계가 없으면 상한 이하에서 가장 낮은 단계(보증금이 낮은 원룸이 흔하다), 그것도 없으면
