@@ -1,4 +1,4 @@
-"""페르소나 생성(D6: 하드 조건만, 선호 가중치 없음)과 조정용·검증용 시드 분리.
+"""페르소나의 하드 조건 생성과 조정용·검증용 시드 분리.
 
 예산은 통계 기간의 실제 신규 월세 계약 한 건(면적 구간·보증금·월세)을 시드로 뽑아 그대로 상한으로
 쓴다. 목적지는 사전 등록한 공간 묶음 가운데 검증용 묶음을 떼어 두고(조정용은 나머지만 본다, 검증용
@@ -25,7 +25,7 @@ HELDOUT_MIN_SEED = 2**40
 
 @dataclass(frozen=True)
 class Persona:
-    """하드 조건(목적지, 예산 상한, 최대 통근, 면적)만 둔다. 선호 가중치 필드는 두지 않는다(D6)."""
+    """하드 조건(목적지, 예산 상한, 최대 통근, 면적)만 둔다. 선호 가중치 필드는 두지 않는다."""
 
     id: str
     station: str  # 목적지 역 id(그래프)
@@ -47,7 +47,7 @@ class Budget(NamedTuple):
 
 
 def seed_digest(seed: int) -> str:
-    """검증용 시드 사전 등록용 해시. 시드는 팀 밖 보관자만 알고 해시만 커밋한다."""
+    """검증용 시드 사전 등록용 해시. 검증 시드를 별도로 관리하고 해시를 커밋한다."""
     return hashlib.sha256(str(seed).encode()).hexdigest()
 
 
@@ -103,25 +103,48 @@ def _check_split_gap(destinations: Sequence[Station]) -> None:
 
 
 def resolve_destinations(graph: Graph, names: Iterable[str]) -> list[Station]:
-    """역 이름(괄호·끝 "역" 무시) → 그래프 역. 없음·여럿·서울 밖이면 모두 알리고 멈춘다."""
+    """역 이름을 그래프 역으로 변환한다. 미확정 중복이나 서울 밖은 거부한다."""
     by_name: dict[str, list[Station]] = defaultdict(list)
+
     for s in graph.stations.values():
         by_name[normalize_name(s.name)].append(s)
+
     lat0, lat1, lng0, lng1 = SEOUL_BBOX
     found: list[Station] = []
     problems: list[str] = []
+
+    overrides = {
+        normalize_name(name): rule for name, rule in protocol.DESTINATION_STATION_OVERRIDES.items()
+    }
+
     for name in names:
-        matches = by_name.get(normalize_name(name), [])
+        normalized = normalize_name(name)
+        matches = by_name.get(normalized, [])
+
+        if len(matches) > 1:
+            override = overrides.get(normalized)
+
+            if override is not None:
+                expected_ids, selected_id = override
+
+                if frozenset(s.id for s in matches) == expected_ids:
+                    matches = [s for s in matches if s.id == selected_id]
+
         if not matches:
             problems.append(f"{name}: 없는 역")
+
         elif len(matches) > 1:
             problems.append(f"{name}: 역 {len(matches)}개 {sorted(s.id for s in matches)}")
+
         elif not (lat0 <= matches[0].lat <= lat1 and lng0 <= matches[0].lng <= lng1):
             problems.append(f"{name}: 서울 밖")
+
         else:
             found.append(matches[0])
+
     if problems:
         raise ValueError(f"목적지 역을 하나로 풀지 못했다: {problems}")
+
     return found
 
 

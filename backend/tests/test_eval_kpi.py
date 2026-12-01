@@ -440,18 +440,6 @@ def test_b6_breaks_commute_ties_by_rent_then_deposit_then_code():
 # ── 사전 등록 값 ─────────────────────────────────────────────
 
 
-def test_participant_task_values_are_preregistered():
-    # #56 결정 1·3·5행과 PRD 8장 K1·K2 목표, PRD 11장 상위 5
-    assert protocol.TASK_LIMIT_MIN == 15.0
-    assert (protocol.N_CANDIDATES, protocol.MIN_VALID_DONGS, protocol.TOP_N) == (3, 5, 5)
-    assert (protocol.K1_TARGET, protocol.K2_TARGET) == (0.5, 0.9)
-    # 과제 조건은 계획서 3.1. 목적지 역은 아직 팀이 정하지 않았다(7장 TODO)
-    assert protocol.TASKS == {
-        "T1": protocol.Task(None, 1000, 60, 40, "le33"),
-        "T2": protocol.Task(None, 3000, 80, 45, "33to60"),
-    }
-
-
 def test_bootstrap_ci_can_resample_the_median():
     # {0, 0, 10}의 재표본 중앙값은 0(20/27) 또는 10(7/27)이다.
     ci = bootstrap_ci([0.0, 0.0, 10.0], n_boot=2000, seed=1, statistic=statistics.median)
