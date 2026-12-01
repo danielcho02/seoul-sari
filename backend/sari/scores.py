@@ -22,13 +22,7 @@ import psycopg
 
 from sari.commute.params import DETOUR_FACTOR, WALK_SPEED_KMH
 from sari.data.adm_dong import EXPECTED_DONGS
-from sari.data.amenity import (
-    BUS_FILE_SOURCE,
-    CATEGORIES,
-    HIRA_HOSPITAL_SOURCE,
-    HIRA_PHARMACY_SOURCE,
-    SBIZ_SOURCE,
-)
+from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, SBIZ_SOURCE
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -347,16 +341,9 @@ def compute_dong_scores(
         snapshots = conn.execute(
             "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
             " WHERE source = ANY(%s)"
-            " AND (source NOT IN ('hira-hospital', 'hira-pharmacy') OR citywide_verified)"
+            " OR (source IN ('hira-hospital', 'hira-pharmacy') AND citywide_verified)"
             " GROUP BY source ORDER BY source",
-            (
-                [
-                    SBIZ_SOURCE,
-                    BUS_FILE_SOURCE,
-                    HIRA_HOSPITAL_SOURCE,
-                    HIRA_PHARMACY_SOURCE,
-                ],
-            ),
+            ([SBIZ_SOURCE, BUS_FILE_SOURCE],),
         ).fetchall()
         version = ";".join(
             [f"stations={station_version}"]
