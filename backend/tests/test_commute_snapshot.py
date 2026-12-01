@@ -2,9 +2,12 @@ import hashlib
 import json
 from datetime import date
 
+import psycopg
 import pytest
+from s3_fixtures import insert_dongs
 
-from sari.commute.snapshot import create_snapshot, restore_snapshot
+from sari.commute.build import StaleDongWalkError, rep_points
+from sari.commute.snapshot import create_snapshot, restore_snapshot, verify_representative_points
 from sari.data.snapshot import read_snapshot
 
 GRAPH = "commute_graph_v1.json"
@@ -99,3 +102,25 @@ def test_restore_is_idempotent(data_root, tmp_path):
 
     assert (destination / GRAPH).is_file()
     assert (destination / WALK).is_file()
+
+
+def test_verify_rejects_valid_hash_pair_with_old_representative_points(migrated_db, data_root):
+    derived = data_root / "derived"
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        points = rep_points(conn)
+        walk = {
+            "version": 1,
+            "graph_sha256": hashlib.sha256((derived / GRAPH).read_bytes()).hexdigest(),
+            "dongs": {
+                code: dict(lat=lat, lng=lng, stations=[["fixture-station", 1]], nearest_km=1)
+                for code, (lat, lng) in points.items()
+            },
+        }
+        (derived / WALK).write_text(json.dumps(walk), encoding="utf-8")
+        assert verify_representative_points(conn, derived) == len(points)
+
+        walk["dongs"][next(iter(points))]["lat"] += 0.001
+        (derived / WALK).write_text(json.dumps(walk), encoding="utf-8")
+        with pytest.raises(StaleDongWalkError):
+            verify_representative_points(conn, derived)

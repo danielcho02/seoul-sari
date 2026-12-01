@@ -244,6 +244,12 @@ RDS의 정제된 계약 행 수와 반드시 같아야 하는 값은 아니다.
 각 단계의 완료를 확인한 뒤 다음 단계로 넘어간다.
 계약 적재와 시세 통계 갱신을 동시에 실행하지 않는다.
 
+### R-ONE 전월세전환율 후보 적재
+
+`rone-a_2024_00160`과 `rone-a_2024_00161`은 `rone_conversion_rate`에 통계표별로 저장한다.
+같은 통계표·계약월·면적 구간에는 더 최근 수집일의 값만 반영한다. 추천·평가·학습이 읽는
+`conversion_rate`의 운영 원천과 반영 절차는 팀 합의 후 확정한다.
+
 ### 실패했을 때: DLQ와 알람
 
 - 실패한 적재는 **재시도 없이** `LoadDlq`로 간다. 메시지에 원래 S3 이벤트(키)와 오류(`errorType`, `errorMessage`)가 들어 있다.
@@ -361,8 +367,8 @@ SHA-256의 일치 여부를 검사하며, 복사 후 원본과 패키지 파일�
 
 ### 운영용 통근 데이터 스냅샷 복구
 
-운영용 통근 그래프와 행정동별 역 도보 데이터는 기존 데이터 버킷의
-`derived/commute-v1/<스냅샷 날짜>/`에 보관한다.
+운영용 통근 그래프와 행정동별 역 도보 데이터는 기존 데이터 버킷에 보관한다.
+같은 날짜에 도보 데이터를 정정한 경우 `derived/revisions/<도보 SHA-256>/commute-v1/<스냅샷 날짜>/`를 사용한다.
 
 스냅샷은 다음 세 파일로 구성한다.
 
@@ -373,8 +379,8 @@ SHA-256의 일치 여부를 검사하며, 복사 후 원본과 패키지 파일�
 manifest에는 각 파일의 SHA-256, 가공 파일 생성일(base_date),
 스냅샷 보관일(collected), 행정동 수(row_count)를 기록한다.
 
-현재 스냅샷은 `derived/commute-v1/2026-12-01/`이며,
-2026-11-27에 생성한 통근 가공 파일을 사용한다.
+현재 운영 리비전은 대표점 6개 보정이 반영된
+`derived/revisions/d1c32dc81b54e3a77a6df1a1e5eb3fa09926aab6dedc55c69bd199f92291421d/commute-v1/2026-12-01/`이다.
 
 저장소를 새로 clone한 환경에서는 AWS 자격 증명을 설정하고
 DataBucketName 스택 출력값으로 데이터 버킷을 확인한 뒤,
@@ -393,18 +399,28 @@ $bucket = aws cloudformation describe-stacks `
     --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue | [0]" `
     --output text
 
-$snap = "derived/commute-v1/2026-12-01"
+$walkSha = "d1c32dc81b54e3a77a6df1a1e5eb3fa09926aab6dedc55c69bd199f92291421d"
+$snap = "derived/revisions/$walkSha/commute-v1/2026-12-01"
 
 aws s3 cp "s3://$bucket/$snap/" "backend/data/$snap/" `
     --recursive --profile $profile --region us-east-1
+if ($LASTEXITCODE -ne 0) { throw "통근 스냅샷 다운로드 실패" }
+if ((Get-FileHash "backend/data/$snap/dong_station_walk_v1.json" -Algorithm SHA256).Hash -ine $walkSha) {
+    throw "운영 통근 리비전의 도보 파일 SHA-256 불일치"
+}
 ```
 
-다운로드가 성공하면 backend 폴더에서 복구한다.
+다운로드가 성공하면 backend 폴더에서 복구한다. 검증은 `DATABASE_URL`에 배포 대상
+RDS의 읽기 전용 연결을 설정하고, 해당 DB에 접근할 수 있는 승인된 환경에서 실행한다.
+대표점 일치 검사를 통과한 파일 쌍으로 SAM 전체 빌드를 진행한다.
 
 ```powershell
 cd backend
 uv sync --locked
-uv run --locked python -m sari.commute.snapshot restore data/derived/commute-v1/2026-12-01
+uv run --locked python -m sari.commute.snapshot restore "data/$snap"
+if ($LASTEXITCODE -ne 0) { throw "통근 스냅샷 복구 실패" }
+uv run --locked python -m sari.commute.snapshot verify
+if ($LASTEXITCODE -ne 0) { throw "배포 대상 DB의 대표점 검증 실패" }
 cd ..
 ```
 
@@ -421,6 +437,11 @@ JSON 파일 두 개를 먼저, manifest.json을 마지막에 업로드한다.
 통근 스냅샷은 Lambda 패키징용 가공 데이터이므로
 RDS 적재 대상이 아니며 raw/ 적재 이벤트를 발생시키지 않는다.
 CI 전용 합성 통근 데이터는 운영 스냅샷으로 저장하지 않는다.
+`refresh_dong_scores`로 대표점을 옮기면 이전 반경에 기반한 동별 안심 점수가 같은
+트랜잭션에서 지워진다. 방범시설과 승인 기록은 유지된다. 기존에 승인된 안심 점수를
+다시 발행하려면 최신 승인 manifest를 재처리한다.
+이전 버전에서 이미 발행한 환경은 새 원천을 발행하기 전에 현재 승인 manifest를
+재처리해 병합 전 개소 수와 승인본 이력을 기록한다.
 
 API Lambda 환경변수:
 

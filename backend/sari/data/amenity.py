@@ -420,6 +420,19 @@ def _load(
     unit_of = (lambda c: c) if table == "amenity" else (lambda c: "all")
     snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
     with conn.transaction():
+        if source in HIRA_CATEGORIES:
+            collected = date.fromisoformat(manifest["collected"])
+            snapshot = f"raw/{source}/{collected.isoformat()}"
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (source,))
+            previous_snapshot = conn.execute(
+                "SELECT snapshot FROM load_unit WHERE source = %s AND unit = %s",
+                (source, HIRA_CATEGORIES[source]),
+            ).fetchone()
+            if previous_snapshot is not None:
+                previous_date = date.fromisoformat(previous_snapshot[0].rsplit("/", 1)[-1])
+                if collected < previous_date:
+                    raise ValueError(f"{source}: 마지막 적재보다 이전 스냅샷이다: {collected}")
+
         has_dongs = conn.execute("SELECT EXISTS (SELECT 1 FROM adm_dong)").fetchone()
         if has_dongs is None:
             raise RuntimeError("adm_dong 존재 확인 쿼리가 행을 돌려주지 않았다")

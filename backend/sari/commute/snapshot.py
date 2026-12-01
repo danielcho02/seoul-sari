@@ -6,7 +6,11 @@ import json
 from datetime import date
 from pathlib import Path
 
+import psycopg
+
+from sari.commute.build import file_sha256, load_dong_walk, rep_points
 from sari.data.snapshot import read_snapshot, write_snapshot
+from sari.db.env import database_url
 
 SOURCE = "commute-v1"
 GRAPH = "commute_graph_v1.json"
@@ -95,6 +99,16 @@ def restore_snapshot(
                 file.write(data)
 
 
+def verify_representative_points(conn: psycopg.Connection, derived: Path) -> int:
+    """API와 같은 검사로 복구한 파일을 배포 대상 DB의 대표점과 대조한다."""
+    walks = load_dong_walk(
+        derived / WALK,
+        graph_sha256=file_sha256(derived / GRAPH),
+        rep_points=rep_points(conn),
+    )
+    return len(walks)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
@@ -107,6 +121,7 @@ def main() -> None:
 
     restore = commands.add_parser("restore")
     restore.add_argument("folder", type=Path)
+    commands.add_parser("verify")
 
     args = parser.parse_args()
 
@@ -122,6 +137,12 @@ def main() -> None:
         destination = args.root / "derived"
         restore_snapshot(args.folder, destination)
         print(f"Commute snapshot restored: {destination}")
+
+    elif args.command == "verify":
+        with psycopg.connect(database_url()) as conn:
+            conn.read_only = True
+            count = verify_representative_points(conn, args.root / "derived")
+        print(f"Commute representative points verified: {count}")
 
 
 if __name__ == "__main__":

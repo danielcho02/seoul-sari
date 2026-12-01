@@ -50,7 +50,7 @@ LOADERS: dict[str, Callable[[psycopg.Connection, Path], object]] = {
     amenity.BUS_FILE_SOURCE: amenity.load_bus_stops,
     amenity.HIRA_HOSPITAL_SOURCE: amenity.load_hira,
     amenity.HIRA_PHARMACY_SOURCE: amenity.load_hira,
-    "rone-a_2024_00160": rone.load_rates,
+    **dict.fromkeys(rone.TABLES, rone.load_rates),
 }
 GRAPH_SOURCES = frozenset((*_GRAPH_SOURCES, NATIONAL_TIMETABLE_SOURCE))
 
@@ -209,6 +209,7 @@ def refresh_dong_scores() -> dict[str, Any]:
 
     with _connect() as conn:
         with conn.transaction():
+            safety.lock_publication(conn)
             current_points = build.rep_points(conn)
 
             if current_points.keys() != expected_points.keys():
@@ -235,6 +236,10 @@ def refresh_dong_scores() -> dict[str, Any]:
                 graph_sha256=graph_hash,
                 rep_points=build.rep_points(conn),
             )
+
+            if moved:
+                # 한 동의 개소 수가 달라져도 서울 전체의 백분위가 달라질 수 있다.
+                conn.execute("DELETE FROM dong_safety_score")
 
             report = scores.compute_dong_scores(conn, stations, graph_hash)
 
@@ -388,6 +393,11 @@ def load_safety_release(
                 folders[safety.CCTV_SOURCE],
                 folders[safety.BELL_SOURCE],
                 approval,
+                release=safety.SafetyRelease(
+                    date.fromisoformat(collected),
+                    key,
+                    build.file_sha256(release_folder / MANIFEST),
+                ),
                 reference_files={name: files[name] for name in safety.REFERENCE_FILES.values()},
             )
 
