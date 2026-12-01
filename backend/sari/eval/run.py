@@ -31,7 +31,7 @@ import psycopg
 
 from sari.api.areas import CommuteData, load_commute_data
 from sari.api.schemas import MAX_DEPOSIT_MAN, MAX_RENT_MAN
-from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, rep_points
+from sari.commute.build import commute_paths, rep_points
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.commute.graph import Graph
 from sari.eval import protocol
@@ -312,7 +312,7 @@ def _git(repo: Path, *args: str) -> str:
         ["git", *args],  # noqa: S607 - PATH의 git
         cwd=repo,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=10,
         check=True,
     ).stdout
@@ -443,8 +443,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _recover_record(marker, args.out, sha, args.seed)
                 return 0
             _claim_heldout(marker, args.out, sha)
-    graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
-    walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
+    graph_path, walk_path = commute_paths()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
         conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ

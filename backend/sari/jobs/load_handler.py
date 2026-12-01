@@ -25,9 +25,14 @@ from urllib.parse import unquote_plus
 import boto3
 import psycopg
 
+from sari import scores
+from sari.commute import build
 from sari.commute.build import SOURCES as _GRAPH_SOURCES
-from sari.data import adm_dong, amenity, kikmix, rent
-from sari.data.snapshot import FILE_RE, MANIFEST, SOURCE_RE
+from sari.commute.graph import load_graph
+from sari.commute.national_snapshot import SOURCE as NATIONAL_TIMETABLE_SOURCE
+from sari.commute.snapshot import GRAPH, WALK
+from sari.data import adm_dong, amenity, kikmix, rent, rone, safety
+from sari.data.snapshot import FILE_RE, MANIFEST, SOURCE_RE, read_snapshot
 from sari.db.env import database_url
 
 logger = logging.getLogger(__name__)
@@ -43,8 +48,11 @@ LOADERS: dict[str, Callable[[psycopg.Connection, Path], object]] = {
     rent.SOURCE: rent.load_rent,
     amenity.SBIZ_SOURCE: amenity.load_amenity,
     amenity.BUS_FILE_SOURCE: amenity.load_bus_stops,
+    amenity.HIRA_HOSPITAL_SOURCE: amenity.load_hira,
+    amenity.HIRA_PHARMACY_SOURCE: amenity.load_hira,
+    **dict.fromkeys(rone.TABLES, rone.load_rates),
 }
-GRAPH_SOURCES = frozenset(_GRAPH_SOURCES)
+GRAPH_SOURCES = frozenset((*_GRAPH_SOURCES, NATIONAL_TIMETABLE_SOURCE))
 
 
 class S3Client(Protocol):
@@ -108,8 +116,21 @@ def verify_rent_contracts(month: str) -> dict[str, Any]:
             recorded_checksum = recorded[1] if recorded else None
             snapshot = recorded[2] if recorded else None
 
+            matches = (
+                recorded is not None
+                and row_count == recorded_count
+                and checksum == recorded_checksum
+            )
+
+            if recorded is None:
+                status = "missing_load_unit"
+            elif not matches:
+                status = "mismatch"
+            else:
+                status = "verified"
+
             return {
-                "status": "verified",
+                "status": status,
                 "month": month,
                 "row_count": row_count,
                 "checksum": checksum,
@@ -117,11 +138,7 @@ def verify_rent_contracts(month: str) -> dict[str, Any]:
                 "recorded_row_count": recorded_count,
                 "recorded_checksum": recorded_checksum,
                 "snapshot": snapshot,
-                "matches_load_unit": (
-                    recorded is not None
-                    and row_count == recorded_count
-                    and checksum == recorded_checksum
-                ),
+                "matches_load_unit": matches,
             }
 
 
@@ -129,13 +146,7 @@ def refresh_rent_statistics(as_of: date) -> dict[str, Any]:
     """기존 통계 정책에 따라 rent_stats를 다시 생성한다."""
     with _connect() as conn:
         with conn.transaction():
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext(%s))",
-                (rent.SOURCE,),
-            )
-
             result = rent.refresh_rent_stats(conn, as_of)
-
             summary = asdict(result)
             summary["period_start"] = result.period_start.isoformat()
             summary["period_end"] = result.period_end.isoformat()
@@ -144,6 +155,77 @@ def refresh_rent_statistics(as_of: date) -> dict[str, Any]:
             "status": "refreshed",
             "as_of": as_of.isoformat(),
             **summary,
+        }
+
+
+def refresh_dong_scores() -> dict[str, Any]:
+    """배포된 통근 데이터에 맞춰 대표점과 접근성 점수를 갱신한다."""
+    derived = Path(__file__).resolve().parents[2] / "data" / "derived"
+    graph_path = derived / GRAPH
+    walk_path = derived / WALK
+
+    graph = load_graph(graph_path)
+    graph_hash = build.file_sha256(graph_path)
+
+    walk = json.loads(walk_path.read_text(encoding="utf-8"))
+    expected_points = {code: (row["lat"], row["lng"]) for code, row in walk["dongs"].items()}
+
+    build.load_dong_walk(
+        walk_path,
+        graph_sha256=graph_hash,
+        rep_points=expected_points,
+    )
+
+    stations = [
+        scores.StationPoint(station.id, line, station.lng, station.lat)
+        for station in graph.stations.values()
+        for line in station.lines
+    ]
+
+    with _connect() as conn:
+        with conn.transaction():
+            safety.lock_publication(conn)
+            current_points = build.rep_points(conn)
+
+            if current_points.keys() != expected_points.keys():
+                raise ValueError("행정동 목록이 통근 데이터와 다르다")
+
+            moved = sorted(
+                code
+                for code, (lat, lng) in current_points.items()
+                if abs(lat - expected_points[code][0]) > build.REP_POINT_TOLERANCE_DEG
+                or abs(lng - expected_points[code][1]) > build.REP_POINT_TOLERANCE_DEG
+            )
+
+            if moved:
+                if os.environ.get("SARI_ALLOW_REP_POINT_CHANGES") != "true":
+                    raise ValueError("대표점 이동은 분리된 배포 검증 환경에서만 활성화한다")
+                proposals = scores.propose_rep_points(conn, moved)
+
+                if {p.adm_cd10 for p in proposals} != set(moved):
+                    raise ValueError("대표점 제안이 일부 누락됐다")
+
+                for proposal in proposals:
+                    scores.apply_rep_point(conn, proposal)
+
+            build.load_dong_walk(
+                walk_path,
+                graph_sha256=graph_hash,
+                rep_points=build.rep_points(conn),
+            )
+
+            if moved:
+                # 한 동의 개소 수가 달라져도 서울 전체의 백분위가 달라질 수 있다.
+                conn.execute("DELETE FROM dong_safety_score")
+
+            report = scores.compute_dong_scores(conn, stations, graph_hash)
+
+        return {
+            "status": "refreshed",
+            "moved_dongs": moved,
+            "graph_sha256": graph_hash,
+            "walk_sha256": build.file_sha256(walk_path),
+            **asdict(report),
         }
 
 
@@ -175,6 +257,12 @@ def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
 
         return refresh_rent_statistics(date.fromisoformat(as_of))
 
+    if action == "refresh_dong_scores":
+        if set(event) != {"action"}:
+            raise ValueError("접근성 점수 갱신 명령의 입력 필드 오류")
+
+        return refresh_dong_scores()
+
     raise ValueError("허용되지 않은 내부 명령")
 
 
@@ -186,11 +274,24 @@ def _fetch(s3: S3Client, bucket: str, key: str, path: Path) -> None:
 
 
 def _download(
-    s3: S3Client, bucket: str, prefix: str, folder: Path, source: str, collected: str
+    s3: S3Client,
+    bucket: str,
+    prefix: str,
+    folder: Path,
+    source: str,
+    collected: str,
+    *,
+    expected_manifest_sha256: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     folder.mkdir(parents=True)
     _fetch(s3, bucket, f"{prefix}/{MANIFEST}", folder / MANIFEST)
-    manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    raw_manifest = (folder / MANIFEST).read_bytes()
+    if (
+        expected_manifest_sha256 is not None
+        and hashlib.sha256(raw_manifest).hexdigest() != expected_manifest_sha256
+    ):
+        raise ValueError("설정에서 승인한 안심 발행 manifest의 SHA-256과 일치하지 않는다")
+    manifest = json.loads(raw_manifest.decode("utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError(f"{prefix}/{MANIFEST}이 JSON 객체가 아니다")
     if (manifest.get("source"), manifest.get("collected")) != (source, collected):
@@ -209,6 +310,109 @@ def _download(
     return manifest, list(files)
 
 
+def load_safety_release(
+    s3: S3Client,
+    bucket: str,
+    key: str,
+    *,
+    approved_manifest_sha256: str,
+    connect: Callable[[], psycopg.Connection] | None = None,
+    tmp_dir: Path | None = None,
+) -> dict[str, Any]:
+    """별도로 승인한 manifest에 묶인 두 원천을 함께 적재한다."""
+
+    source, collected = parse_key(key)
+
+    if source != safety.RELEASE_SOURCE:
+        raise ValueError("안전시설 승인 스냅샷이 아니다")
+
+    with tempfile.TemporaryDirectory(dir=tmp_dir) as tmp:
+        prefix = key.rsplit("/", 1)[0]
+        release_folder = Path(tmp, prefix)
+
+        _download(
+            s3,
+            bucket,
+            prefix,
+            release_folder,
+            source,
+            collected,
+            expected_manifest_sha256=approved_manifest_sha256,
+        )
+
+        manifest, files = read_snapshot(release_folder)
+
+        if set(files) != {
+            "approval.json",
+            *safety.REFERENCE_FILES.values(),
+        }:
+            raise ValueError("승인 스냅샷 파일 구성 오류")
+
+        if manifest["row_count"] != 1:
+            raise ValueError("승인 스냅샷 행 수 오류")
+
+        approval = json.loads(files["approval.json"])
+
+        if set(approval["sources"]) != set(safety.SOURCES):
+            raise ValueError("승인 원천 목록 불일치")
+
+        folders = {}
+
+        for name in safety.SOURCES:
+            source_date = approval["sources"][name]["collected"]
+
+            source_key = f"raw/{name}/{source_date}/{MANIFEST}"
+
+            parse_key(source_key)
+
+            source_prefix = source_key.rsplit("/", 1)[0]
+            folder = Path(tmp, source_prefix)
+
+            _download(
+                s3,
+                bucket,
+                source_prefix,
+                folder,
+                name,
+                source_date,
+            )
+
+            folders[name] = folder
+
+        with (connect or _connect)() as conn:
+            result = safety.load_approved_pair(
+                conn,
+                folders[safety.CCTV_SOURCE],
+                folders[safety.BELL_SOURCE],
+                approval,
+                release=safety.SafetyRelease(
+                    date.fromisoformat(collected),
+                    key,
+                    approved_manifest_sha256,
+                ),
+                reference_files={name: files[name] for name in safety.REFERENCE_FILES.values()},
+            )
+
+    logger.info(
+        "안전시설 적재 완료: CCTV=%s, bell=%s, dong=%s",
+        result["cctv_count"],
+        result["bell_count"],
+        result["dong_count"],
+    )
+
+    return {
+        "status": "loaded",
+        "source": source,
+        "collected": collected,
+        "cctv_count": result["cctv_count"],
+        "cctv_checksum": result["cctv_checksum"],
+        "bell_count": result["bell_count"],
+        "bell_checksum": result["bell_checksum"],
+        "dong_count": result["dong_count"],
+        "null_dongs": result["null_dongs"],
+    }
+
+
 def load_object(
     s3: S3Client,
     bucket: str,
@@ -217,7 +421,38 @@ def load_object(
     connect: Callable[[], psycopg.Connection] | None = None,
     tmp_dir: Path | None = None,
 ) -> dict[str, Any]:
+
     source, collected = parse_key(key)
+
+    if source in safety.SOURCES:
+        logger.info(
+            "%s %s: 안전시설 원천, 통합 승인 대기",
+            source,
+            collected,
+        )
+
+        return {
+            "status": "awaiting_approval",
+            "source": source,
+            "collected": collected,
+        }
+
+    if source == safety.RELEASE_SOURCE:
+        approved_digest = os.environ.get("SARI_APPROVED_SAFETY_RELEASE_SHA256", "")
+        if not approved_digest:
+            logger.info("%s %s: 배포 설정에서 발행 승인 대기", source, collected)
+            return {"status": "awaiting_approval", "source": source, "collected": collected}
+        if not re.fullmatch(r"[0-9a-f]{64}", approved_digest):
+            raise ValueError("SARI_APPROVED_SAFETY_RELEASE_SHA256은 소문자 SHA-256이어야 한다")
+        return load_safety_release(
+            s3,
+            bucket,
+            key,
+            approved_manifest_sha256=approved_digest,
+            connect=connect,
+            tmp_dir=tmp_dir,
+        )
+
     if source in GRAPH_SOURCES:
         logger.info("%s %s: 지하철 그래프 원천이라 DB에 넣지 않는다", source, collected)
         return {"status": "skipped", "source": source, "collected": collected}

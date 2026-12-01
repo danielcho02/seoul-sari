@@ -16,6 +16,7 @@ uv run python -m sari.data.amenity load-bus <스냅샷 폴더>       # bus_stop 
 
 import argparse
 import csv
+import hashlib
 import io
 import logging
 import math
@@ -24,6 +25,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree as ET  # noqa: S405
 
 import psycopg
 
@@ -31,11 +34,24 @@ from sari.data.adm_dong import LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import read_snapshot
 from sari.db.env import database_url
+from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
 
 SBIZ_SOURCE = "sbiz_store"  # 소상공인시장진흥공단 상가(상권)정보 파일(15083033)
 BUS_FILE_SOURCE = "seoul_bus_stop"  # 서울시 버스정류소 위치정보(OA-15067)
+HIRA_HOSPITAL_SOURCE = "hira-hospital"
+HIRA_PHARMACY_SOURCE = "hira-pharmacy"
+HIRA_EXPECTED_DISTRICTS = 25
+
+HIRA_CATEGORIES = {
+    HIRA_HOSPITAL_SOURCE: "clinic",
+    HIRA_PHARMACY_SOURCE: "pharmacy",
+}
+
+HIRA_HOSPITAL_TYPES = frozenset({"01", "11", "21", "29", "31", "41", "51", "91", "92", "93"})
+# KR Core 종별 코드 중 병·의원 점수에서 제외하는 요양병원, 조산원, 보건기관, 약국과 한약방.
+HIRA_EXCLUDED_TYPES = frozenset({"28", "61", "71", "72", "73", "74", "75", "81", "94"})
 # 형식·좌표·중복·서울 밖으로 버린 행이 대상 행의 이 비율을 넘으면 원본이 이상하다고 보고 멈춘다.
 MAX_DROP_SHARE = 0.05
 
@@ -101,7 +117,7 @@ class PointRow:
 @dataclass(frozen=True)
 class PointLoadResult:
     source: str
-    loaded: dict[str, int]  # 교체한 단위 → 행 수
+    loaded: dict[str, int]  # 반영된 단위 → 행 수
     held: list[str]  # 행 수 급감으로 교체하지 않은 단위
     dropped: dict[str, int]  # 사유 → 버린 건수
 
@@ -383,12 +399,16 @@ def _load(
     parse: Callable[[bytes], tuple[list[PointRow], dict[str, int]]],
     max_drop_share: float,
     allow_empty_category: bool = False,
+    *,
+    units: tuple[str, ...] | None = None,
+    snapshot_data: tuple[dict[str, Any], dict[str, bytes]] | None = None,
+    snapshot_sha256: str | None = None,
 ) -> PointLoadResult:
     """한 트랜잭션으로 교체 단위를 쓴다. 열린 트랜잭션 없이 부르면(CLI·Lambda) 보류가 있어도
     교체 단위는 커밋된 뒤 LoadHeldError가 난다. 호출자 트랜잭션 안이면 커밋은 호출자 몫이다."""
     if not 0 <= max_drop_share <= 1:
         raise ValueError(f"max_drop_share는 0~1이어야 한다: {max_drop_share}")
-    manifest, files = read_snapshot(snapshot_dir)
+    manifest, files = read_snapshot(snapshot_dir) if snapshot_data is None else snapshot_data
     if manifest["source"] != source:
         raise ValueError(f"스냅샷 출처 {manifest['source']!r}가 {source!r}가 아니다")
     base_date = date.fromisoformat(manifest["base_date"])
@@ -405,7 +425,34 @@ def _load(
     target = _TARGETS[table]
     unit_of = (lambda c: c) if table == "amenity" else (lambda c: "all")
     snapshot = "/".join(snapshot_dir.resolve().parts[-3:])
+    collected = None
     with conn.transaction():
+        previous_hira = None
+        if source in HIRA_CATEGORIES:
+            collected = date.fromisoformat(manifest["collected"])
+            snapshot = f"raw/{source}/{collected.isoformat()}"
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (source,))
+            previous_snapshot_row = conn.execute(
+                "SELECT snapshot, snapshot_collected, snapshot_sha256, row_count,"
+                " citywide_verified FROM load_unit"
+                " WHERE source = %s AND unit = %s",
+                (source, HIRA_CATEGORIES[source]),
+            ).fetchone()
+            if previous_snapshot_row is not None:
+                previous_snapshot, previous_date, previous_sha256, previous_count, citywide = (
+                    previous_snapshot_row
+                )
+                if previous_date is None:
+                    previous_date = date.fromisoformat(previous_snapshot.rsplit("/", 1)[-1])
+                if collected < previous_date:
+                    raise ValueError(f"{source}: 마지막 적재보다 이전 스냅샷이다: {collected}")
+                if collected == previous_date:
+                    if previous_sha256 is not None and snapshot_sha256 != previous_sha256:
+                        raise ValueError(
+                            f"{source}: 같은 수집일 {collected}의 원본 내용이 달라졌다"
+                        )
+                    previous_hira = (previous_sha256, previous_count, citywide)
+
         has_dongs = conn.execute("SELECT EXISTS (SELECT 1 FROM adm_dong)").fetchone()
         if has_dongs is None:
             raise RuntimeError("adm_dong 존재 확인 쿼리가 행을 돌려주지 않았다")
@@ -436,8 +483,12 @@ def _load(
         ).rowcount
         if outside:
             dropped["outside_seoul"] += outside
-        # 6개 카테고리 밖 업종(unknown_category)은 일부러 거르는 행이라 비율에 넣지 않는다.
-        lost = sum(n for reason, n in dropped.items() if reason != "unknown_category")
+
+        # 의도한 범위 제외를 오류율에서 뺀다. 심평원 원천은 전국 응답도 허용한다.
+        scope_exclusions = {"unknown_category"}
+        if source in HIRA_CATEGORIES:
+            scope_exclusions.add("outside_seoul")
+        lost = sum(n for reason, n in dropped.items() if reason not in scope_exclusions)
         in_scope = len(rows) - outside + lost
         if in_scope and lost / in_scope > max_drop_share:
             raise ValueError(
@@ -445,7 +496,60 @@ def _load(
                 f" {max_drop_share:.0%}를 넘어 아무것도 쓰지 않았다 — {dict(dropped)}"
             )
 
-        incoming = dict.fromkeys(target["units"], 0)
+        if source in HIRA_CATEGORIES:
+            district_count, missing = fetch_one(
+                conn,
+                """
+                WITH districts AS (SELECT DISTINCT sgg_cd5 FROM adm_dong),
+                covered AS (
+                  SELECT DISTINCT d.sgg_cd5 FROM adm_dong d
+                  JOIN s3_stage s ON ST_Intersects(d.geom, s.geom)
+                )
+                SELECT (SELECT count(*) FROM districts),
+                       ARRAY(SELECT sgg_cd5 FROM districts EXCEPT SELECT sgg_cd5 FROM covered
+                             ORDER BY 1)
+                """,
+            )
+            if district_count != HIRA_EXPECTED_DISTRICTS:
+                raise ValueError(f"{source}: 서울 {HIRA_EXPECTED_DISTRICTS}개 구의 경계가 필요하다")
+            if missing:
+                raise ValueError(
+                    f"{source}: 서울 전체가 포함되지 않았다. 시설이 없는 구: {', '.join(missing)}"
+                )
+
+        if previous_hira is not None:
+            previous_sha256, previous_count, citywide = previous_hira
+            category = HIRA_CATEGORIES[source]
+            if previous_sha256 is None:
+                # 원본 해시가 없는 기존 적재는 승인된 시설 전체가 같을 때만 해시를 기록한다.
+                (unchanged,) = fetch_one(
+                    conn,
+                    """
+                    SELECT NOT EXISTS (
+                      SELECT 1 FROM s3_stage s
+                      FULL JOIN (SELECT * FROM amenity WHERE source = %s) a USING (source_id)
+                      WHERE ROW(s.source_id, s.category, s.name, ST_AsEWKB(s.geom), %s::date)
+                        IS DISTINCT FROM
+                        ROW(a.source_id, a.category, a.name, ST_AsEWKB(a.geom), a.base_date)
+                    )
+                    """,
+                    (source, base_date),
+                )
+                if not unchanged:
+                    raise ValueError(f"{source}: 같은 수집일 {collected}의 원본 내용이 달라졌다")
+            if previous_sha256 is None or not citywide:
+                conn.execute(
+                    "UPDATE load_unit SET snapshot_collected = %s, snapshot_sha256 = %s,"
+                    " citywide_verified = true"
+                    " WHERE source = %s AND unit = %s",
+                    (collected, snapshot_sha256, source, category),
+                )
+            return PointLoadResult(source, {category: previous_count}, [], dict(dropped))
+
+        incoming = dict.fromkeys(
+            target["units"] if units is None else units,
+            0,
+        )
         incoming |= dict(conn.execute("SELECT unit, count(*) FROM s3_stage GROUP BY unit"))
         # 직전 값이 아니라 최고 값과 비교한다(1000 → 501 → 251처럼 조금씩 줄어드는 적재를 막는다).
         # greatest는 NULL을 건너뛴다(high-water 열이 생기기 전 행). rent.py와 같다.
@@ -455,8 +559,15 @@ def _load(
                 (source,),
             ).fetchall()
         )
-        if table == "amenity":
+
+        if units is not None:
+            previous = {unit: count for unit, count in previous.items() if unit in units}
+
+        if source == SBIZ_SOURCE:
             _check_first_amenity_load(previous, incoming, dropped, parsed, allow_empty_category)
+        elif source in HIRA_CATEGORIES and not sum(incoming.values()):
+            raise ValueError(f"{source}: 유효한 시설이 없다")
+
         plan = plan_unit_replacements(previous, incoming)
         params = {"source": source, "units": plan.replace, "base_date": base_date}
         # 보류 단위의 행은 쓰지 않는다. 지우기·넣기 모두 남은 s3_stage만 본다.
@@ -467,13 +578,27 @@ def _load(
         checksums = dict(conn.execute(target["checksum"], params).fetchall())
         for unit in plan.replace:
             conn.execute(
-                "INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)"
-                " VALUES (%s, %s, %s, %s, %s, %s)"
+                "INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot,"
+                " snapshot_collected, snapshot_sha256, citywide_verified)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (source, unit) DO UPDATE SET row_count = EXCLUDED.row_count,"
                 " max_row_count = greatest(load_unit.max_row_count, load_unit.row_count,"
                 " EXCLUDED.row_count),"
-                " checksum = EXCLUDED.checksum, snapshot = EXCLUDED.snapshot, loaded_at = now()",
-                (source, unit, incoming[unit], incoming[unit], checksums.get(unit, ""), snapshot),
+                " checksum = EXCLUDED.checksum, snapshot = EXCLUDED.snapshot,"
+                " snapshot_collected = EXCLUDED.snapshot_collected,"
+                " snapshot_sha256 = EXCLUDED.snapshot_sha256,"
+                " citywide_verified = EXCLUDED.citywide_verified, loaded_at = now()",
+                (
+                    source,
+                    unit,
+                    incoming[unit],
+                    incoming[unit],
+                    checksums.get(unit, ""),
+                    snapshot,
+                    collected,
+                    snapshot_sha256,
+                    source in HIRA_CATEGORIES,
+                ),
             )
 
     result = PointLoadResult(
@@ -512,6 +637,135 @@ def load_bus_stops(
     conn: psycopg.Connection, snapshot_dir: Path, *, max_drop_share: float = MAX_DROP_SHARE
 ) -> PointLoadResult:
     return _load(conn, snapshot_dir, BUS_FILE_SOURCE, "bus_stop", parse_bus_stops, max_drop_share)
+
+
+def _hira_page(raw: bytes) -> tuple[int, int, int, list[ET.Element]]:
+    text = raw.decode("utf-8-sig")
+
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+        raise ValueError("허용되지 않은 XML 선언")
+
+    root = ET.fromstring(text)  # noqa: S314
+
+    if root.findtext("header/resultCode") not in {"00", "0"}:
+        raise ValueError("심평원 API 오류")
+
+    fields = [
+        root.findtext(f"body/{name}", "").strip() for name in ("totalCount", "pageNo", "numOfRows")
+    ]
+    if any(not value.isascii() or not value.isdecimal() for value in fields):
+        raise ValueError("심평원 totalCount, pageNo, numOfRows는 양의 정수여야 한다")
+    total, page, page_size = map(int, fields)
+    if min(total, page, page_size) <= 0:
+        raise ValueError("심평원 totalCount, pageNo, numOfRows는 양의 정수여야 한다")
+
+    items = root.findall("body/items/item")
+    expected_rows = min(page_size, total - (page - 1) * page_size)
+    if expected_rows <= 0 or len(items) != expected_rows:
+        raise ValueError(f"심평원 {page}페이지 원본 행 수 불일치")
+    return total, page, page_size, items
+
+
+def parse_hira(raw: bytes, category: str) -> tuple[list[PointRow], dict[str, int]]:
+    _, _, _, items = _hira_page(raw)
+
+    rows = []
+    dropped = Counter()
+
+    for item in items:
+        if category == "clinic":
+            kind = item.findtext("clCd", "").strip()
+
+            if kind in HIRA_EXCLUDED_TYPES:
+                dropped["unknown_category"] += 1
+                continue
+
+            if kind not in HIRA_HOSPITAL_TYPES:
+                raise ValueError(f"알 수 없는 병원 유형: {kind}")
+
+        identifier = item.findtext("ykiho", "").strip()
+        name = item.findtext("yadmNm", "").strip()
+
+        if not identifier or not name:
+            dropped["bad_row"] += 1
+            continue
+
+        point = _point(
+            {
+                "id": identifier,
+                "name": name,
+                "lon": item.findtext("XPos", ""),
+                "lat": item.findtext("YPos", ""),
+            },
+            category,
+        )
+
+        if point is None:
+            dropped["bad_coord"] += 1
+            continue
+
+        rows.append(point)
+
+    return rows, dict(dropped)
+
+
+def load_hira(
+    conn: psycopg.Connection,
+    snapshot_dir: Path,
+    *,
+    max_drop_share: float = MAX_DROP_SHARE,
+) -> PointLoadResult:
+    manifest, files = read_snapshot(snapshot_dir)
+    source = manifest["source"]
+
+    if source not in HIRA_CATEGORIES:
+        raise ValueError("지원하지 않는 심평원 출처")
+
+    category = HIRA_CATEGORIES[source]
+
+    pages: dict[int, str] = {}
+    metadata = set()
+    facility_ids: set[str] = set()
+    count = 0
+
+    for name, raw in files.items():
+        total, page, page_size, items = _hira_page(raw)
+        if page in pages:
+            raise ValueError(f"심평원 pageNo 중복: {page}")
+        pages[page] = name
+        metadata.add((total, page_size))
+        count += len(items)
+        for item in items:
+            identifier = (item.findtext("ykiho") or "").strip()
+            if not identifier:
+                raise ValueError("심평원 스냅샷에 시설 ID가 없는 행이 있다")
+            if identifier in facility_ids:
+                raise ValueError("심평원 스냅샷에 시설 ID 중복이 있다")
+            facility_ids.add(identifier)
+
+    if len(metadata) != 1:
+        raise ValueError("심평원 페이지의 totalCount 또는 numOfRows가 일치하지 않는다")
+    ((total, page_size),) = metadata
+    expected_pages = (total + page_size - 1) // page_size
+    if count != total or count != manifest["row_count"] or len(pages) != expected_pages:
+        raise ValueError("심평원 원본 행 수 불일치")
+
+    names = [pages[page] for page in sorted(pages)]
+    snapshot_sha256 = hashlib.sha256(
+        "\n".join([manifest["base_date"], *(manifest["files"][name] for name in names)]).encode()
+    ).hexdigest()
+
+    return _load(
+        conn,
+        snapshot_dir,
+        source,
+        "amenity",
+        lambda raw: parse_hira(raw, category),
+        max_drop_share,
+        units=(category,),
+        snapshot_data=(manifest, {name: files[name] for name in names}),
+        snapshot_sha256=snapshot_sha256,
+    )
 
 
 def main(argv: list[str] | None = None) -> None:

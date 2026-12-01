@@ -89,16 +89,13 @@ jobs:
           uv sync --locked
           uv run --locked python ../infra/prepare_ci_commute.py
 
-      # Lambda 빌드용 소스 준비
-      - run: python infra/prepare_lambda_source.py
-
       - run: sam validate --lint --template infra/template.yaml
 
-      # 배포 때만 드러나는 패키징 오류(requirements.txt, 크기)를 PR에서 잡는다.
-      - run: sam build --template infra/template.yaml
+      # Lambda 패키징 및 빌드
+      - run: python infra/build_lambda.py
 
       - name: API 패키지 크기 (압축 해제 한도 250MB, 여유를 두고 240MB 미만)
         run: |
-          size=$(du -sm .aws-sam/build/ApiFunction | cut -f1)
+          size=$(du -sm infra/.aws-sam/build/ApiFunction | cut -f1)
           echo "ApiFunction: ${size}MB"
           test "$size" -lt 240

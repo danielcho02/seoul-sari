@@ -3,7 +3,6 @@
 import json
 import logging
 import math
-import os
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -36,8 +35,7 @@ from sari.api.schemas import (
     Sources,
 )
 from sari.commute.build import (
-    DEFAULT_OUT,
-    DONG_WALK_FILE,
+    commute_paths,
     file_sha256,
     load_dong_walk,
     rep_points,
@@ -111,8 +109,7 @@ class CommuteStore:
 
     def get(self, conn: psycopg.Connection) -> CommuteData:
         if self._data is None:
-            graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
-            walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
+            graph_path, walk_path = commute_paths()
             try:
                 # 빈 adm_dong은 ValueError다. DB 오류(psycopg.Error)는 처리기가 503으로 바꾼다.
                 points = rep_points(conn)

@@ -25,8 +25,9 @@ API는 load_dong_walk에 지금 그래프 파일의 file_sha256과 adm_dong 대�
   구간 등)으로 채운다. 순간이동 같은 틀린 값은 노선별 속도 상한(params.TIMETABLE_MAX_KMH)이 잡는다.
   상한 아래의 틀린 짧은 값은 채워지고 timetable_filled(stderr)로만 보이므로, 실데이터 첫 빌드에서
   그 목록을 확인한다.
-  단방향 간선은 params.ONEWAY_SEGMENTS(6호선 응암순환)에 있는 구간뿐이다. 시간표에서 방향을
-  추정하지 않는다(방향 페이지 하나가 빠지면 반대 방향이 끊기기 때문).
+  단방향 간선은 params.ONEWAY_SEGMENTS에 명시된 구간뿐이다.
+  6호선 응암순환과 경춘선 청량리~상봉의 분석 시간대 운행을 반영한다.
+  허용 목록 밖에서는 시간표 한 방향의 누락만으로 단방향을 추정하지 않는다.
 - 대기: 노선별 평일 07~09시 역·방향별 배차간격 중앙값의 중앙값을 headway_min으로 넣는다
   (graph.py가 그 절반을 대기로 쓴다).
 - 서울교통공사 역 좌표(15099316)는 역사마스터 좌표와 대조만 하고 보고한다.
@@ -40,6 +41,7 @@ import math
 import os
 import statistics
 import sys
+import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
@@ -51,11 +53,11 @@ import psycopg
 
 from sari.commute.calc import DongWalk, dong_station_walk, haversine_km
 from sari.commute.graph import GRAPH_VERSION, Graph, isolated_stations, parse_graph
+from sari.commute.national_snapshot import read_national_snapshot
 from sari.commute.national_timetable import (
     MORNING_EXCLUDED_STATIONS,
     consolidate_duplicate_stations,
     merge_stop_times,
-    read_national_timetable,
     supplement_service_master,
     to_stop_times,
 )
@@ -102,8 +104,40 @@ DONG_WALK_VERSION = 1
 REP_POINT_TOLERANCE_DEG = 1e-7  # 약 1cm. 이보다 다르면 대표점을 옮긴 것으로 본다
 REBUILD_HINT = "python -m sari.commute.build <스냅샷...> --dong-walk로 그래프와 함께 다시 만든다"
 DONG_WALK_FILE = "dong_station_walk_v1.json"
-REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_OUT = REPO_ROOT / "data" / "derived" / "commute_graph_v1.json"
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUT = BACKEND_ROOT / "data" / "derived" / "commute_graph_v1.json"
+LEGACY_OUT = BACKEND_ROOT.parent / "data" / "derived" / DEFAULT_OUT.name
+
+
+def default_graph_path() -> Path:
+    """그래프만 사용하는 명령도 기존 로컬 파일을 찾는다."""
+    if not DEFAULT_OUT.is_file() and LEGACY_OUT.is_file():
+        return LEGACY_OUT
+    return DEFAULT_OUT
+
+
+def commute_paths() -> tuple[Path, Path]:
+    """환경변수를 우선하고, 기존 로컬 파일 쌍도 읽는다."""
+    graph_override = os.environ.get("SARI_COMMUTE_GRAPH")
+    walk_override = os.environ.get("SARI_DONG_WALK")
+    walk = None if walk_override is None else Path(walk_override)
+    if graph_override is not None:
+        graph = Path(graph_override)
+    else:
+        graph = default_graph_path()
+        old_walk = LEGACY_OUT.with_name(DONG_WALK_FILE)
+        if walk is not None:
+            # 기존 도보 파일을 지정한 환경에서는 새 그래프가 생겨도 파일 쌍을 유지한다.
+            if LEGACY_OUT.is_file() and walk.resolve() == old_walk.resolve():
+                graph = LEGACY_OUT
+        elif (
+            not DEFAULT_OUT.with_name(DONG_WALK_FILE).is_file()
+            and LEGACY_OUT.is_file()
+            and old_walk.is_file()
+        ):
+            graph = LEGACY_OUT
+    return graph, graph.parent / DONG_WALK_FILE if walk is None else walk
+
 
 SOURCES: dict[str, Callable[[bytes], list[Any]]] = {
     "seoul-station-master": parse_station_master,
@@ -300,6 +334,32 @@ def _undirected(
         if back is None and line in two_way_lines:
             one_direction[(line, lo, hi)] = (a, b)
     return minutes, one_direction
+
+
+def _exclude_timetable_segments(
+    timetable: dict[Segment, float],
+    one_direction: dict[Segment, tuple[str, str]],
+    by_code: Mapping[str, MasterRow],
+) -> None:
+    """알려진 지름길 간선을 제거하고 적용 대상의 누락을 알린다."""
+    for segment in sorted(EXCLUDED_TIMETABLE_SEGMENTS):
+        line, a, b = segment
+
+        if segment in timetable:
+            timetable.pop(segment)
+        elif (
+            a in by_code
+            and b in by_code
+            and normalize_line(by_code[a].line) == normalize_line(line)
+            and normalize_line(by_code[b].line) == normalize_line(line)
+        ):
+            warnings.warn(
+                f"제외 대상 시간표 간선 없음: {segment}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+        one_direction.pop(segment, None)
 
 
 def _allowlisted_oneway(
@@ -671,9 +731,7 @@ def build_graph(
 
     measured, interval_unmatched = interval_edges(intervals, code_of)
     timetable, one_direction = _undirected(timetable_minutes(stops, line_of))
-    for segment in EXCLUDED_TIMETABLE_SEGMENTS:
-        timetable.pop(segment, None)
-        one_direction.pop(segment, None)
+    _exclude_timetable_segments(timetable, one_direction, by_code)
     # 측정 자료에 없는 시간표 쌍을 같은 노선 측정 구간의 최단 경로와 비교한다. 시간이 그 경로의
     # SKIP_PAIR_PATH_RATIO 이상이면 같은 길을 다시 덮는 건너뛴 쌍(중간 역 시간표 누락·급행)이라
     # 버리고, 더 짧으면 측정 자료에 빠진 구간(순환선의 닫는 구간 등)이라 간선으로 남긴다.
@@ -868,7 +926,7 @@ def main(argv: list[str] | None = None) -> int:
         "--national-timetable",
         type=Path,
         default=None,
-        help="추가 전국 철도 운행정보 XLSX 경로",
+        help="manifest가 있는 전국 철도 운행정보 스냅샷의 XLSX 경로",
     )
     parser.add_argument("--min-stations", type=int, default=DEFAULT_MINIMUMS.stations)
     parser.add_argument("--min-lines", type=int, default=DEFAULT_MINIMUMS.lines)
@@ -903,7 +961,7 @@ def main(argv: list[str] | None = None) -> int:
     rows["seoul-timetable"] = [r for r in rows["seoul-timetable"] if r.station in supported_codes]
 
     if args.national_timetable is not None:
-        national_rows, national_counts = read_national_timetable(args.national_timetable)
+        national_rows, national_counts = read_national_snapshot(args.national_timetable)
 
         national_stops = to_stop_times(
             national_rows,

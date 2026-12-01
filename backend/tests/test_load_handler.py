@@ -4,6 +4,9 @@ S3는 download_file만 흉내 내는 가짜로 대신한다(moto 없이). 적재
 마지막 테스트 하나만 진짜 적재기와 DB(sari_loader 역할)로 끝까지 돌린다.
 """
 
+import csv
+import hashlib
+import io
 import json
 import logging
 import re
@@ -11,6 +14,7 @@ import tempfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 from urllib.parse import quote_plus
 
 import boto3
@@ -20,13 +24,14 @@ from psycopg.conninfo import make_conninfo
 from s3_fixtures import insert_dongs, sbiz_csv, snapshot
 
 from sari.commute import build
-from sari.data import adm_dong, amenity, kikmix, rent
+from sari.data import adm_dong, amenity, kikmix, rent, rone, safety
 from sari.data.adm_dong import LoadHeldError
 from sari.data.rent import RentLoadError
 from sari.data.snapshot import read_snapshot, write_snapshot
 from sari.db.migrate import ensure_login_role
 from sari.jobs import load_handler
 from sari.jobs.load_handler import GRAPH_SOURCES, LOADERS, load_object, parse_key
+from sari.scores import measure_points
 
 BUCKET = "sari-data-test"
 VALID = "raw/seoul-rent/2026-10-19/manifest.json"
@@ -146,11 +151,15 @@ def test_dispatch_table_maps_each_source_to_its_loader():
         "seoul-rent": rent.load_rent,
         "sbiz_store": amenity.load_amenity,
         "seoul_bus_stop": amenity.load_bus_stops,
+        "hira-hospital": amenity.load_hira,
+        "hira-pharmacy": amenity.load_hira,
+        "rone-a_2024_00160": rone.load_rates,
+        "rone-a_2024_00161": rone.load_rates,
     }
 
 
 def test_graph_sources_are_known_but_not_loaded_into_the_db():
-    assert GRAPH_SOURCES == set(build.SOURCES)
+    assert GRAPH_SOURCES == set(build.SOURCES) | {"national-rail-timetable"}
     assert not GRAPH_SOURCES & LOADERS.keys()
 
 
@@ -613,7 +622,7 @@ def test_verify_rent_contracts_without_loaded_month(migrated_db, monkeypatch):
         None,
     )
 
-    assert result["status"] == "verified"
+    assert result["status"] == "missing_load_unit"
     assert result["row_count"] == 0
     assert result["recorded_row_count"] is None
     assert result["recorded_checksum"] is None
@@ -646,6 +655,7 @@ def test_verify_rent_contracts_detects_record_mismatch(migrated_db, tmp_path, mo
         None,
     )
 
+    assert result["status"] == "mismatch"
     assert result["row_count"] == 1
     assert result["recorded_row_count"] == 1
     assert result["recorded_checksum"] == "incorrect-checksum"
@@ -828,6 +838,10 @@ def test_refresh_rent_statistics_with_real_db(migrated_db, tmp_path, monkeypatch
     assert contracts_before == contracts_after
     assert units_before == units_after
 
+    with pytest.raises(RentLoadError, match="운영 통계 기간을 과거로 변경할 수 없다") as exc:
+        load_handler.handler({**event, "as_of": "2026-10-28"}, None)
+    assert exc.value.code == "stale_stats_period"
+
 
 def test_refresh_rent_statistics_preserves_existing_stats_on_failure(
     migrated_db, tmp_path, monkeypatch
@@ -881,3 +895,1327 @@ def test_refresh_rent_statistics_preserves_existing_stats_on_failure(
         """).fetchall()
 
     assert stats_before == stats_after
+
+
+def test_skip_national_timetable_without_database():
+    s3 = Mock()
+    connect = Mock()
+
+    result = load_object(
+        s3,
+        "test-bucket",
+        "raw/national-rail-timetable/2026-11-27/manifest.json",
+        connect=connect,
+    )
+
+    assert result == {
+        "status": "skipped",
+        "source": "national-rail-timetable",
+        "collected": "2026-11-27",
+    }
+
+    s3.download_file.assert_not_called()
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("actual", "recorded", "expected_status", "expected_match"),
+    [
+        (
+            (10, "abc"),
+            (10, "abc", "snapshot"),
+            "verified",
+            True,
+        ),
+        (
+            (0, None),
+            None,
+            "missing_load_unit",
+            False,
+        ),
+        (
+            (10, "abc"),
+            None,
+            "missing_load_unit",
+            False,
+        ),
+        (
+            (10, "abc"),
+            (9, "abc", "snapshot"),
+            "mismatch",
+            False,
+        ),
+        (
+            (10, "abc"),
+            (10, "different", "snapshot"),
+            "mismatch",
+            False,
+        ),
+    ],
+)
+def test_verify_rent_contract_status(
+    monkeypatch,
+    actual,
+    recorded,
+    expected_status,
+    expected_match,
+):
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+
+    conn.execute.side_effect = [
+        Mock(),
+        Mock(fetchone=Mock(return_value=actual)),
+        Mock(fetchone=Mock(return_value=recorded)),
+        [],
+    ]
+
+    monkeypatch.setattr(load_handler, "_connect", lambda: conn)
+
+    result = load_handler.verify_rent_contracts("2026-09")
+
+    assert result["status"] == expected_status
+    assert result["matches_load_unit"] is expected_match
+    assert result["row_count"] == actual[0]
+    assert result["checksum"] == actual[1]
+
+
+# S10a 안전시설 승인 스냅샷 통합 테스트
+
+SAFETY_GU_CODES = (
+    "11110",
+    "11140",
+    "11170",
+    "11200",
+    "11215",
+    "11230",
+    "11260",
+    "11290",
+    "11305",
+    "11320",
+    "11350",
+    "11380",
+    "11410",
+    "11440",
+    "11470",
+    "11500",
+    "11530",
+    "11545",
+    "11560",
+    "11590",
+    "11620",
+    "11650",
+    "11680",
+    "11710",
+    "11740",
+)
+
+SAFETY_COLLECTED = date(2026, 11, 30)
+
+
+def _seed_safety_dongs(conn):
+    """25개 구와 겹치지 않는 가상 행정동 427개를 생성한다."""
+
+    conn.execute(
+        """
+        WITH points AS (
+            SELECT
+                g.code,
+                d.j,
+                126.80 + g.i * 0.01 AS lon,
+                37.43 + d.j * 0.01 AS lat
+            FROM unnest(%s::text[])
+                WITH ORDINALITY AS g(code, i)
+            CROSS JOIN LATERAL generate_series(
+                1,
+                CASE WHEN g.i <= 2 THEN 18 ELSE 17 END
+            ) AS d(j)
+        )
+        INSERT INTO adm_dong (
+            adm_cd10,
+            adm_cd8,
+            sgg_cd5,
+            gu_name,
+            dong_name,
+            geom,
+            rep_point,
+            code_base_date
+        )
+        SELECT
+            code || lpad(j::text, 3, '0') || '00',
+            code || lpad(j::text, 3, '0'),
+            code,
+            '테스트구' || code,
+            '테스트동' || j::text,
+            ST_Multi(ST_MakeEnvelope(
+                lon - 0.003,
+                lat - 0.003,
+                lon + 0.003,
+                lat + 0.003,
+                4326
+            )),
+            ST_SetSRID(ST_MakePoint(lon, lat), 4326),
+            '2026-07-01'
+        FROM points
+        """,
+        (list(SAFETY_GU_CODES),),
+    )
+
+    assert conn.execute("SELECT count(*) FROM adm_dong").fetchone()[0] == 427
+
+    assert conn.execute("SELECT count(DISTINCT sgg_cd5) FROM adm_dong").fetchone()[0] == 25
+
+
+def _safety_reference_csv(source, rows):
+    """테스트용 공식 CSV 대응 자료를 생성한다."""
+
+    mapping = safety.REFERENCE_FIELDS[source]
+
+    output = io.StringIO(newline="")
+
+    writer = csv.DictWriter(
+        output,
+        fieldnames=list(mapping),
+    )
+
+    writer.writeheader()
+
+    for row in rows:
+        writer.writerow({header: row[field] for header, field in mapping.items()})
+
+    return output.getvalue().encode("cp949")
+
+
+def _make_safety_objects(
+    root,
+    collected=SAFETY_COLLECTED,
+    *,
+    version="A",
+    camera_count="3",
+    cctv_per_gu=None,
+    integrated_districts=0,
+):
+    """가상의 API 원본과 승인 스냅샷을 S3 객체로 구성한다."""
+
+    objects = {}
+    approvals = {}
+    references = {}
+
+    for source in safety.SOURCES:
+        files = {}
+        all_rows = []
+
+        for i, district in enumerate(
+            sorted(safety.DISTRICT_CODES),
+            start=1,
+        ):
+            ids = [1]
+
+            if source == safety.CCTV_SOURCE:
+                if cctv_per_gu is not None:
+                    ids = list(range(1, cctv_per_gu + 1))
+                elif i == 1:
+                    ids = [1, 2, 4] if version == "A" else [1, 3, 4]
+
+                elif i == 2:
+                    ids = [6, 7, 9] if version == "A" else [6, 8, 9]
+
+            rows = []
+
+            for number in ids:
+                row = {field: "" for field in safety.REFERENCE_FIELDS[source].values()}
+
+                row.update(
+                    {
+                        "OPN_ATMY_GRP_CD": district,
+                        "MNG_INST_NM": f"테스트기관-{district}",
+                        "MNG_NO": f"{district}-{number}",
+                        "LCTN_ROAD_NM_ADDR": (f"서울특별시 테스트로 {number}"),
+                        "WGS84_LAT": "37.44",
+                        "WGS84_LOT": f"{126.80 + i * 0.01:.6f}",
+                        "DAT_CRTR_YMD": "2026-11-27",
+                    }
+                )
+
+                if source == safety.CCTV_SOURCE:
+                    row.update(
+                        {
+                            "INSTL_PRPS_SE_NM": "생활방범",
+                            "CAM_CNTOM": camera_count,
+                            "INSTL_YM": "2024-12",
+                        }
+                    )
+
+                else:
+                    row.update(
+                        {
+                            "SFTY_EMRGNCBLL_MNG_NO": (f"BELL-{district}-{number}"),
+                            "INSTL_PRPS": "방범용",
+                            "LAST_CHCK_RSLT_SE": "Y",
+                        }
+                    )
+
+                rows.append(row)
+                all_rows.append(row)
+
+            files[f"{district}_0001.json"] = json.dumps(
+                {
+                    "response": {
+                        "header": {
+                            "resultCode": "0",
+                        },
+                        "body": {
+                            "pageNo": 1,
+                            "totalCount": len(rows),
+                            "items": {
+                                "item": rows,
+                            },
+                        },
+                    },
+                },
+                ensure_ascii=False,
+            ).encode()
+
+        folder = write_snapshot(
+            root,
+            source,
+            collected,
+            files,
+            source_url="https://example.test",
+            base_date="2026-11-27",
+            row_count=len(all_rows),
+        )
+
+        objects.update(_objects(folder))
+
+        reference = _safety_reference_csv(source, all_rows)
+
+        references[safety.REFERENCE_FILES[source]] = reference
+
+        approvals[source] = {
+            "collected": collected.isoformat(),
+            "source_version": f"synthetic-test-{version}",
+            "reference_evidence": "synthetic test reference",
+            "coordinate_evidence": "synthetic test coordinate",
+            "reference_sha256": hashlib.sha256(reference).hexdigest(),
+            "allowed_purposes": sorted(
+                safety.CCTV_PURPOSES if source == safety.CCTV_SOURCE else safety.BELL_PURPOSES
+            ),
+        }
+
+    integrated = []
+    for district in sorted(safety.DISTRICT_CODES)[:integrated_districts]:
+        source_id = json.dumps(
+            [district, f"테스트기관-{district}", f"{district}-1"],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        integrated.append(dict(cctv_id=source_id, bell_id=source_id, evidence="synthetic match"))
+
+    approval = {
+        "sources": approvals,
+        "integrated_facilities": integrated,
+        "reviewed_districts": {},
+    }
+
+    release_folder = write_snapshot(
+        root,
+        safety.RELEASE_SOURCE,
+        collected,
+        {
+            "approval.json": json.dumps(
+                approval,
+                ensure_ascii=False,
+            ).encode(),
+            **references,
+        },
+        source_url="https://example.test",
+        base_date=collected.isoformat(),
+        row_count=1,
+    )
+
+    objects.update(_objects(release_folder))
+
+    key = f"raw/{safety.RELEASE_SOURCE}/{collected.isoformat()}/manifest.json"
+
+    return objects, key
+
+
+def _safety_snapshot_files(objects, source, collected=SAFETY_COLLECTED):
+    prefix = f"raw/{source}/{collected.isoformat()}/"
+
+    return {
+        key.removeprefix(prefix): value
+        for key, value in objects.items()
+        if key.startswith(prefix) and not key.endswith("/manifest.json")
+    }
+
+
+def _rewrite_safety_snapshot(
+    root,
+    objects,
+    source,
+    files,
+    collected=SAFETY_COLLECTED,
+):
+    """변경된 데이터에 맞는 manifest를 다시 생성한다."""
+
+    prefix = f"raw/{source}/{collected.isoformat()}/"
+
+    manifest = json.loads(objects[prefix + "manifest.json"])
+
+    folder = write_snapshot(
+        root,
+        source,
+        collected,
+        files,
+        source_url="https://example.test",
+        base_date=manifest["base_date"],
+        row_count=manifest["row_count"],
+    )
+
+    for key in list(objects):
+        if key.startswith(prefix):
+            del objects[key]
+
+    objects.update(_objects(folder))
+
+
+@pytest.mark.parametrize("source", safety.SOURCES)
+def test_safety_raw_waits_for_approval(source, work):
+    s3 = FakeS3({})
+
+    key = f"raw/{source}/{SAFETY_COLLECTED.isoformat()}/manifest.json"
+
+    result = load_object(
+        s3,
+        BUCKET,
+        key,
+        connect=_no_connect,
+        tmp_dir=work,
+    )
+
+    assert result["status"] == "awaiting_approval"
+    assert result["source"] == source
+
+    assert s3.downloaded == []
+    assert list(work.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("missing_csv", "승인 스냅샷 파일 구성"),
+        ("missing_evidence", "검증 근거"),
+        ("wrong_purpose", "정해진 방범 목적"),
+        ("mixed_version", "원천 ID 집합"),
+    ],
+)
+def test_safety_release_rejects_invalid_reference(tmp_path, work, case, message):
+    objects, key = _make_safety_objects(tmp_path / "original")
+
+    if case == "missing_csv":
+        files = _safety_snapshot_files(
+            objects,
+            safety.RELEASE_SOURCE,
+        )
+
+        del files[safety.REFERENCE_FILES[safety.BELL_SOURCE]]
+
+        _rewrite_safety_snapshot(
+            tmp_path / "changed",
+            objects,
+            safety.RELEASE_SOURCE,
+            files,
+        )
+
+    elif case in {"missing_evidence", "wrong_purpose"}:
+        files = _safety_snapshot_files(
+            objects,
+            safety.RELEASE_SOURCE,
+        )
+
+        approval = json.loads(files["approval.json"])
+
+        bell = approval["sources"][safety.BELL_SOURCE]
+        if case == "missing_evidence":
+            del bell["coordinate_evidence"]
+        else:
+            bell["allowed_purposes"].append("기타")
+
+        files["approval.json"] = json.dumps(approval).encode()
+
+        _rewrite_safety_snapshot(
+            tmp_path / "changed",
+            objects,
+            safety.RELEASE_SOURCE,
+            files,
+        )
+
+    else:
+        alternate, _ = _make_safety_objects(
+            tmp_path / "alternate",
+            version="B",
+        )
+
+        files = _safety_snapshot_files(
+            objects,
+            safety.CCTV_SOURCE,
+        )
+
+        alternate_files = _safety_snapshot_files(
+            alternate,
+            safety.CCTV_SOURCE,
+        )
+
+        # 첫 번째 구는 A 버전 [1, 2, 4],
+        # 두 번째 구는 B 버전 [6, 8, 9]로 혼합한다.
+        #
+        # 전체 행 수·유일성·최소 및 최대 ID는 유지된다.
+        second_district = sorted(safety.DISTRICT_CODES)[1]
+
+        filename = f"{second_district}_0001.json"
+
+        files[filename] = alternate_files[filename]
+
+        # manifest 자체는 정상이어도 공식 참조 CSV와
+        # 원천 ID 집합이 달라 반드시 거부해야 한다.
+        _rewrite_safety_snapshot(
+            tmp_path / "mixed",
+            objects,
+            safety.CCTV_SOURCE,
+            files,
+        )
+
+    conn = FakeConn()
+
+    with pytest.raises(ValueError, match=message):
+        _load_authorized_safety_fixture(
+            FakeS3(objects),
+            BUCKET,
+            key,
+            connect=lambda: conn,
+            tmp_dir=work,
+        )
+
+    if case == "missing_csv":
+        assert not conn.entered
+    else:
+        assert conn.entered
+        assert conn.exited
+
+    assert list(work.iterdir()) == []
+
+
+def _safety_loader_dsn(migrated_db):
+    with psycopg.connect(migrated_db) as conn:
+        _seed_safety_dongs(conn)
+
+        ensure_login_role(
+            conn,
+            "sari_loader",
+            "sari_write",
+            "test-only-password",
+        )
+
+    return make_conninfo(
+        migrated_db,
+        user="sari_loader",
+        password="test-only-password",
+    )
+
+
+def _load_authorized_safety_fixture(s3, bucket, key, **kwargs):
+    digest = hashlib.sha256(s3.objects[key]).hexdigest()
+    return load_handler.load_safety_release(
+        s3, bucket, key, approved_manifest_sha256=digest, **kwargs
+    )
+
+
+def test_safety_release_waits_for_configured_digest(work, monkeypatch):
+    monkeypatch.delenv("SARI_APPROVED_SAFETY_RELEASE_SHA256", raising=False)
+    key = f"raw/{safety.RELEASE_SOURCE}/{SAFETY_COLLECTED.isoformat()}/manifest.json"
+    s3 = FakeS3({})
+    result = load_object(s3, BUCKET, key, connect=_no_connect, tmp_dir=work)
+    assert result["status"] == "awaiting_approval"
+    assert s3.downloaded == []
+
+
+def test_safety_release_other_digest_stops_after_manifest(tmp_path, work, monkeypatch):
+    objects, key = _make_safety_objects(tmp_path / "original")
+    monkeypatch.setenv("SARI_APPROVED_SAFETY_RELEASE_SHA256", "0" * 64)
+    s3 = FakeS3(objects)
+    with pytest.raises(ValueError, match="발행 manifest의 SHA-256"):
+        load_object(s3, BUCKET, key, connect=_no_connect, tmp_dir=work)
+    assert s3.downloaded == [key]
+
+
+def test_safety_release_end_to_end(migrated_db, tmp_path, work, monkeypatch):
+    loader_dsn = _safety_loader_dsn(migrated_db)
+
+    monkeypatch.setenv("DATABASE_URL", loader_dsn)
+
+    objects, key = _make_safety_objects(tmp_path / "src")
+    digest = hashlib.sha256(objects[key]).hexdigest()
+    monkeypatch.setenv("SARI_APPROVED_SAFETY_RELEASE_SHA256", digest)
+
+    first = load_object(
+        FakeS3(objects),
+        BUCKET,
+        key,
+        tmp_dir=work,
+    )
+
+    assert first["status"] == "loaded"
+    assert first["source"] == safety.RELEASE_SOURCE
+    assert first["cctv_count"] == 29
+    assert first["bell_count"] == 25
+    assert first["dong_count"] == 427
+    assert first["null_dongs"] == []
+
+    json.dumps(first)
+
+    with psycopg.connect(migrated_db) as conn:
+        scores_before = conn.execute("""
+            SELECT
+                adm_cd10,
+                safety_score,
+                facility_counts,
+                inputs_version
+            FROM dong_safety_score
+            ORDER BY adm_cd10
+        """).fetchall()
+
+        assert len(scores_before) == 427
+
+        assert all(row[1] is not None and 0 <= row[1] <= 100 for row in scores_before)
+
+        units = conn.execute(
+            """
+            SELECT source, unit, row_count, checksum
+            FROM load_unit
+            WHERE source IN (%s, %s)
+            ORDER BY source
+        """,
+            safety.SOURCES,
+        ).fetchall()
+
+    assert units == sorted(
+        [
+            (
+                safety.CCTV_SOURCE,
+                "cctv",
+                29,
+                first["cctv_checksum"],
+            ),
+            (
+                safety.BELL_SOURCE,
+                "bell",
+                25,
+                first["bell_checksum"],
+            ),
+        ]
+    )
+
+    second = load_object(
+        FakeS3(objects),
+        BUCKET,
+        key,
+        tmp_dir=work,
+    )
+
+    assert first == second
+
+    with psycopg.connect(migrated_db) as conn:
+        scores_after = conn.execute("""
+            SELECT
+                adm_cd10,
+                safety_score,
+                facility_counts,
+                inputs_version
+            FROM dong_safety_score
+            ORDER BY adm_cd10
+        """).fetchall()
+
+        facility_count = conn.execute("SELECT count(*) FROM safety_facility").fetchone()[0]
+
+    assert scores_before == scores_after
+    assert facility_count == 54
+
+    assert list(work.iterdir()) == []
+
+
+def _safety_database_state(conn):
+    return (
+        conn.execute("""
+            SELECT *
+            FROM safety_facility
+            ORDER BY source, source_id
+        """).fetchall(),
+        conn.execute("""
+            SELECT *
+            FROM dong_safety_score
+            ORDER BY adm_cd10
+        """).fetchall(),
+        conn.execute(
+            """
+            SELECT *
+            FROM load_unit
+            WHERE source IN (%s, %s)
+            ORDER BY source, unit
+        """,
+            safety.SOURCES,
+        ).fetchall(),
+        conn.execute("SELECT * FROM safety_release ORDER BY collected").fetchall(),
+    )
+
+
+@pytest.mark.parametrize("integrated_districts", [13, 25])
+def test_safety_coverage_uses_pre_merge_counts(
+    migrated_db, tmp_path, work, monkeypatch, integrated_districts
+):
+    monkeypatch.setenv("DATABASE_URL", _safety_loader_dsn(migrated_db))
+    objects, key = _make_safety_objects(
+        tmp_path, cctv_per_gu=1, integrated_districts=integrated_districts
+    )
+
+    result = _load_authorized_safety_fixture(FakeS3(objects), BUCKET, key, tmp_dir=work)
+
+    assert result["cctv_count"] == 25 - integrated_districts
+    assert result["bell_count"] == 25
+    assert result["null_dongs"] == []
+    with psycopg.connect(migrated_db) as conn:
+        assert conn.execute("""
+            SELECT cctv_count_before_merge, bell_count_before_merge FROM safety_release
+        """).fetchone() == (25, 25)
+        assert conn.execute(
+            "SELECT facility_counts FROM dong_safety_score WHERE adm_cd10 = %s",
+            (f"{SAFETY_GU_CODES[0]}00100",),
+        ).fetchone()[0] == {"cctv": 0, "bell": 1}
+
+
+def test_safety_drop_guard_uses_pre_merge_counts(migrated_db, tmp_path, work, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", _safety_loader_dsn(migrated_db))
+    original, original_key = _make_safety_objects(
+        tmp_path / "original", cctv_per_gu=3, integrated_districts=25
+    )
+    first = _load_authorized_safety_fixture(FakeS3(original), BUCKET, original_key, tmp_dir=work)
+    assert first["cctv_count"] == 50  # 병합 전 75개
+    with psycopg.connect(migrated_db) as conn:
+        before = _safety_database_state(conn)
+
+    updated, updated_key = _make_safety_objects(
+        tmp_path / "updated", collected=date(2026, 12, 1), cctv_per_gu=1
+    )
+    with pytest.raises(LoadHeldError, match="cctv 75 → 25"):
+        _load_authorized_safety_fixture(FakeS3(updated), BUCKET, updated_key, tmp_dir=work)
+
+    with psycopg.connect(migrated_db) as conn:
+        assert _safety_database_state(conn) == before
+
+
+def test_safety_rejects_older_release_with_same_raw_snapshots(
+    migrated_db, tmp_path, work, monkeypatch
+):
+    monkeypatch.setenv("DATABASE_URL", _safety_loader_dsn(migrated_db))
+    objects, original_key = _make_safety_objects(tmp_path / "original")
+    _load_authorized_safety_fixture(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
+
+    files = _safety_snapshot_files(objects, safety.RELEASE_SOURCE)
+    approval = json.loads(files["approval.json"])
+    gu = SAFETY_GU_CODES[0]
+    approval["reviewed_districts"][gu] = ["unknown", "synthetic coverage review"]
+    files["approval.json"] = json.dumps(approval).encode()
+    newer_day = date(2026, 12, 1)
+    newer_folder = write_snapshot(
+        tmp_path / "updated",
+        safety.RELEASE_SOURCE,
+        newer_day,
+        files,
+        source_url="https://example.test",
+        base_date=newer_day.isoformat(),
+        row_count=1,
+    )
+    objects.update(_objects(newer_folder))
+    newer_key = f"raw/{safety.RELEASE_SOURCE}/{newer_day}/manifest.json"
+    _load_authorized_safety_fixture(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
+
+    with psycopg.connect(migrated_db) as conn:
+        before = _safety_database_state(conn)
+        counts, version = conn.execute(
+            "SELECT facility_counts, inputs_version FROM dong_safety_score WHERE adm_cd10 = %s",
+            (f"{gu}00100",),
+        ).fetchone()
+    assert counts == {"cctv": None, "bell": 1}
+    assert f"release={newer_key}:{hashlib.sha256(objects[newer_key]).hexdigest()}" in version
+
+    with pytest.raises(ValueError, match="이전 안심 승인본"):
+        _load_authorized_safety_fixture(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
+
+    approval["reviewed_districts"][gu] = ["keep", "changed same-day review"]
+    files["approval.json"] = json.dumps(approval).encode()
+    _rewrite_safety_snapshot(
+        tmp_path / "same-day", objects, safety.RELEASE_SOURCE, files, collected=newer_day
+    )
+    with pytest.raises(ValueError, match="같은 수집일의 안심 승인본"):
+        _load_authorized_safety_fixture(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
+
+    with psycopg.connect(migrated_db) as conn:
+        assert _safety_database_state(conn) == before
+
+
+def test_safety_release_preserves_previous_data_on_failure(
+    migrated_db, tmp_path, work, monkeypatch
+):
+    loader_dsn = _safety_loader_dsn(migrated_db)
+
+    monkeypatch.setenv("DATABASE_URL", loader_dsn)
+
+    original, original_key = _make_safety_objects(tmp_path / "original")
+
+    result = _load_authorized_safety_fixture(
+        FakeS3(original),
+        BUCKET,
+        original_key,
+        tmp_dir=work,
+    )
+
+    assert result["status"] == "loaded"
+
+    with psycopg.connect(migrated_db) as conn:
+        before = _safety_database_state(conn)
+
+    updated, updated_key = _make_safety_objects(
+        tmp_path / "updated",
+        collected=date(2026, 12, 1),
+        version="B",
+        camera_count="4",
+    )
+
+    original_compute = safety.compute_dong_safety_scores
+
+    def fail_after_scores(conn, *args, **kwargs):
+        original_compute(conn, *args, **kwargs)
+
+        # 신규 시설과 점수가 실제로 변경된 뒤 실패시킨다.
+        changed = conn.execute("""
+            SELECT count(*)
+            FROM safety_facility
+            WHERE kind = 'cctv'
+              AND camera_count = 4
+        """).fetchone()[0]
+
+        assert changed == 29
+
+        raise RuntimeError("synthetic failure after safety score update")
+
+    monkeypatch.setattr(
+        safety,
+        "compute_dong_safety_scores",
+        fail_after_scores,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="synthetic failure",
+    ):
+        _load_authorized_safety_fixture(
+            FakeS3(updated),
+            BUCKET,
+            updated_key,
+            tmp_dir=work,
+        )
+
+    with psycopg.connect(migrated_db) as conn:
+        after = _safety_database_state(conn)
+
+    assert before == after
+    assert list(work.iterdir()) == []
+
+
+def _hira_xml(rows, *, total=None, page=1, page_size=None):
+    if total is None:
+        total = len(rows)
+    if page_size is None:
+        page_size = len(rows)
+
+    items = "".join(
+        "<item>" + "".join(f"<{key}>{value}</{key}>" for key, value in row.items()) + "</item>"
+        for row in rows
+    )
+
+    return (
+        "<response>"
+        "<header><resultCode>00</resultCode></header>"
+        "<body>"
+        f"<totalCount>{total}</totalCount>"
+        f"<pageNo>{page}</pageNo>"
+        f"<numOfRows>{page_size}</numOfRows>"
+        f"<items>{items}</items>"
+        "</body>"
+        "</response>"
+    ).encode()
+
+
+@pytest.mark.parametrize(
+    ("source", "category"),
+    [
+        ("hira-hospital", "clinic"),
+        ("hira-pharmacy", "pharmacy"),
+    ],
+)
+def test_hira_snapshot_loads_as_loader_role(
+    migrated_db, tmp_path, work, monkeypatch, source, category
+):
+    monkeypatch.setattr(amenity, "HIRA_EXPECTED_DISTRICTS", 2)
+    with psycopg.connect(migrated_db) as conn:
+        insert_dongs(conn)
+        conn.execute(
+            """
+            INSERT INTO amenity (source, source_id, category, name, geom, base_date)
+            SELECT 'sbiz_store', id, %s, '다른구상가',
+                   ST_SetSRID(ST_MakePoint(127.02, 37.58), 4326), DATE '2026-07-01'
+            FROM (VALUES ('s1'), ('s2')) entries(id)
+            """,
+            (category,),
+        )
+
+        ensure_login_role(
+            conn,
+            "sari_loader",
+            "sari_write",
+            "test-only-password",
+        )
+
+    rows = [
+        {
+            "ykiho": "hira-001",
+            "yadmNm": "테스트시설",
+            "XPos": "126.98",
+            "YPos": "37.58",
+            "clCd": "31",
+        },
+        {
+            "ykiho": "national-outside-001",
+            "yadmNm": "서울밖시설",
+            "XPos": "129.06",
+            "YPos": "35.17",
+            "clCd": "31",
+        },
+        {
+            "ykiho": "hira-002",
+            "yadmNm": "다른구시설",
+            "XPos": "127.02",
+            "YPos": "37.58",
+            "clCd": "91" if category == "clinic" else "31",
+        },
+    ]
+
+    if category == "clinic":
+        rows.extend(
+            dict(rows[0], ykiho=f"excluded-{kind}", clCd=kind) for kind in ("28", "74", "81", "94")
+        )
+        outside = next(row for row in rows if row["ykiho"] == "national-outside-001")
+        rows.extend(
+            dict(outside, ykiho=f"national-outside-{kind}", clCd=kind) for kind in ("73", "75")
+        )
+
+    collected = date(2026, 12, 1)
+
+    def pages(records):
+        return {
+            f"page_{page:04d}.xml": _hira_xml([row], total=len(records), page=page, page_size=1)
+            for page, row in reversed(list(enumerate(records, 1)))
+        }
+
+    folder = write_snapshot(
+        tmp_path,
+        source,
+        collected,
+        pages(rows),
+        source_url="https://example.test",
+        base_date=collected.isoformat(),
+        row_count=len(rows),
+    )
+
+    loader_dsn = make_conninfo(
+        migrated_db,
+        user="sari_loader",
+        password="test-only-password",
+    )
+
+    monkeypatch.setenv("DATABASE_URL", loader_dsn)
+
+    key = f"raw/{source}/2026-12-01/manifest.json"
+    objects = _objects(folder)
+
+    partial = write_snapshot(
+        tmp_path / "partial",
+        source,
+        collected,
+        pages(rows[:1]),
+        source_url="https://example.test",
+        base_date=collected.isoformat(),
+        row_count=1,
+    )
+    with pytest.raises(ValueError, match="서울 전체가 포함되지 않았다.*11140"):
+        load_object(FakeS3(_objects(partial)), BUCKET, key, tmp_dir=work)
+    point = [("other-gu", 127.02, 37.58)]
+    with psycopg.connect(migrated_db) as conn:
+        assert measure_points(conn, point, [])["other-gu"].counts == {category: 2}
+        assert conn.execute(
+            "SELECT COUNT(*) FROM load_unit WHERE source = %s", (source,)
+        ).fetchone() == (0,)
+
+    first = load_object(
+        FakeS3(objects),
+        BUCKET,
+        key,
+        tmp_dir=work,
+    )
+
+    assert first["status"] == "loaded"
+
+    with psycopg.connect(migrated_db) as conn:
+        assert measure_points(conn, point, [])["other-gu"].counts == {category: 1}
+        before = conn.execute(
+            """
+            SELECT source_id, category
+            FROM amenity
+            WHERE source = %s
+            ORDER BY source_id
+        """,
+            (source,),
+        ).fetchall()
+
+        unit_before = conn.execute(
+            """
+            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at,
+                   citywide_verified
+            FROM load_unit
+            WHERE source = %s
+        """,
+            (source,),
+        ).fetchall()
+
+    assert before == [("hira-001", category), ("hira-002", category)]
+    assert len(unit_before) == 1
+    assert unit_before[0][:2] == (category, 2)
+    assert len(unit_before[0][4]) == 64
+    assert unit_before[0][6] is True
+
+    second = load_object(
+        FakeS3(objects),
+        BUCKET,
+        key,
+        tmp_dir=work,
+    )
+
+    assert first == second
+
+    changed_rows = [dict(rows[0], yadmNm="같은 날 변경된 시설"), *rows[1:]]
+    changed_folder = write_snapshot(
+        tmp_path / "changed",
+        source,
+        collected,
+        pages(changed_rows),
+        source_url="https://example.test",
+        base_date=collected.isoformat(),
+        row_count=len(rows),
+    )
+
+    with pytest.raises(ValueError, match="같은 수집일"):
+        load_object(FakeS3(_objects(changed_folder)), BUCKET, key, tmp_dir=work)
+
+    older_day = date(2026, 11, 30)
+    older_folder = write_snapshot(
+        tmp_path,
+        source,
+        older_day,
+        {"page_0001.xml": _hira_xml([dict(rows[0], ykiho="older-hira")])},
+        source_url="https://example.test",
+        base_date=older_day.isoformat(),
+        row_count=1,
+    )
+    with pytest.raises(ValueError, match="마지막 적재보다 이전 스냅샷"):
+        load_object(
+            FakeS3(_objects(older_folder)),
+            BUCKET,
+            f"raw/{source}/{older_day}/manifest.json",
+            tmp_dir=work,
+        )
+
+    with psycopg.connect(migrated_db) as conn:
+        after = conn.execute(
+            """
+            SELECT source_id, category
+            FROM amenity
+            WHERE source = %s
+            ORDER BY source_id
+        """,
+            (source,),
+        ).fetchall()
+
+        unit_after = conn.execute(
+            """
+            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at,
+                   citywide_verified
+            FROM load_unit
+            WHERE source = %s
+        """,
+            (source,),
+        ).fetchall()
+
+    assert before == after
+    assert unit_before == unit_after
+    assert list(work.iterdir()) == []
+
+    with psycopg.connect(migrated_db) as conn:
+        conn.execute(
+            "UPDATE load_unit SET snapshot_collected = NULL, snapshot_sha256 = NULL,"
+            " citywide_verified = false"
+            " WHERE source = %s",
+            (source,),
+        )
+        assert measure_points(conn, point, [])["other-gu"].counts == {category: 2}
+
+    with pytest.raises(ValueError, match="같은 수집일"):
+        load_object(FakeS3(_objects(changed_folder)), BUCKET, key, tmp_dir=work)
+    assert load_object(FakeS3(objects), BUCKET, key, tmp_dir=work) == first
+
+    with psycopg.connect(migrated_db) as conn:
+        unit_version = conn.execute(
+            "SELECT snapshot_sha256, loaded_at, citywide_verified FROM load_unit WHERE source = %s",
+            (source,),
+        ).fetchone()
+        assert unit_version == unit_before[0][4:]
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["hira-hospital", "hira-pharmacy"],
+)
+@pytest.mark.parametrize(
+    "case", ["missing", "duplicate", "page_size", "repeated_facility", "missing_id"]
+)
+def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, case):
+    rows = [
+        {
+            "ykiho": "hira-001",
+            "yadmNm": "테스트시설",
+            "XPos": "126.98",
+            "YPos": "37.58",
+            "clCd": "31",
+        }
+    ]
+
+    # 중복 페이지, 다른 페이지 크기, 페이지 사이 중복 시설은 총 행 수가 맞아도 거부한다.
+    files = {"first.xml": _hira_xml(rows, total=2)}
+    row_count = 1
+    message = "원본 행 수 불일치"
+    if case == "duplicate":
+        files["second.xml"] = _hira_xml([dict(rows[0], ykiho="hira-002")], total=2)
+        row_count = 2
+        message = "pageNo 중복"
+    elif case == "repeated_facility":
+        # 40개 중 하나만 겹쳐 기존 5% 정제 합격선을 통과하던 입력이다.
+        facilities = [dict(rows[0], ykiho=f"hira-{i:03d}") for i in range(39)]
+        files = {
+            "first.xml": _hira_xml(facilities[:20], total=40, page_size=20),
+            "second.xml": _hira_xml(facilities[19:], total=40, page=2, page_size=20),
+        }
+        row_count = 40
+        message = "시설 ID 중복"
+    elif case == "page_size":
+        files = {
+            "first.xml": _hira_xml(rows, total=3),
+            "second.xml": _hira_xml(
+                [dict(rows[0], ykiho="hira-002")], total=3, page=2, page_size=2
+            ),
+            "third.xml": _hira_xml([dict(rows[0], ykiho="hira-003")], total=3, page=3),
+        }
+        row_count = 3
+        message = "numOfRows가 일치하지 않는다"
+    elif case == "missing_id":
+        files["first.xml"] = _hira_xml([dict(rows[0], ykiho="   ")])
+        message = "시설 ID가 없는 행"
+
+    folder = write_snapshot(
+        tmp_path,
+        source,
+        date(2026, 12, 1),
+        files,
+        source_url="https://example.test",
+        base_date="2026-12-01",
+        row_count=row_count,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        load_object(
+            FakeS3(_objects(folder)),
+            BUCKET,
+            f"raw/{source}/2026-12-01/manifest.json",
+            connect=lambda: psycopg.connect(migrated_db),
+            tmp_dir=work,
+        )
+
+    with psycopg.connect(migrated_db) as conn:
+        count = conn.execute(
+            "SELECT count(*) FROM amenity WHERE source = %s",
+            (source,),
+        ).fetchone()[0]
+
+    assert count == 0
+    assert list(work.iterdir()) == []
+
+
+@pytest.mark.parametrize("case", ["success", "stale_walk", "scores_failed", "changes_disabled"])
+def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, case):
+    from sari import scores
+    from sari.commute import build
+    from sari.commute.graph import load_graph
+    from tests.test_scores import C, _seed
+
+    seed_published_scores = """
+        INSERT INTO dong_safety_score (adm_cd10, safety_score, facility_counts, inputs_version)
+        SELECT adm_cd10, 100, '{"cctv": 1, "bell": 1}'::jsonb, 'approved' FROM adm_dong
+    """
+    with psycopg.connect(migrated_db) as conn:
+        _seed(conn)
+        conn.execute("UPDATE amenity SET source = 'sbiz_store'")
+        conn.execute(seed_published_scores)
+
+        before = build.rep_points(conn)
+        proposal = scores.propose_rep_points(conn, [C])[0]
+
+        ensure_login_role(conn, "sari_loader", "sari_write", "test-only-password")
+
+    expected = dict(before)
+    expected[C] = (
+        proposal.lat + (0.001 if case == "stale_walk" else 0),
+        proposal.lon,
+    )
+
+    assert expected[C] != before[C]
+
+    derived = tmp_path / "data" / "derived"
+    derived.mkdir(parents=True)
+
+    graph_path = derived / "commute_graph_v1.json"
+    walk_path = derived / "dong_station_walk_v1.json"
+
+    graph_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "lines": [
+                    {
+                        "id": "1",
+                        "name": "1호선",
+                        "operator": "test",
+                    }
+                ],
+                "stations": [
+                    {
+                        "id": f"s{i}",
+                        "name": f"역{i}",
+                        "lat": lat,
+                        "lng": lng,
+                        "lines": ["1"],
+                    }
+                    for i, (lat, lng) in enumerate(before.values())
+                ],
+                "edges": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    build.write_dong_walk(
+        walk_path,
+        expected,
+        load_graph(graph_path),
+        build.file_sha256(graph_path),
+    )
+
+    monkeypatch.setattr(
+        load_handler,
+        "__file__",
+        str(tmp_path / "sari/jobs/load_handler.py"),
+    )
+
+    loader_dsn = make_conninfo(
+        migrated_db,
+        user="sari_loader",
+        password="test-only-password",
+    )
+    monkeypatch.setenv("DATABASE_URL", loader_dsn)
+    if case == "changes_disabled":
+        monkeypatch.delenv("SARI_ALLOW_REP_POINT_CHANGES", raising=False)
+    else:
+        monkeypatch.setenv("SARI_ALLOW_REP_POINT_CHANGES", "true")
+
+    compute = scores.compute_dong_scores
+
+    def recompute(conn, stations, version):
+        if case == "scores_failed":
+            assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 0
+            raise RuntimeError("synthetic access score failure")
+        return compute(conn, stations, version, expected_dongs=3)
+
+    monkeypatch.setattr(
+        scores,
+        "compute_dong_scores",
+        recompute,
+    )
+
+    event = {"action": "refresh_dong_scores"}
+
+    if case != "success":
+        expected_error = {
+            "stale_walk": build.StaleDongWalkError,
+            "scores_failed": RuntimeError,
+            "changes_disabled": ValueError,
+        }[case]
+        with pytest.raises(expected_error):
+            load_handler.handler(event, None)
+
+        with psycopg.connect(migrated_db) as conn:
+            assert build.rep_points(conn) == before
+            assert conn.execute("SELECT count(*) FROM dong_score").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 3
+        return
+
+    result = load_handler.handler(event, None)
+
+    assert result["status"] == "refreshed"
+    assert result["moved_dongs"] == [C]
+    assert result["dongs"] == 3
+
+    json.dumps(result)
+
+    with psycopg.connect(migrated_db) as conn:
+        assert build.rep_points(conn)[C] == pytest.approx(expected[C])
+        assert conn.execute("SELECT count(*) FROM dong_score").fetchone()[0] == 3
+        assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 0
+        conn.execute(seed_published_scores)
+
+    monkeypatch.delenv("SARI_ALLOW_REP_POINT_CHANGES")
+    second = load_handler.handler(event, None)
+
+    assert second["status"] == "refreshed"
+    assert second["moved_dongs"] == []
+    assert second["dongs"] == 3
+    with psycopg.connect(migrated_db) as conn:
+        assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 3
+
+
+def test_refresh_dong_scores_rejects_extra_fields():
+    with pytest.raises(ValueError, match="입력 필드 오류"):
+        load_handler.handler(
+            {
+                "action": "refresh_dong_scores",
+                "sql": "SELECT 1",
+            },
+            None,
+        )
