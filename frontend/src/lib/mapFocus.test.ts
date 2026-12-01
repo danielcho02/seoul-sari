@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
 import { projectDongs, type DongCollection } from './geo'
-import { fitToSafeArea, focusBox, focusCodes, focusOf, overlayInsets } from './mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, focusOf, markerFits, overlayInsets } from './mapFocus'
 
 const map = projectDongs(JSON.parse(geoRaw) as DongCollection)
 const ratio = (b: number[]) => b[2] / b[3]
 const contains = (outer: number[], inner: number[]) =>
   outer[0] <= inner[0] && outer[1] <= inner[1] && outer[0] + outer[2] >= inner[0] + inner[2] && outer[1] + outer[3] >= inner[1] + inner[3]
+
+it('keeps a pin hit box away from the reset control and inside the map', () => {
+  const size = { w: 578, h: 280 }
+  const hit = { id: 'building', x: 491, y: 16, w: 44, h: 44 }
+  expect(markerFits(hit, size, true, true)).toBe(false)
+  expect(markerFits(hit, size, true, false)).toBe(true)
+  expect(markerFits({ ...hit, x: 350 }, size, true, true)).toBe(true)
+  expect(markerFits({ ...hit, x: 350, y: -1 }, size, true, true)).toBe(false)
+  expect(markerFits({ ...hit, x: 525, y: 91 }, size, true, false)).toBe(false)
+})
 
 describe('focusBox', () => {
   it('shows the whole city for 서울', () => {
@@ -94,33 +104,20 @@ describe('focusOf', () => {
   })
 })
 
-// QA Q2: 상세 패널이 열린 채 '서울' 단계면 1280×800에서 서울이 지도 면적의 15%뿐이었다(고정 여백을 다 빼고 맞춤).
 describe('overlayInsets', () => {
-  const FRAME = { w: 1246, h: 658 }
-  const share = (vb: number[]) => ((map.width * FRAME.w) / vb[2]) * ((map.height * FRAME.w) / vb[2]) / (FRAME.w * FRAME.h)
+  it('leaves space for desktop map controls in the map container', () => {
+    const insets = overlayInsets(true)
+    expect(insets).toEqual({ top: 24, right: 64, bottom: 64, left: 24 })
 
-  it('keeps the panel and bars out of the way when zoomed in (desktop)', () => {
-    // 오른쪽에는 패널(420)·가장자리(24)에 확대·축소 버튼 칸(40)을 더한다(PR B: 버튼이 핀을 가리지 않게).
-    expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong' })).toEqual({ top: 136, right: 460, bottom: 200, left: 24 })
-    expect(overlayInsets({ wide: true, panelOpen: false, level: 'gu' }).right).toBe(64)
+    const frame = { w: 590, h: 400 }
+    const box = [0, 0, map.width, map.height] as const
+    const vb = fitToSafeArea([...box], frame, insets)
+    const scale = frame.w / vb[2]
+    expect(-vb[0] * scale).toBeGreaterThanOrEqual(insets.left - 0.01)
+    expect((map.height - vb[1]) * scale).toBeLessThanOrEqual(frame.h - insets.bottom + 0.01)
   })
 
-  it('lets the whole city use most of the map at the 서울 level, even with the panel open', () => {
-    const insets = overlayInsets({ wide: true, panelOpen: true, level: 'seoul' })
-    expect(insets.right).toBe(460)
-    expect(share(fitToSafeArea([0, 0, map.width, map.height], FRAME, insets))).toBeGreaterThanOrEqual(0.4)
-  })
-
-  it('uses the small mobile margins on narrow screens', () => {
-    expect(overlayInsets({ wide: false, panelOpen: true, level: 'seoul' })).toEqual({ top: 64, right: 56, bottom: 76, left: 16 })
-  })
-})
-
-// PR B 브라우저 QA: 서울 단계에서 1246×658 지도의 결과 핀 9개 중 8개가 아래 200px 띠에 걸려 숨었다(실제로 덮는 것은 순위 띠 약 106px).
-describe('overlayInsets for pins', () => {
-  it('hides pins only under the rail strip at the 서울 level on wide screens', () => {
-    expect(overlayInsets({ wide: true, panelOpen: true, level: 'seoul', pins: true }).bottom).toBe(112)
-    expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong', pins: true }).bottom).toBe(200)
-    expect(overlayInsets({ wide: false, panelOpen: true, level: 'seoul', pins: true }).bottom).toBe(76)
+  it('uses the mobile map margins', () => {
+    expect(overlayInsets(false)).toEqual({ top: 64, right: 56, bottom: 76, left: 16 })
   })
 })

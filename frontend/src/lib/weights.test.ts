@@ -28,7 +28,15 @@ describe('normalizeWeights', () => {
     expect(w).toEqual({ cost: 9, commute: 19, station: 29, amenity: 43 })
   })
 
-  it('returns null when every weight is zero', () => {
-    expect(normalizeWeights({ cost: 0, commute: 0, station: 0, amenity: 0 })).toBeNull()
+  it('normalizes all five inputs together', () => {
+    const weights = normalizeWeights({ cost: 40, commute: 35, station: 15, amenity: 10, safety: 25 })
+    expect(weights).toEqual({ cost: 32, commute: 28, station: 12, amenity: 8, safety: 20 })
+    expect(sum(weights!)).toBe(100)
+  })
+
+  it('lets safety take the whole weight and rejects an all-zero input', () => {
+    const zero = { cost: 0, commute: 0, station: 0, amenity: 0, safety: 0 }
+    expect(normalizeWeights({ ...zero, safety: 5 })).toEqual({ ...zero, safety: 100 })
+    expect(normalizeWeights(zero)).toBeNull()
   })
 })

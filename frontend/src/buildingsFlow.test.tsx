@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
@@ -7,7 +7,7 @@ import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
 import { clientError } from './api/envelope'
 import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
-import type { BuildingResult, RecommendBuildings } from './api/types'
+import type { AreaMeta, BuildingResult, RecommendBuildings } from './api/types'
 import { SERVER_FIELD_ERROR } from './lib/form'
 
 // S6b 화면 통합: 동 상세를 열면 결과 동 전체를 한 건물 요청에 묶어 보낸다(요구 9, 스로틀 2 rps).
@@ -48,6 +48,97 @@ async function searchP1(user: UserEvent) {
 }
 
 const buildingRegion = () => screen.getByRole('region', { name: '건물 후보' })
+const areaRankingStatus = () => within(screen.getByRole('heading', { name: /^추천 동네/ }).parentElement!).getByRole('status')
+
+describe('safety in recommendations', () => {
+  it('opens the same area when the safety summary on its card is pressed', async () => {
+    const { user } = setup()
+    const [first] = await searchP1(user)
+    await user.click(within(first).getByText(/^방범시설 /))
+    expect(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).toBeInTheDocument()
+  })
+
+  it('sends the same normalized safety-only weights in both recommendation requests', async () => {
+    const { user, recommend, buildings } = setup()
+    await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '서울대입구역 (2호선)')
+    await user.click(screen.getByRole('button', { name: '직접 조절' }))
+    for (const name of ['주거비', '통근', '역 접근성', '생활편의']) {
+      fireEvent.change(screen.getByRole('slider', { name }), { target: { value: '0' } })
+    }
+    fireEvent.change(screen.getByRole('slider', { name: '안심' }), { target: { value: '5' } })
+    expect(screen.getByRole('slider', { name: '안심' })).toHaveAttribute('aria-valuetext', '반영 100%')
+    await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+    const rail = await screen.findByRole('list', { name: '추천 동 순위' })
+    expect(areaRankingStatus()).toHaveTextContent('전체 후보의 방범시설 자료가 없어 기본 중요도로 추천 점수를 계산했어요.')
+    await user.click(within(rail).getAllByRole('button')[0])
+    await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
+    const weights = { cost: 0, commute: 0, station: 0, amenity: 0, safety: 100 }
+    expect(recommend.mock.calls[0][0].weights).toEqual(weights)
+    expect(buildings.mock.calls[0][0].weights).toEqual(weights)
+    expect(within(buildingRegion()).getByRole('status')).toHaveTextContent('전체 후보의 방범시설 자료가 없어 기본 중요도로 추천 점수를 계산했어요.')
+  })
+
+  it.each<[AreaMeta['safety_ranking'], string]>([
+    ['partial', '일부 후보의 추천 점수에만 안심 중요도를 반영했어요.'],
+    ['unavailable', '후보의 방범시설 자료가 없어 입력한 나머지 중요도로 추천 점수를 계산했어요.'],
+    ['fallback_partial', '일부 후보의 방범시설 자료가 없어 모든 후보의 추천 점수를 기본 중요도로 계산했어요.'],
+    ['fallback_unavailable', '전체 후보의 방범시설 자료가 없어 기본 중요도로 추천 점수를 계산했어요.'],
+    ['applied', ''],
+    [undefined, ''],
+  ])('renders the list status for %s on both recommendation responses', async (safety_ranking, note) => {
+    const { user, recommend, buildings } = setup()
+    const withState = <T extends { meta: AreaMeta | Pick<AreaMeta, 'safety_ranking'> }>(result: T) =>
+      safety_ranking === undefined ? result : { ...result, meta: { ...result.meta, safety_ranking } }
+    recommend.mockImplementationOnce(async (request) => {
+      const result = await createMockRecommend(0)(request)
+      return result.ok ? withState(result) : result
+    })
+    buildings.mockImplementationOnce(async (request) => {
+      const result = await createMockRecommendBuildings(0)(request)
+      return result.ok ? withState(result) : result
+    })
+
+    const rail = await searchP1(user)
+    const areaStatus = areaRankingStatus()
+    await user.click(rail[0])
+    await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
+    const buildingStatus = within(buildingRegion()).getByRole('status')
+    for (const status of [areaStatus, buildingStatus]) {
+      if (note) expect(status).toHaveTextContent(note)
+      else expect(status).not.toHaveTextContent(/방범시설 자료|안심 중요도/)
+    }
+  })
+
+  it('explains the proxy, radius and data source in the data guide', async () => {
+    const { user } = setup()
+    await searchP1(user)
+    await user.click(within(screen.getByRole('main', { name: /^추천 동네/ })).getByRole('button', { name: '데이터 안내' }))
+    const guide = screen.getByRole('dialog', { name: '데이터 안내' })
+    expect(guide).toHaveTextContent(/대리지표.*위험이 높다고 판단해.*600m.*이웃 동.*행정안전부.*이용허락범위 제한 없음/)
+    await user.keyboard('{Escape}')
+    expect(guide).not.toBeInTheDocument()
+  })
+
+  it('shows the display data on a dong card and in its detail', async () => {
+    const { user, recommend } = setup()
+    recommend.mockImplementationOnce(async (request) => {
+      const result = await createMockRecommend(0)(request)
+      if (result.ok) result.areas[0] = {
+        ...result.areas[0],
+        breakdown: { ...result.areas[0].breakdown, safety: 96.7 },
+        safety: { band: 'high', cctv_count: 0, bell_count: null },
+      }
+      return result
+    })
+    const [card, unknown] = await searchP1(user)
+    expect(card).toHaveAccessibleDescription(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름.*대리지표/)
+    expect(unknown).toHaveAccessibleDescription(/방범시설 모름.*대리지표/)
+    await user.click(card)
+    const detail = screen.getByRole('region', { name: /상세$/ })
+    expect(detail).toHaveTextContent(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름.*대리지표/)
+    expect(detail).not.toHaveTextContent('96.7')
+  })
+})
 
 describe('building candidates in the dong detail', () => {
   it('sends one request for every result dong when a detail opens, and none when switching dongs', async () => {
@@ -65,6 +156,7 @@ describe('building candidates in the dong detail', () => {
     expect(codes.length).toBeLessThanOrEqual(10)
     expect(new Set(codes).size).toBe(codes.length)
     expect(buildings.mock.calls[0][0]).not.toHaveProperty('min_build_year')
+    expect(buildings.mock.calls[0][0].weights).toEqual({ cost: 40, commute: 35, station: 15, amenity: 10 })
   })
 
   it('asks for buildings again with min_build_year when only the build year changes, without a new area search', async () => {
