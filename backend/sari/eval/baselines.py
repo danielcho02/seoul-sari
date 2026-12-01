@@ -1,7 +1,7 @@
 """헤드라인 기준선 4개(plan S8a의 ①~③ + ④)와 보조 기준선 2개(⑤⑥, #56 6a).
 
 ①~④는 사람이 흔히 쓰는 정보만 쓰고 엔진의 통근 모델·점수·예산 비율은 쓰지 않는다.
-⑤⑥은 PRD 11장의 "월세가 낮은 순"·"통근시간이 짧은 순"이다. ⑥은 엔진의 통근 모델로 정렬하므로
+⑤⑥은 보조 비교용 월세순·통근순이다. ⑥은 엔진의 통근 모델로 정렬하므로
 (직선거리로 정렬하면 ①과 같다) 순환 비교이고, 헤드라인 판정에 넣지 않는다.
 
 "예산 안" = 그 동의 면적 구간 보증금 중앙값 ≤ 최대 보증금이고 월세 중앙값 ≤ 최대 월세다.
@@ -13,7 +13,6 @@ from collections.abc import Collection, Iterable, Mapping
 
 from sari.commute.calc import haversine_km
 from sari.eval.personas import Persona
-from sari.eval.protocol import Task
 from sari.recommend import AreaFacts, RentFacts
 
 BASELINES = ("B1", "B2", "B3", "B4")  # 헤드라인(계획서 2.3~2.6)
@@ -31,7 +30,7 @@ LABELS = {
 }
 
 
-def in_budget(rent: RentFacts | None, p: Persona | Task) -> bool:
+def in_budget(rent: RentFacts | None, p: Persona) -> bool:
     return (
         rent is not None and rent.median_deposit <= p.max_deposit and rent.median_rent <= p.max_rent
     )
