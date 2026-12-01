@@ -66,7 +66,6 @@ DESTINATIONS = (
 DESTINATION_STATION_OVERRIDES = {
     "서울역": (frozenset({"0150", "0426"}), "0150"),
 }
-# fmt: skip
 # 검증용 분할: 목적지를 이름 붙인 공간 묶음으로 나누고 묶음째 검증용으로 뗀다(약 1/3, 10곳).
 # 검증용 역은 모든 조정용 역에서 HELDOUT_MIN_GAP_KM 이상 떨어져야 한다. 거리는 기억한 좌표가 아니라
 # 실행할 때 통근 그래프(역사마스터) 좌표로 personas.generate가 검사하고, 어기면 멈춘다.

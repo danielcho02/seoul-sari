@@ -21,6 +21,7 @@ from sari.api.errors import MAX_BODY_BYTES
 from sari.api.main import app, handler
 from sari.api.openapi import OPENAPI_PATH, render
 from sari.api.schemas import AreaEnvelope, ErrorEnvelope, LineId
+from sari.commute import build
 from sari.commute.build import file_sha256, write_dong_walk
 from sari.commute.calc import commute_minutes
 from sari.commute.sources import FRONTEND_LINE_IDS
@@ -748,22 +749,31 @@ def _write_commute_files(tmp_path, *, points=None, sha=None, line_ids=None):
 
 @pytest.fixture
 def cold(monkeypatch, seeded_dsn):
-    """환경변수 경로에서 처음 읽는 빈 CommuteStore로 요청한다."""
+    """환경변수 또는 기존 기본 경로에서 처음 읽는 CommuteStore로 요청한다."""
     store = CommuteStore()
     app.dependency_overrides[get_commute_store] = lambda: store
     monkeypatch.setenv("DATABASE_URL", seeded_dsn)
 
-    def use(graph_path, walk_path):
-        monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(graph_path))
-        monkeypatch.setenv("SARI_DONG_WALK", str(walk_path))
+    def use(graph_path, walk_path, *, legacy=False):
+        if legacy:
+            monkeypatch.delenv("SARI_COMMUTE_GRAPH", raising=False)
+            monkeypatch.delenv("SARI_DONG_WALK", raising=False)
+            monkeypatch.setattr(build, "LEGACY_OUT", graph_path)
+            monkeypatch.setattr(
+                build, "DEFAULT_OUT", graph_path.parent / "missing" / graph_path.name
+            )
+        else:
+            monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(graph_path))
+            monkeypatch.setenv("SARI_DONG_WALK", str(walk_path))
         return _post(TestClient(app), fx.P1)
 
     yield use
     app.dependency_overrides.clear()
 
 
-def test_commute_files_load_at_cold_start(cold, tmp_path):
-    res = cold(*_write_commute_files(tmp_path))
+@pytest.mark.parametrize("legacy", [False, True])
+def test_commute_files_load_at_cold_start(cold, tmp_path, legacy):
+    res = cold(*_write_commute_files(tmp_path), legacy=legacy)
 
     assert res.status_code == 200 and res.json()["data"]["areas"]
 

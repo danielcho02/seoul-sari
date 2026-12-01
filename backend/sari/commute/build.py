@@ -106,6 +106,25 @@ REBUILD_HINT = "python -m sari.commute.build <스냅샷...> --dong-walk로 그�
 DONG_WALK_FILE = "dong_station_walk_v1.json"
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = BACKEND_ROOT / "data" / "derived" / "commute_graph_v1.json"
+LEGACY_OUT = BACKEND_ROOT.parent / "data" / "derived" / DEFAULT_OUT.name
+
+
+def commute_paths() -> tuple[Path, Path]:
+    """환경변수를 우선하고, 기존 로컬 파일 쌍도 읽는다."""
+    graph_override = os.environ.get("SARI_COMMUTE_GRAPH")
+    walk_override = os.environ.get("SARI_DONG_WALK")
+    graph = DEFAULT_OUT if graph_override is None else Path(graph_override)
+    walk = graph.parent / DONG_WALK_FILE if walk_override is None else Path(walk_override)
+    if (
+        graph_override is None
+        and walk_override is None
+        and not (graph.is_file() and walk.is_file())
+    ):
+        old_walk = LEGACY_OUT.with_name(DONG_WALK_FILE)
+        if LEGACY_OUT.is_file() and old_walk.is_file():
+            return LEGACY_OUT, old_walk
+    return graph, walk
+
 
 SOURCES: dict[str, Callable[[bytes], list[Any]]] = {
     "seoul-station-master": parse_station_master,

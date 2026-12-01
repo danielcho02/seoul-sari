@@ -6,6 +6,7 @@ import psycopg
 import pytest
 from s3_fixtures import insert_dongs
 
+from sari.commute import build
 from sari.commute.build import StaleDongWalkError, rep_points
 from sari.commute.snapshot import create_snapshot, restore_snapshot, verify_representative_points
 from sari.data.snapshot import read_snapshot
@@ -111,6 +112,30 @@ def test_restore_is_idempotent(data_root, tmp_path):
 
     assert (destination / GRAPH).is_file()
     assert (destination / WALK).is_file()
+
+
+def test_commute_paths_reuse_an_existing_pair_until_the_new_pair_is_complete(
+    data_root, tmp_path, monkeypatch
+):
+    old_dir = data_root / "derived"
+    new_dir = tmp_path / "backend-data"
+    new_dir.mkdir()
+    new_graph = new_dir / GRAPH
+    new_walk = new_dir / WALK
+    monkeypatch.setattr(build, "DEFAULT_OUT", new_graph)
+    monkeypatch.setattr(build, "LEGACY_OUT", old_dir / GRAPH)
+    monkeypatch.delenv("SARI_COMMUTE_GRAPH", raising=False)
+    monkeypatch.delenv("SARI_DONG_WALK", raising=False)
+
+    new_graph.write_bytes((old_dir / GRAPH).read_bytes())
+    assert build.commute_paths() == (old_dir / GRAPH, old_dir / WALK)
+
+    monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(new_graph))
+    assert build.commute_paths() == (new_graph, new_walk)
+    monkeypatch.delenv("SARI_COMMUTE_GRAPH")
+
+    new_walk.write_bytes((old_dir / WALK).read_bytes())
+    assert build.commute_paths() == (new_graph, new_walk)
 
 
 def test_verify_rejects_valid_hash_pair_with_old_representative_points(migrated_db, data_root):
