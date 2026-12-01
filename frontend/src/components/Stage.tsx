@@ -162,8 +162,8 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
       {showFooter && (
         <div className="stage-footer">
           {state.status === 'loading' && <RailSkeleton />}
-          {showRail && <ResultRail areas={sorted} selectedId={selected?.adm_cd10 ?? null} onSelect={p.onSelect} onHover={p.onRailHover} />}
           {showSuggestions && <Suggestions title={null} suggestions={p.suggestions} onApply={p.onApply} onEdit={p.onEditConditions} />}
+          {showRail && <ResultRail areas={sorted} selectedId={selected?.adm_cd10 ?? null} onSelect={p.onSelect} onHover={p.onRailHover} />}
         </div>
       )}
       {empty && (

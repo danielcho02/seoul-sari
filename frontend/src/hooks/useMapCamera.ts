@@ -99,6 +99,9 @@ function attachGestures(el: HTMLElement, move: Move) {
   const onWheel = (e: WheelEvent) => {
     // 가로 스와이프(deltaY 0)는 지도를 움직이지 않는다(페이지에 넘긴다).
     if (!e.deltaY) return
+    // 결과 목록이 화면 아래에 이어지면 일반 휠은 페이지를 이동시킨다. 두 손가락 확대는 유지한다.
+    const page = el.ownerDocument.scrollingElement
+    if (!e.ctrlKey && page && page.scrollHeight > page.clientHeight) return
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
     const delta = e.deltaY * unit
     if (e.ctrlKey && Math.abs(delta) >= TRACKPAD_MAX_DELTA) return

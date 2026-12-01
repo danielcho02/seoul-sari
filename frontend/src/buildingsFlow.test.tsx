@@ -62,20 +62,20 @@ describe('safety in recommendations', () => {
     expect(screen.getByRole('slider', { name: '안심' })).toHaveAttribute('aria-valuetext', '반영 100%')
     await user.click(screen.getByRole('button', { name: '동네 찾기' }))
     const rail = await screen.findByRole('list', { name: '추천 동 순위' })
-    expect(areaRankingStatus()).toHaveTextContent('전체 후보의 방범시설 자료가 없어 기본 중요도로 정렬했어요.')
+    expect(areaRankingStatus()).toHaveTextContent('전체 후보의 방범시설 자료가 없어 기본 중요도로 추천 점수를 계산했어요.')
     await user.click(within(rail).getAllByRole('button')[0])
     await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
     const weights = { cost: 0, commute: 0, station: 0, amenity: 0, safety: 100 }
     expect(recommend.mock.calls[0][0].weights).toEqual(weights)
     expect(buildings.mock.calls[0][0].weights).toEqual(weights)
-    expect(within(buildingRegion()).getByRole('status')).toHaveTextContent('전체 후보의 방범시설 자료가 없어 기본 중요도로 정렬했어요.')
+    expect(within(buildingRegion()).getByRole('status')).toHaveTextContent('전체 후보의 방범시설 자료가 없어 기본 중요도로 추천 점수를 계산했어요.')
   })
 
   it.each<[AreaMeta['safety_ranking'], string]>([
-    ['partial', '일부 후보에만 안심 중요도를 반영했어요.'],
-    ['unavailable', '후보의 방범시설 자료가 없어 입력한 나머지 중요도로 정렬했어요.'],
-    ['fallback_partial', '일부 후보의 방범시설 자료가 없어 전체 목록을 기본 중요도로 정렬했어요.'],
-    ['fallback_unavailable', '전체 후보의 방범시설 자료가 없어 기본 중요도로 정렬했어요.'],
+    ['partial', '일부 후보의 추천 점수에만 안심 중요도를 반영했어요.'],
+    ['unavailable', '후보의 방범시설 자료가 없어 입력한 나머지 중요도로 추천 점수를 계산했어요.'],
+    ['fallback_partial', '일부 후보의 방범시설 자료가 없어 모든 후보의 추천 점수를 기본 중요도로 계산했어요.'],
+    ['fallback_unavailable', '전체 후보의 방범시설 자료가 없어 기본 중요도로 추천 점수를 계산했어요.'],
     ['applied', ''],
     [undefined, ''],
   ])('renders the list status for %s on both recommendation responses', async (safety_ranking, note) => {

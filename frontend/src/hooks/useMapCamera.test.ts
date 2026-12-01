@@ -59,6 +59,28 @@ describe('useMapCamera', () => {
     expect(result.current.moved).toBe(true)
   })
 
+  it('leaves the wheel to a scrollable results page and still supports trackpad zoom', () => {
+    const scroller = document.createElement('div')
+    Object.defineProperties(scroller, { scrollHeight: { value: 900 }, clientHeight: { value: 600 } })
+    const original = Object.getOwnPropertyDescriptor(document, 'scrollingElement')
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: scroller })
+    try {
+      const { result } = setup()
+      const wheel = (ctrlKey: boolean) => {
+        const e = new WheelEvent('wheel', { deltaY: -10, ctrlKey, cancelable: true })
+        act(() => { frame.dispatchEvent(e) })
+        return e.defaultPrevented
+      }
+      expect(wheel(false)).toBe(false)
+      expect(result.current.vb).toEqual(TARGET)
+      expect(wheel(true)).toBe(true)
+      expect(result.current.vb[2]).toBeLessThan(TARGET[2])
+    } finally {
+      if (original) Object.defineProperty(document, 'scrollingElement', original)
+      else Reflect.deleteProperty(document, 'scrollingElement')
+    }
+  })
+
   it('pans with a one-finger drag and swallows the click that ends the drag', () => {
     const { result } = setup()
     const pin = document.createElement('button')
