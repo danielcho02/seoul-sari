@@ -1,12 +1,9 @@
-"""S8a 시뮬레이션 실행기: 페르소나 → 엔진 1위·기준선 6개(헤드라인 ①~④, 보조 ⑤⑥)·상위 5 목록
-→ KPI 1·2·조건 충족률 → 요약·CSV/JSON·차트 명세.
-S8b 하위 명령: 참가자 원자료 검증, 보고서 렌더링(K2 판정 스크립트 포함, 아래 "S8b" 절).
+"""추천 엔진 개발 검증 실행기. 고정 페르소나에서 엔진과 기준선의 결과를 CSV/JSON으로 쓴다.
 
 uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
     DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK는 API와 같다(읽기 전용 연결로만 읽는다).
-    protocol.py의 빈 값(TODO)을 모두 채워야 돈다. 검증용(--split heldout)은 결과 보고 때 한 번만
-    돈다: 시드가 사전 등록 해시와 맞아야 하고, 출력 폴더가 이미 있거나 그 해시가 실행 기록
-    (HELDOUT_LOG, 커밋한다)에 있으면 멈춘다.
+    protocol.py의 빈 값(TODO)을 모두 채워야 돈다. 검증용(--split heldout)은 한 번만
+    돈다. 전용 작업 트리의 --commit과 사전 등록 시드가 필요하다. 출력 폴더는 매번 새로 만든다.
 
 엔진은 API(_recommend)와 같은 함수(fetch_area_facts → commute_minutes → hard_filter → rank)를
 같은 순서로 부른다. 목적지는 공공데이터 역 좌표이고 사용자 입력이 아니다.
@@ -14,12 +11,15 @@ uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
@@ -31,36 +31,22 @@ import psycopg
 
 from sari.api.areas import CommuteData, load_commute_data
 from sari.api.schemas import MAX_DEPOSIT_MAN, MAX_RENT_MAN
-from sari.commute.build import commute_paths, file_sha256, rep_points
+from sari.commute.build import commute_paths, rep_points
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
-from sari.commute.graph import Graph, Station
+from sari.commute.graph import Graph
 from sari.eval import protocol
 from sari.eval.baselines import (
     cheapest_near_gu,
     cheapest_on_line,
     cheapest_within_commute_radius,
     commute_sorted,
-    in_budget,
     nearest_in_budget,
     rent_sorted,
 )
-from sari.eval.charts import THEMES, chart_specs, participant_chart_specs
 from sari.eval.fare import shortest_km_to
 from sari.eval.kpi import ARMS, Outcome, PersonaResult, outcome, summarize
-from sari.eval.participant_kpi import Validity, analyze
-from sari.eval.participants import (
-    COLUMNS,
-    TOOLS,
-    Participant,
-    ParticipantDataError,
-    expected_order,
-    load_participants,
-    task_of,
-)
 from sari.eval.personas import Budget, Persona, generate, resolve_destinations, seed_digest
-from sari.eval.protocol import TOP_N, Settings, Task
-from sari.eval.report import render
-from sari.eval.synthetic import synthetic_analysis, synthetic_summary
+from sari.eval.protocol import TOP_N, Settings
 from sari.recommend import (
     HOUSING_TYPES,
     MIN_BUDGET_SHARE,
@@ -73,8 +59,10 @@ from sari.recommend import (
 
 ALL_HOUSING_TYPES = list(HOUSING_TYPES.values())  # API 기본값(4종 모두)과 같다
 GU_TOUCH_DEG = 1e-5  # 경계 단순화로 생긴 약 1m 틈은 맞닿은 구로 본다
+_CODE_DIR = Path(__file__).resolve().parent
 # 검증용 실행 기록(추가만 한다). 저장소에 커밋해 다른 폴더·클론에서 다시 돌리는 것도 막는다.
-HELDOUT_LOG = Path(__file__).resolve().parents[3] / "docs" / "eval" / "heldout-runs.tsv"
+HELDOUT_LOG = _CODE_DIR.parents[2] / "docs" / "eval" / "heldout-runs.tsv"
+RESULT_FILES = ("personas.csv", "outcomes.csv", "summary.json")
 
 # 역마다 가장 가까운 행정동(폴리곤 안이면 거리 0)과 그 폴리곤 안에 있는지.
 _STATION_DONG = """
@@ -291,21 +279,32 @@ def write_results(
     results: Sequence[PersonaResult],
     summary: Mapping[str, Any],
 ) -> None:
-    """personas.csv · outcomes.csv(페르소나 × 7방법) · summary.json · charts.json(라이트·다크).
+    """personas.csv · outcomes.csv(페르소나 × 7방법) · summary.json.
 
-    내용을 모두 만든 뒤에 폴더를 만든다. 중간에 실패하면 반쯤 쓴 검증용 폴더가 남지 않는다.
+    임시 폴더에 모두 쓴 뒤 새 출력 폴더를 확보한다. 완료를 나타내는 summary.json은 마지막에 옮긴다.
     """
     files = {
         "personas.csv": _csv_text([f.name for f in fields(Persona)], [asdict(p) for p in personas]),
         "outcomes.csv": _csv_text(_OUTCOME_COLUMNS, _outcome_rows(results)),
         "summary.json": _json_text(summary),
-        "charts.json": _json_text({theme: chart_specs(summary, theme) for theme in THEMES}),
     }
-    out.mkdir(parents=True, exist_ok=True)
-    for name, text in files.items():
-        # CSV는 한국어 Windows Excel에서 바로 열리게 BOM을 붙인다.
-        encoding = "utf-8-sig" if name.endswith(".csv") else "utf-8"
-        (out / name).write_text(text, encoding=encoding, newline="")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".sari-eval-", dir=out.parent) as tmp:
+        staging = Path(tmp)
+        for name, content in files.items():
+            # CSV는 한국어 Windows Excel에서 바로 열리게 BOM을 붙인다.
+            encoding = "utf-8-sig" if name.endswith(".csv") else "utf-8"
+            (staging / name).write_text(content, encoding=encoding, newline="")
+        out.mkdir()
+        published = []
+        try:
+            for name in RESULT_FILES:
+                published.append((staging / name).replace(out / name))
+        except OSError:
+            for path in published:
+                path.unlink()
+            out.rmdir()
+            raise
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -313,18 +312,18 @@ def _git(repo: Path, *args: str) -> str:
         ["git", *args],  # noqa: S607 - PATH의 git
         cwd=repo,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=10,
         check=True,
     ).stdout
 
 
-def git_sha(repo: Path = Path(__file__).parent) -> str:
+def git_sha(repo: Path = _CODE_DIR) -> str:
     """실행한 코드의 커밋(추적하는 파일에 커밋 안 한 변경이 있으면 끝에 -dirty).
 
     추적하지 않는 파일(검증용 시작 표식, data/derived 그래프, 출력 폴더)은 dirty로 보지 않는다.
 
-    git이 없거나 저장소 밖이면 "unknown"이고 실행은 막지 않는다.
+    git이 없거나 저장소 밖이면 "unknown"이다.
     """
     try:
         sha = _git(repo, "rev-parse", "HEAD").strip()
@@ -336,307 +335,128 @@ def git_sha(repo: Path = Path(__file__).parent) -> str:
     return f"{sha}-dirty" if dirty else sha
 
 
-def _heldout_logged(digest: str) -> bool:
-    if not HELDOUT_LOG.exists():
+def _heldout_logged(digest: str, log: Path, commit: str | None = None) -> bool:
+    if not log.is_file():
         return False
-    lines = HELDOUT_LOG.read_text(encoding="utf-8").splitlines()
-    return any(line.split("\t")[0] == digest for line in lines)
+    with log.open(encoding="utf-8", newline="") as f:
+        return any(
+            len(row) == 4 and row[0] == digest and (commit is None or row[3] == commit)
+            for row in csv.reader(f, delimiter="\t")
+        )
 
 
 def _log_heldout(digest: str, out: Path, sha: str) -> None:
+    previous = HELDOUT_LOG.read_text(encoding="utf-8") if HELDOUT_LOG.exists() else ""
+    if _heldout_logged(digest, HELDOUT_LOG):
+        return
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
-    with HELDOUT_LOG.open("a", encoding="utf-8", newline="") as f:
-        f.write(f"{digest}\t{stamp}\t{out}\t{sha}\n")
+    with tempfile.TemporaryDirectory(prefix=".sari-heldout-", dir=HELDOUT_LOG.parent) as tmp:
+        staged_log = Path(tmp) / HELDOUT_LOG.name
+        with staged_log.open("w", encoding="utf-8", newline="") as f:
+            if previous:
+                f.write(previous.rstrip("\n") + "\n")
+            csv.writer(f, delimiter="\t", lineterminator="\n").writerow(
+                [digest, stamp, out.name, sha]
+            )
+        staged_log.replace(HELDOUT_LOG)
 
 
-def _claim_heldout(digest: str) -> None:
-    """검증용 시작 표식을 배타적으로 만든다. 겹쳐 시작한 두 번째 실행은 계산 전에 멈춘다.
+def _heldout_marker(digest: str, repo: Path = _CODE_DIR) -> Path:
+    common_dir = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    return Path(common_dir) / "sari-eval" / f"heldout-{digest}.started"
 
-    표식은 지우지 않는다. 계산 중 실패해 결과가 없으면 사람이 확인하고 지운 뒤 다시 돌린다.
-    """
-    marker = HELDOUT_LOG.parent / f"heldout-{digest}.started"
+
+def _claim_details(out: Path, sha: str) -> dict[str, str]:
+    return {"out": str(out.resolve()), "git_sha": sha, "log": str(HELDOUT_LOG.resolve())}
+
+
+def _claim_heldout(marker: Path, out: Path, sha: str) -> None:
+    """같은 저장소에 연결된 작업 트리에서 독립 실행이 중복되지 않게 한다."""
+    marker.parent.mkdir(exist_ok=True)
     try:
         with marker.open("x", encoding="utf-8") as f:
-            f.write(datetime.now(UTC).isoformat(timespec="seconds") + "\n")
+            f.write(_json_text(_claim_details(out, sha)) + "\n")
     except FileExistsError:
         raise SystemExit(
-            f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다. 앞 실행이 실패했다면"
-            " 결과 폴더가 없는지 확인하고, 이 표식을 지우고, 그 사실을 S8b 보고서에 적은 뒤"
-            " 다시 돌린다"
+            f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다."
+            " 완료된 결과 폴더는 --record-only로 기록한다."
+            " 중단된 실행은 개발 검증 문서의 복구 순서를 따른다."
         ) from None
 
 
-# ── S8b: 참가자 원자료와 보고서 ─────────────────────────────
-#
-# uv run python -m sari.eval.run participants-template --out <빈 원자료.csv>
-# uv run python -m sari.eval.run check-participants <원자료.csv>
-# uv run python -m sari.eval.run report --sim <시뮬레이션 출력 폴더> [--participants <원자료.csv>]
-#     [--changes <팀이 적은 변경.md>] --out <보고서.md>
-# uv run python -m sari.eval.run report --synthetic <시드> --out <예시.md>   (합성 데이터 예시)
-#
-# 보고서 옆에 같은 이름의 .charts.json(시뮬레이션·참가자 차트, 라이트·다크)을 쓴다.
-# 참가자가 집·통근을 적었으면 통근 외부 정답에 통근 모델이 필요하다
-# (DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK, 읽기 전용). 모델 값은 메모리에서 오차
-# 통계로만 쓰고 파일에 남기지 않는다.
-
-_DONG_NAMES = "SELECT gu_name, dong_name, adm_cd10::text FROM adm_dong"
-
-
-def _dong_codes(conn: psycopg.Connection) -> dict[tuple[str | None, str | None], str]:
-    rows = [((gu, dong), code) for gu, dong, code in conn.execute(_DONG_NAMES)]
-    codes = dict(rows)
-    if len(codes) != len(rows):  # 같은 구·동 이름이 둘이면 어느 동인지 모른다
-        raise ValueError("adm_dong에 같은 (구, 행정동) 이름이 둘 이상 있다")
-    return codes
-
-
-def participant_model_minutes(
-    conn: psycopg.Connection, data: CommuteData, people: Sequence[Participant]
-) -> dict[str, float | None]:
-    """참가자 집(구·행정동 이름) 대표점 → 평소 가는 역의 통근 모델 분. 닿지 않으면 None.
-
-    구·행정동 이름이 2026-07-01 기준 행정동에 없으면 멈춘다(오타는 원자료를 고친다). 역 이름이
-    통근 그래프의 역 하나로 풀리지 않으면(서울 밖, 같은 이름 여럿, 없는 역) None이고 보고서의
-    "모델이 값을 내지 못한 참가자"로 센다. 오류·경고에 역 칸의 글을 옮겨 적지 않는다.
-    """
-    reported = [p for p in people if p.commute_minutes is not None]
-    codes = _dong_codes(conn)
-    unknown = sorted(p.id for p in reported if (p.home_gu, p.home_dong) not in codes)
-    if unknown:
-        raise ValueError(f"구·행정동 이름이 adm_dong(2026-07-01 기준)에 없는 참가자: {unknown}")
-    stations: dict[str, Station | None] = {}
-    for name in {p.commute_station or "" for p in reported}:
-        try:
-            stations[name] = resolve_destinations(data.graph, [name])[0]
-        except ValueError:  # 서울 밖(판교 등)·같은 이름 여럿·없는 역: 모델 값 없음으로 센다
-            stations[name] = None
-    out: dict[str, float | None] = {}
-    for p in reported:
-        code = codes[(p.home_gu, p.home_dong)]
-        station = stations[p.commute_station or ""]
-        walk = data.dongs.get(code)
-        result = (
-            None
-            if walk is None or station is None
-            else commute_minutes(data.graph, station.lat, station.lng, {code: walk}).dongs.get(code)
-        )
-        out[p.id] = result.minutes if result is not None and math.isfinite(result.minutes) else None
-    return out
-
-
-def candidate_validity(
-    conn: psycopg.Connection,
-    data: CommuteData,
-    people: Sequence[Participant],
-    tasks: Mapping[str, Task],
-) -> tuple[Validity, dict[str, int], list[str | None] | None]:
-    """K2 판정 스크립트(#56 2행). 과제마다 유효 동 = 그 동의 보증금·월세 중앙값이 둘 다 예산 안
-    (시뮬레이션과 같은 값, 표본이 적으면 구·서울 대체값)이고 통근 모델 ≤ 최대 통근인 동.
-
-    참가자가 고른 후보는 (구, 행정동) 이름으로 찾고 그 도구로 푼 과제(순서 번호)로 판정한다.
-    이름이 2026-07-01 기준 행정동에 없으면 멈춘다(원자료를 고친다). 과제별 유효 동 수도 돌려준다
-    (#56 3행: 5곳 미만이면 그 과제를 K2에서 뺀다)와 판정에 쓴 월세 통계 기간 [시작, 끝]도
-    돌려준다(tasks가 비면 기간은 None). 목적지 역이 풀리지 않거나 월세 통계가 없으면 None을 돌려주지
-    않고 ValueError로 멈춘다. 판정 결과는 메모리에서 집계에만 쓴다.
-    """
-    codes = _dong_codes(conn)
-    unknown = sorted(
-        {
-            p.id
-            for p in people
-            for t in TOOLS
-            for c in getattr(p, f"{t}_candidates")
-            if c is not None and c not in codes
-        }
-    )
-    if unknown:
-        raise ValueError(
-            f"후보 구·행정동 이름이 adm_dong(2026-07-01 기준)에 없는 참가자: {unknown}"
-        )
-    valid: dict[str, set[str]] = {}
-    period: list[str | None] | None = None
-    for name, task in tasks.items():
-        try:
-            station = resolve_destinations(data.graph, [task.station or ""])[0]
-        except ValueError as err:
-            raise ValueError(f"과제 {name}의 목적지 역({task.station}): {err}") from None
-        facts, src = fetch_area_facts(
-            conn, task.area_band, ALL_HOUSING_TYPES, task.max_deposit, task.max_rent
-        )
-        # 빈 DB를 "유효 동 5곳 미만"(과제 설계 탓)으로 세지 않는다. evaluate()와 같은 멈춤
-        if src.period_start is None or src.period_end is None:
-            raise ValueError("월세 통계가 없다(S1b 적재 먼저)")
-        period = [_day(src.period_start), _day(src.period_end)]  # rent_stats 전체라 과제마다 같다
-        commutes = commute_minutes(data.graph, station.lat, station.lng, data.dongs).dongs
-        valid[name] = {
-            code
-            for code, f in facts.items()
-            if in_budget(f.rent, task)
-            and code in commutes
-            and commutes[code].minutes <= task.max_commute_min
-        }
-    validity = {
-        p.id: {
-            t: tuple(
-                None if c is None else codes[c] in valid[task_of(p.order, t)]
-                for c in getattr(p, f"{t}_candidates")
-            )
-            for t in TOOLS
-        }
-        for p in people
-    }
-    return validity, {name: len(v) for name, v in valid.items()}, period
-
-
-def _load_checked(path: Path) -> tuple[Participant, ...]:
+def _recover_record(marker: Path, out: Path, sha: str, seed: int) -> None:
+    """같은 실행의 완료된 파일만 확인하고 TSV 기록을 복구한다."""
     try:
-        return load_participants(path)
-    except ParticipantDataError as err:
-        raise SystemExit(str(err)) from None
-
-
-def _participant_inputs(
-    people: Sequence[Participant],
-) -> tuple[
-    dict[str, float | None], Validity | None, dict[str, int] | None, list[str | None] | None
-]:
-    """통근 모델 값(K5)과 K2 판정 스크립트 결과(유효 여부, 과제별 유효 동 수, 월세 통계 기간).
-    과제 목적지 역이 하나라도 미정이면 K2 스크립트 판정은 None(보류)이고, 집·통근을 적은
-    참가자도 없으면 DB를 열지 않는다."""
-    reported = any(p.commute_minutes is not None for p in people)
-    judge = all(task.station is not None for task in protocol.TASKS.values())
-    if not reported and not judge:
-        return {}, None, None, None
-    if "DATABASE_URL" not in os.environ:
-        raise SystemExit(
-            "참가자 통근 모델 값·K2 판정 스크립트에 DB가 필요하다: DATABASE_URL"
-            "(·SARI_COMMUTE_GRAPH·SARI_DONG_WALK)을 API와 같게 둔다"
-        )
-    graph_path, walk_path = commute_paths()
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        conn.read_only = True
-        data = load_commute_data(graph_path, walk_path, rep_points(conn))
-        try:
-            model = participant_model_minutes(conn, data, people) if reported else {}
-            if not judge:
-                return model, None, None, None
-            validity, valid_dongs, period = candidate_validity(conn, data, people, protocol.TASKS)
-        except ValueError as err:
-            raise SystemExit(str(err)) from None
-    return model, validity, valid_dongs, period
-
-
-def _report_main(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="python -m sari.eval.run report")
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--sim", type=Path, help="시뮬레이션 출력 폴더(summary.json)")
-    source.add_argument("--synthetic", type=int, metavar="SEED", help="합성 데이터 예시")
-    parser.add_argument("--participants", type=Path, help="참가자 원자료 CSV")
-    parser.add_argument("--changes", type=Path, help="계획서와 달라진 점(팀이 적은 Markdown)")
-    parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args(argv)
-
-    sim: Path | None = args.sim
-    inputs = [args.participants, None if sim is None else sim / "summary.json"]
-    if any(i is not None and args.out.resolve() == i.resolve() for i in inputs):
-        raise SystemExit(f"--out이 입력 파일과 같다({args.out}, 입력을 덮어쓰지 않는다)")
-    synthetic = args.synthetic is not None
-    if synthetic:
-        if args.participants is not None:
-            parser.error("--synthetic은 합성 참가자만 쓴다(--participants와 함께 쓰지 않는다)")
-        summary, analysis = synthetic_summary(args.synthetic), synthetic_analysis(args.synthetic)
-    else:
-        assert sim is not None  # noqa: S101 - 상호 배타 그룹(required)이 보장한다
-        summary = json.loads((sim / "summary.json").read_text(encoding="utf-8"))
-        analysis = None
-        if args.participants is not None:
-            people = _load_checked(args.participants)
-            model, validity, valid_dongs, period = _participant_inputs(people)
-            analysis = analyze(
-                people,
-                model,
-                validity=validity,
-                valid_dongs=valid_dongs,
-                rent_period=period,
-                n_boot=protocol.N_BOOT,
-                seed=protocol.BOOT_SEED,
-                satisfaction_min=protocol.SATISFACTION_MIN,
-                sus_min=protocol.SUS_MIN,
-            )
-    changes = None if args.changes is None else args.changes.read_text(encoding="utf-8")
-    text = render(summary, analysis, synthetic=synthetic, changes=changes)
-    charts = {
-        "simulation": {theme: chart_specs(summary, theme) for theme in THEMES},
-        "participants": {}
-        if analysis is None
-        else {theme: participant_chart_specs(analysis, theme) for theme in THEMES},
-    }
-    charts_text = _json_text(charts)  # 둘 다 만든 뒤에 쓴다
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(text, encoding="utf-8", newline="")
-    args.out.with_name(f"{args.out.stem}.charts.json").write_text(charts_text, encoding="utf-8")
-    kind = "합성 데이터 예시(실제 결과 아님)" if synthetic else "보고서"
-    print(f"{kind} → {args.out}")
-    return 0
-
-
-def _check_main(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="python -m sari.eval.run check-participants")
-    parser.add_argument("path", type=Path)
-    people = _load_checked(parser.parse_args(argv).path)
-    off = [p.id for p in people if p.order != expected_order(p.id)]
-    print(
-        f"참가자 원자료 형식 통과: {len(people)}명"
-        + (f" (번호대로의 순서와 다른 참가자: {', '.join(off)})" if off else "")
-    )
-    return 0
-
-
-def _template_main(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="python -m sari.eval.run participants-template")
-    parser.add_argument("--out", type=Path, required=True)
-    out = parser.parse_args(argv).out
-    if out.exists():
-        raise SystemExit(f"{out}이 이미 있다(원자료를 덮어쓰지 않는다)")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(_csv_text(COLUMNS, []), encoding="utf-8-sig", newline="")
-    print(f"빈 참가자 원자료 → {out}")
-    return 0
-
-
-SUBCOMMANDS = {
-    "report": _report_main,
-    "check-participants": _check_main,
-    "participants-template": _template_main,
-}
+        claim = json.loads(marker.read_text(encoding="utf-8"))
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise SystemExit(f"시작 표식과 완료된 요약을 읽을 수 없다: {err}") from err
+    expected = {"split": "heldout", "seed": seed, "git_sha": sha}
+    settings = summary.get("settings") if isinstance(summary, dict) else None
+    if (
+        claim != _claim_details(out, sha)
+        or not isinstance(settings, dict)
+        or any(settings.get(k) != v for k, v in expected.items())
+        or not all((out / name).is_file() for name in RESULT_FILES)
+    ):
+        raise SystemExit("시작 표식과 완료된 결과의 경로·시드·커밋이 일치해야 한다")
+    _log_heldout(seed_digest(seed), out.resolve(), sha)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else list(argv)
-    if argv and argv[0] in SUBCOMMANDS:
-        return SUBCOMMANDS[argv[0]](argv[1:])
-    parser = argparse.ArgumentParser(
-        prog="python -m sari.eval.run",
-        epilog=f"S8b 하위 명령: {', '.join(SUBCOMMANDS)} (각각 --help)",
-    )
+    parser = argparse.ArgumentParser(prog="python -m sari.eval.run")
     parser.add_argument("--split", choices=("tuning", "heldout"), required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--commit", help="기준 검증용 작업 트리의 전체 커밋 SHA")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--record-only", action="store_true", help="기준 검증의 완료 기록만 복구")
+    mode.add_argument("--reproduce-from", type=Path, help="이미 완료한 기준 검증의 TSV")
     args = parser.parse_args(argv)
 
-    s = protocol.settings()  # 사전 등록 값이 비어 있으면 여기서 멈춘다
+    heldout = args.split == "heldout"
     digest = seed_digest(args.seed)
-    if args.split == "heldout" and (args.out.exists() or _heldout_logged(digest)):
+    if (args.record_only or args.reproduce_from) and not heldout:
+        parser.error("--record-only와 --reproduce-from에는 --split heldout이 필요하다")
+    first_heldout = heldout and not args.record_only and args.reproduce_from is None
+    if not args.record_only and (
+        args.out.exists() or (first_heldout and _heldout_logged(digest, HELDOUT_LOG))
+    ):
         raise SystemExit(
-            f"검증용 결과가 이미 있다({args.out} 또는 {HELDOUT_LOG}). 검증용은 한 번만 돌린다"
+            f"결과 폴더 또는 완료 기록이 이미 있다({args.out}). 기준 검증은 한 번만 돌린다"
         )
-    sha = git_sha()  # 표식을 만들기 전에 읽어 요약과 실행 기록에 같은 값을 쓴다
-    if args.split == "heldout" and digest == protocol.HELDOUT_SEED_SHA256:
-        _claim_heldout(digest)  # 틀린 시드는 표식을 남기지 않고 generate가 거부한다
+    s = protocol.settings()  # 사전 등록 값이 비어 있으면 여기서 멈춘다
+    sha = git_sha()
+    if heldout:
+        if args.commit != sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise SystemExit(
+                "변경 사항이 없는 Git 작업 트리에서 --commit에 전체 실행 커밋을 지정한다"
+            )
+        if digest != protocol.HELDOUT_SEED_SHA256:
+            raise SystemExit("검증용 시드가 사전 등록 해시와 일치하지 않는다")
+        if args.reproduce_from is not None:
+            if not _heldout_logged(digest, args.reproduce_from, sha):
+                raise SystemExit("재현에 사용할 완료 TSV에 해당 검증 시드와 커밋이 없다")
+        else:
+            marker = _heldout_marker(digest)
+            if args.record_only:
+                _recover_record(marker, args.out, sha, args.seed)
+                return 0
+            _claim_heldout(marker, args.out, sha)
     graph_path, walk_path = commute_paths()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
-        world = load_world(conn, load_commute_data(graph_path, walk_path, rep_points(conn)))
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        # 실행 중 원본 경로가 바뀌어도 계산과 해시가 같은 바이트를 사용한다.
+        graph_bytes = graph_path.read_bytes()
+        walk_bytes = walk_path.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="sari-eval-commute-") as tmp:
+            saved_graph = Path(tmp) / "graph.json"
+            saved_walk = Path(tmp) / "walk.json"
+            saved_graph.write_bytes(graph_bytes)
+            saved_walk.write_bytes(walk_bytes)
+            commute = load_commute_data(saved_graph, saved_walk, rep_points(conn))
+        world = load_world(conn, commute)
         lonely = sorted(gu for gu, near in world.gu_neighbors.items() if near == {gu})
         if lonely:  # 실데이터에서는 0개여야 한다. 있으면 기준선 ②가 목적지 구만 본다
             print(f"경고: 맞닿은 구가 없는 구 {lonely} (GU_TOUCH_DEG 확인)", file=sys.stderr)
@@ -653,14 +473,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         results = evaluate(conn, world, personas, s)
         data = data_vintage(conn) | {
             "budget_pool": len(budgets),
-            "graph_sha256": file_sha256(graph_path),
-            "dong_walk_sha256": file_sha256(walk_path),
+            "graph_sha256": hashlib.sha256(graph_bytes).hexdigest(),
+            "dong_walk_sha256": hashlib.sha256(walk_bytes).hexdigest(),
         }
     summary = summarize(results, s) | {"data": data}
     summary["settings"] |= {"split": args.split, "seed": args.seed, "git_sha": sha}
+    if heldout and git_sha() != sha:
+        raise SystemExit("검증 중 Git 작업 트리 또는 실행 커밋이 바뀌어 결과를 게시하지 않았다")
     write_results(args.out, personas, results, summary)
-    if args.split == "heldout":  # 결과를 다 쓴 뒤에 남긴다. 중간 실패는 시작 표식이 막는다
-        _log_heldout(digest, args.out, sha)
+    if first_heldout:
+        _log_heldout(digest, args.out.resolve(), sha)
     print(f"{args.split} seed={args.seed}: 페르소나 {len(personas)}명 → {args.out}")
     return 0
 
