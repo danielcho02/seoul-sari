@@ -281,13 +281,14 @@ def _log_stale(rows: Mapping[str, Sequence[BuildingRow]]) -> None:
 
 
 def _with_safety(
-    candidates: Sequence[Candidate], source: SafetySource
+    candidates: Sequence[Candidate],
+    source: SafetySource,
+    by_dong: Mapping[str, SafetyValue],
 ) -> tuple[list[Candidate], dict[tuple[str, str], SafetyValue]]:
     """후보마다 안심 값을 붙인다. 좌표가 저장된 건물은 건물 값, 나머지는 그 동의 동 값이다.
 
     같은 건물이 여러 동에 나오면 (건물 키, 동)마다 따로 붙는다(동별로 다른 동 값을 각각 센다).
     """
-    by_dong = source.dongs(sorted({c.row.adm_cd10 for c in candidates}))
     by_building = source.buildings([c.row.key for c in candidates if c.row.point is not None])
     values = {
         (c.row.key, c.row.adm_cd10): (
@@ -305,13 +306,12 @@ def _rank_per_dong(
     req: BuildingRequest,
     candidates: Sequence[Candidate],
     rate_pct: float | None,
-    source: SafetySource,
+    values: Mapping[tuple[str, str], SafetyValue],
     commute: CommuteData,
     dongs: Mapping[str, DongRow],
     predictions: RentPredictions | None,
 ) -> tuple[dict[str, list[Building]], SafetyRanking | None]:
-    """안심 값을 붙여 모든 대상 동의 후보 전체로 순위·상태를 판정한 뒤, 동마다 limit개만 자른다."""
-    candidates, values = _with_safety(candidates, source)
+    """안심 값이 붙은 전체 후보로 순위·상태를 판정한 뒤, 동마다 limit개만 자른다."""
     weights, safety_weight, state = plan_ranking(req.weights, [c.safety_score for c in candidates])
     per_dong: dict[str, list[Building]] = {code: [] for code in req.adm_cd10s}
     for r in rank_buildings(candidates, weights, rate_pct, safety_weight):
@@ -354,6 +354,9 @@ def _recommend(
             if types
             else {}
         )
+        dong_safety = safety.dongs(
+            conn, [code for code, items in rows.items() if any(row.point is None for row in items)]
+        )
     predictions, model_status = prediction_store.load()
     _log_stale(rows)
     no_walk = [c for c in codes if c not in commute.dongs]
@@ -375,8 +378,9 @@ def _recommend(
             rows.get(code, []), by_point, by_point.get(code), dongs[code].scores, filters
         )
         candidates += passed
+    candidates, safety_values = _with_safety(candidates, safety, dong_safety)
     per_dong, safety_ranking = _rank_per_dong(
-        req, candidates, src.rate_pct, safety, commute, dongs, predictions
+        req, candidates, src.rate_pct, safety_values, commute, dongs, predictions
     )
     out = [_dong(dongs[c], funnels[c], per_dong[c], batch.dongs.get(c), bool(types)) for c in codes]
     returned = [b for d in out for b in d.buildings]

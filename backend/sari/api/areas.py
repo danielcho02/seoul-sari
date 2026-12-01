@@ -230,13 +230,13 @@ def build_sources(src: SourceMeta, rent_computed: str) -> Sources:
 
 
 def _with_safety(
-    candidates: Sequence[Candidate], source: SafetySource
+    conn: psycopg.Connection, candidates: Sequence[Candidate], source: SafetySource
 ) -> tuple[list[Candidate], dict[str, SafetyValue]]:
     """후보마다 그 동의 안심 원점수를 붙이고, 표시용 값(동 코드 → 값)도 함께 돌려준다.
 
     limit 전의 후보 전체에 붙인다(목록 상한 밖의 결측도 상태에 든다).
     """
-    values = source.dongs([c.facts.adm_cd10 for c in candidates])
+    values = source.dongs(conn, [c.facts.adm_cd10 for c in candidates])
     scored = [
         replace(c, safety_score=values.get(c.facts.adm_cd10, UNKNOWN).score) for c in candidates
     ]
@@ -256,15 +256,15 @@ def _recommend(req: AreaRequest, store: CommuteStore, safety: SafetySource) -> A
             req.budget.max_deposit,
             req.budget.max_rent,
         )
-    start, end, computed = src.period_start, src.period_end, src.rent_computed
-    if start is None or end is None or computed is None:
-        # 적재 전 DB다. "예산 안 동이 없다"로 답하면 사용자를 속인다.
-        raise AppError(503, "RENT_DATA_UNAVAILABLE")
-    missing = facts.keys() - batch.dongs.keys()
-    if missing:  # 통근을 못 재는 동은 조용히 빠지지 않게 남긴다(그래프·대표점 재빌드 필요)
-        logger.warning("통근 데이터에 없는 행정동 %d개", len(missing))
-    candidates, empty = hard_filter(facts, batch.dongs, req.max_commute_min, MIN_BUDGET_SHARE)
-    candidates, values = _with_safety(candidates, safety)
+        start, end, computed = src.period_start, src.period_end, src.rent_computed
+        if start is None or end is None or computed is None:
+            # 적재 전 DB다. "예산 안 동이 없다"로 답하면 사용자를 속인다.
+            raise AppError(503, "RENT_DATA_UNAVAILABLE")
+        missing = facts.keys() - batch.dongs.keys()
+        if missing:  # 통근을 못 재는 동은 조용히 빠지지 않게 남긴다(그래프·대표점 재빌드 필요)
+            logger.warning("통근 데이터에 없는 행정동 %d개", len(missing))
+        candidates, empty = hard_filter(facts, batch.dongs, req.max_commute_min, MIN_BUDGET_SHARE)
+        candidates, values = _with_safety(conn, candidates, safety)
     scores = [c.safety_score for c in candidates]
     weights, safety_weight, safety_ranking = plan_ranking(req.weights, scores)
     ranked = rank(candidates, weights, safety_weight)[: req.limit]

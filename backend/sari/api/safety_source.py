@@ -1,17 +1,14 @@
-"""S10b 안심 값의 주입 지점(#93): 순위용 원점수와 표시용 값(구간·개소 수)이 이 한 곳에서 나온다.
-
-S10a(#88) 자료가 아직 없어 모든 값을 모른다(None). S10a는 SafetySource를 구현해 get_safety_source가
-돌려주게 바꾸면 된다. 순위(sari.recommend)와 표시(`safety` 객체)가 같은 값에서 나오게 하려고
-둘을 따로 받지 않는다. 새 DB 표는 만들지 않는다.
-"""
+"""S10b 순위용 원점수와 표시용 방범시설 구간·개소 수를 함께 조회한다."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, cast
 
+import psycopg
 from fastapi import Depends
 
 from sari.api.schemas import SafetyBand
+from sari.safety_scores import safety_band
 
 
 @dataclass(frozen=True)
@@ -26,11 +23,26 @@ UNKNOWN = SafetyValue()
 
 
 class SafetySource:
-    """안심 값을 주는 쪽. 기본 구현은 S10a 전이라 모두 모른다."""
+    """추천 요청의 DB 연결로 발행된 동 점수를 읽는다."""
 
-    def dongs(self, codes: Sequence[str]) -> dict[str, SafetyValue]:
-        """행정동 코드 → 동 값(지역 추천, 건물 추천에서 좌표 없는 건물의 동 기준 값)."""
-        return {c: UNKNOWN for c in codes}
+    def dongs(self, conn: psycopg.Connection, codes: Sequence[str]) -> dict[str, SafetyValue]:
+        """지역 추천과 좌표 없는 건물의 동 값. 조회 결과에 없는 코드는 결측이다."""
+        if not codes:
+            return {}
+        rows = conn.execute(
+            """
+            SELECT adm_cd10, safety_score,
+                   (facility_counts ->> 'cctv')::integer,
+                   (facility_counts ->> 'bell')::integer
+            FROM dong_safety_score
+            WHERE adm_cd10 = ANY(%s::char(10)[])
+            """,
+            (list(codes),),
+        )
+        return {
+            code: SafetyValue(score, cast(SafetyBand | None, safety_band(score)), cctv, bell)
+            for code, score, cctv, bell in rows
+        }
 
     def buildings(self, keys: Sequence[str]) -> dict[str, SafetyValue]:
         """좌표가 저장된 건물 키 → 건물 기준 값(basis: building). 없는 키는 모른다."""
