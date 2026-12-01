@@ -1,4 +1,5 @@
 import type { AreaMeta } from '../api/types'
+import { SAFETY_PROXY_NOTE } from '../lib/safety'
 import { CREDITS_PAGE } from '../media/media'
 
 // public/data/adm_dong_20260701.geojson의 attribution과 같아야 한다(App.test가 확인).
@@ -34,8 +35,13 @@ export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; i
         <dd>통근시간은 지하철 기준(도보 포함). 버스는 준비 중이고, 역에서 1km 넘게 먼 동은 따로 표시합니다.</dd>
       </div>
       <div>
-        <dt>치안</dt>
-        <dd>행정동 단위 공공 치안 통계가 없어 점수에 넣지 않았습니다.</dd>
+        <dt>안심 · 방범시설</dt>
+        <dd>
+          {SAFETY_PROXY_NOTE} 범죄 위험이 높다고 판단해 시설을 더 설치한 곳은 개소 수가 많을 수 있습니다.
+          기준 위치에서 600m 안의 시설을 세므로 이웃 동의 시설도 포함됩니다.
+          실데이터 출처는 행정안전부 CCTV·안전비상벨 정보(이용허락범위 제한 없음)입니다.
+          {isSample && ' 예시 화면의 방범시설 자료는 모름으로 표시합니다.'}
+        </dd>
       </div>
       <div>
         <dt>출처</dt>

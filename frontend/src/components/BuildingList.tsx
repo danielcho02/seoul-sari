@@ -16,6 +16,8 @@ import { AMENITY_LABELS, FALLBACK_LABELS } from '../lib/format'
 import { fieldErrorsFromApi } from '../lib/form'
 import './BuildingList.css'
 import { prefersReducedMotion } from '../lib/motion'
+import { SAFETY_RANKING_NOTES } from '../lib/safety'
+import SafetyInfo from './SafetyInfo'
 
 interface Props {
   state: BuildingsState
@@ -35,6 +37,8 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
   const headingId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const dong = state.status === 'success' ? state.dongs.find((d) => d.adm_cd10 === admCd10) : undefined
+  const safetyRanking = state.status === 'success' ? state.meta.safety_ranking : undefined
+  const safetyStatus = dong && dong.candidates > 0 && safetyRanking ? SAFETY_RANKING_NOTES[safetyRanking] : ''
   // 다시 시도하면 누른 버튼이 사라진다. 초점을 제목에 옮겨 패널 안에 남긴다(body로 떨어지면 Esc가 듣지 않는다).
   const retry = () => {
     heading.current?.focus()
@@ -47,6 +51,7 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
       </h3>
       <p role="status" aria-live="polite" className="buildings-status">
         {state.status === 'loading' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
+        {safetyStatus && <span className="safety-ranking-note">전체 건물 후보 기준 · {safetyStatus}</span>}
       </p>
       {state.status === 'error' && <BuildingsError error={state.error} onRetry={retry} onEditConditions={onEditConditions} />}
       {state.status === 'success' && !dong && (
@@ -166,6 +171,7 @@ function BuildingItem({ building: b, dong, selected, noPin, onSelect }: ItemProp
         {noPin && <span className="tag">지도 핀 없음</span>}
       </p>
       <Facts building={b} dong={dong} />
+      <SafetyInfo safety={b.safety} basis={b.safety?.basis} />
       <details className="basis building-basis">
         <summary aria-label={`추천 이유: ${b.rank}위 ${b.name}`}>추천 이유</summary>
         <p>{b.reason.text}</p>
