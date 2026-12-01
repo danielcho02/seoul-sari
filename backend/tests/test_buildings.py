@@ -561,12 +561,20 @@ def cli_world(world, monkeypatch):
     return world, graph
 
 
-def test_cli_load_uses_existing_default_graph_without_a_walk_file(cli_world, monkeypatch, capsys):
+@pytest.mark.parametrize("partial_new_pair", [False, True])
+def test_cli_load_shares_the_api_default_graph(cli_world, monkeypatch, capsys, partial_new_pair):
     from sari.commute import build
 
     world, graph = cli_world
-    monkeypatch.setattr(build, "DEFAULT_OUT", world.tmp / "missing" / graph.name)
+    canonical = world.tmp / "new" / graph.name
+    monkeypatch.setattr(build, "DEFAULT_OUT", canonical)
     monkeypatch.setattr(build, "LEGACY_OUT", graph)
+    monkeypatch.delenv("SARI_COMMUTE_GRAPH", raising=False)
+    monkeypatch.delenv("SARI_DONG_WALK", raising=False)
+    if partial_new_pair:
+        graph.with_name(build.DONG_WALK_FILE).touch()
+        canonical.parent.mkdir()
+        canonical.write_bytes(b"incomplete graph")
 
     _cli_load(world, None)
 

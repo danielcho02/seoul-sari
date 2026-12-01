@@ -31,6 +31,7 @@ from sari.data.snapshot import read_snapshot, write_snapshot
 from sari.db.migrate import ensure_login_role
 from sari.jobs import load_handler
 from sari.jobs.load_handler import GRAPH_SOURCES, LOADERS, load_object, parse_key
+from sari.scores import measure_points
 
 BUCKET = "sari-data-test"
 VALID = "raw/seoul-rent/2026-10-19/manifest.json"
@@ -1766,8 +1767,18 @@ def _hira_xml(rows, *, total=None, page=1, page_size=None):
 def test_hira_snapshot_loads_as_loader_role(
     migrated_db, tmp_path, work, monkeypatch, source, category
 ):
+    monkeypatch.setattr(amenity, "HIRA_EXPECTED_DISTRICTS", 2)
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
+        conn.execute(
+            """
+            INSERT INTO amenity (source, source_id, category, name, geom, base_date)
+            SELECT 'sbiz_store', id, %s, '다른구상가',
+                   ST_SetSRID(ST_MakePoint(127.02, 37.58), 4326), DATE '2026-07-01'
+            FROM (VALUES ('s1'), ('s2')) entries(id)
+            """,
+            (category,),
+        )
 
         ensure_login_role(
             conn,
@@ -1783,7 +1794,14 @@ def test_hira_snapshot_loads_as_loader_role(
             "XPos": "126.98",
             "YPos": "37.58",
             "clCd": "31",
-        }
+        },
+        {
+            "ykiho": "hira-002",
+            "yadmNm": "다른구시설",
+            "XPos": "127.02",
+            "YPos": "37.58",
+            "clCd": "31",
+        },
     ]
 
     if category == "clinic":
@@ -1826,6 +1844,24 @@ def test_hira_snapshot_loads_as_loader_role(
     key = f"raw/{source}/2026-12-01/manifest.json"
     objects = _objects(folder)
 
+    partial = write_snapshot(
+        tmp_path / "partial",
+        source,
+        collected,
+        pages(rows[:1]),
+        source_url="https://example.test",
+        base_date=collected.isoformat(),
+        row_count=1,
+    )
+    with pytest.raises(ValueError, match="서울 전체가 포함되지 않았다.*11140"):
+        load_object(FakeS3(_objects(partial)), BUCKET, key, tmp_dir=work)
+    point = [("other-gu", 127.02, 37.58)]
+    with psycopg.connect(migrated_db) as conn:
+        assert measure_points(conn, point, [])["other-gu"].counts == {category: 2}
+        assert conn.execute(
+            "SELECT COUNT(*) FROM load_unit WHERE source = %s", (source,)
+        ).fetchone() == (0,)
+
     first = load_object(
         FakeS3(objects),
         BUCKET,
@@ -1836,6 +1872,7 @@ def test_hira_snapshot_loads_as_loader_role(
     assert first["status"] == "loaded"
 
     with psycopg.connect(migrated_db) as conn:
+        assert measure_points(conn, point, [])["other-gu"].counts == {category: 1}
         before = conn.execute(
             """
             SELECT source_id, category
@@ -1848,17 +1885,19 @@ def test_hira_snapshot_loads_as_loader_role(
 
         unit_before = conn.execute(
             """
-            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at
+            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at,
+                   citywide_verified
             FROM load_unit
             WHERE source = %s
         """,
             (source,),
         ).fetchall()
 
-    assert before == [("hira-001", category)]
+    assert before == [("hira-001", category), ("hira-002", category)]
     assert len(unit_before) == 1
-    assert unit_before[0][:2] == (category, 1)
+    assert unit_before[0][:2] == (category, 2)
     assert len(unit_before[0][4]) == 64
+    assert unit_before[0][6] is True
 
     second = load_object(
         FakeS3(objects),
@@ -1914,7 +1953,8 @@ def test_hira_snapshot_loads_as_loader_role(
 
         unit_after = conn.execute(
             """
-            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at
+            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at,
+                   citywide_verified
             FROM load_unit
             WHERE source = %s
         """,
@@ -1927,20 +1967,23 @@ def test_hira_snapshot_loads_as_loader_role(
 
     with psycopg.connect(migrated_db) as conn:
         conn.execute(
-            "UPDATE load_unit SET snapshot_collected = NULL, snapshot_sha256 = NULL"
+            "UPDATE load_unit SET snapshot_collected = NULL, snapshot_sha256 = NULL,"
+            " citywide_verified = false"
             " WHERE source = %s",
             (source,),
         )
+        assert measure_points(conn, point, [])["other-gu"].counts == {category: 2}
 
     with pytest.raises(ValueError, match="같은 수집일"):
         load_object(FakeS3(_objects(changed_folder)), BUCKET, key, tmp_dir=work)
     assert load_object(FakeS3(objects), BUCKET, key, tmp_dir=work) == first
 
     with psycopg.connect(migrated_db) as conn:
-        (digest, loaded_at) = conn.execute(
-            "SELECT snapshot_sha256, loaded_at FROM load_unit WHERE source = %s", (source,)
+        unit_version = conn.execute(
+            "SELECT snapshot_sha256, loaded_at, citywide_verified FROM load_unit WHERE source = %s",
+            (source,),
         ).fetchone()
-        assert (digest, loaded_at) == unit_before[0][4:]
+        assert unit_version == unit_before[0][4:]
 
 
 @pytest.mark.parametrize(

@@ -189,15 +189,8 @@ STATION_GRID_M = 2 * STATION_RADIUS_M
 
 _MEASURE = """
 WITH preferred AS MATERIALIZED (
-  SELECT
-    EXISTS (
-      SELECT 1 FROM amenity
-      WHERE source = 'hira-hospital' AND category = 'clinic'
-    ) AS clinic,
-    EXISTS (
-      SELECT 1 FROM amenity
-      WHERE source = 'hira-pharmacy' AND category = 'pharmacy'
-    ) AS pharmacy
+  SELECT source, unit FROM load_unit
+  WHERE citywide_verified AND row_count > 0 AND source IN ('hira-hospital', 'hira-pharmacy')
 ), t AS MATERIALIZED (
   SELECT k AS key, p AS geom, p::geography AS geog, g,
          floor(ST_X(g) / %(cell)s)::int AS cx, floor(ST_Y(g) / %(cell)s)::int AS cy
@@ -228,13 +221,13 @@ SELECT t.key,
   coalesce((SELECT jsonb_object_agg(c.category, c.n) FROM (
       SELECT a.category, count(*) AS n FROM amenity a
       WHERE ST_DWithin(a.geom::geography, t.geog, %(amenity_m)s)
+        AND (
+          a.source NOT IN ('hira-hospital', 'hira-pharmacy')
+          OR EXISTS (SELECT 1 FROM preferred p WHERE p.source = a.source AND p.unit = a.category)
+        )
         AND NOT (
           a.source = 'sbiz_store'
-          AND (
-            (a.category = 'clinic' AND (SELECT clinic FROM preferred))
-            OR
-            (a.category = 'pharmacy' AND (SELECT pharmacy FROM preferred))
-          )
+          AND EXISTS (SELECT 1 FROM preferred p WHERE p.unit = a.category)
         )
       GROUP BY a.category) c),
     '{}'::jsonb),
@@ -308,7 +301,10 @@ def _check_inputs(
 ) -> None:
     """입력이 모자라면 dong_score를 지우기 전에 멈춘다(빈 결과를 성공처럼 커밋하지 않는다)."""
     row = conn.execute(
-        "SELECT (SELECT count(*) FROM adm_dong), EXISTS (SELECT 1 FROM amenity),"
+        "SELECT (SELECT count(*) FROM adm_dong), EXISTS ("
+        " SELECT 1 FROM amenity a WHERE a.source NOT IN ('hira-hospital', 'hira-pharmacy')"
+        " OR EXISTS (SELECT 1 FROM load_unit u WHERE u.source = a.source"
+        " AND u.unit = a.category AND u.citywide_verified AND u.row_count > 0)),"
         " EXISTS (SELECT 1 FROM bus_stop)"
     ).fetchone()
     if row is None:
@@ -350,7 +346,9 @@ def compute_dong_scores(
         inactive = [c for c in CATEGORIES if c not in active]
         snapshots = conn.execute(
             "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
-            " WHERE source = ANY(%s) GROUP BY source ORDER BY source",
+            " WHERE source = ANY(%s)"
+            " AND (source NOT IN ('hira-hospital', 'hira-pharmacy') OR citywide_verified)"
+            " GROUP BY source ORDER BY source",
             (
                 [
                     SBIZ_SOURCE,

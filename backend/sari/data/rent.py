@@ -274,6 +274,16 @@ def _snapshot_date(snapshot: str) -> date | None:
         return None
 
 
+def _loaded_version(
+    snapshot: str, collected: date | None, digest: str | None
+) -> tuple[date | None, str | None]:
+    path_date = _snapshot_date(snapshot)
+    if path_date is not None and path_date != collected:
+        # 롤백 중 구 적재기가 경로만 갱신한 행은 실제 경로의 날짜를 사용하고 옛 지문을 버린다.
+        return path_date, None
+    return collected, digest
+
+
 def _month_sha256(rows: list[dict[str, Any]]) -> str:
     """원본 파일 분할에 영향받지 않는 계약월 해시. 중복 정제에 쓰는 행 순서를 보존한다."""
     digest = hashlib.sha256()
@@ -302,11 +312,11 @@ def _load_months(
     units = conn.execute(_LOADED_UNITS, (SOURCE,)).fetchall()
     high_water = {unit: count for unit, count, *_ in units}
     versions = {
-        unit: (collected or _snapshot_date(snapshot), digest)
+        unit: _loaded_version(snapshot, collected, digest)
         for unit, _, snapshot, collected, digest in units
     }
-    snapshot = "/".join(folder.resolve().parts[-3:])
     collected = date.fromisoformat(manifest["collected"])
+    snapshot = f"raw/{manifest['source']}/{collected.isoformat()}"
     report, raw_total, loaded = CleanReport(), 0, 0
     replaced: list[str] = []
     held: list[str] = []

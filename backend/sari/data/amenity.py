@@ -42,6 +42,7 @@ SBIZ_SOURCE = "sbiz_store"  # 소상공인시장진흥공단 상가(상권)정�
 BUS_FILE_SOURCE = "seoul_bus_stop"  # 서울시 버스정류소 위치정보(OA-15067)
 HIRA_HOSPITAL_SOURCE = "hira-hospital"
 HIRA_PHARMACY_SOURCE = "hira-pharmacy"
+HIRA_EXPECTED_DISTRICTS = 25
 
 HIRA_CATEGORIES = {
     HIRA_HOSPITAL_SOURCE: "clinic",
@@ -432,12 +433,13 @@ def _load(
             snapshot = f"raw/{source}/{collected.isoformat()}"
             conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (source,))
             previous_snapshot_row = conn.execute(
-                "SELECT snapshot, snapshot_collected, snapshot_sha256, row_count FROM load_unit"
+                "SELECT snapshot, snapshot_collected, snapshot_sha256, row_count,"
+                " citywide_verified FROM load_unit"
                 " WHERE source = %s AND unit = %s",
                 (source, HIRA_CATEGORIES[source]),
             ).fetchone()
             if previous_snapshot_row is not None:
-                previous_snapshot, previous_date, previous_sha256, previous_count = (
+                previous_snapshot, previous_date, previous_sha256, previous_count, citywide = (
                     previous_snapshot_row
                 )
                 if previous_date is None:
@@ -449,7 +451,7 @@ def _load(
                         raise ValueError(
                             f"{source}: 같은 수집일 {collected}의 원본 내용이 달라졌다"
                         )
-                    previous_hira = (previous_sha256, previous_count)
+                    previous_hira = (previous_sha256, previous_count, citywide)
 
         has_dongs = conn.execute("SELECT EXISTS (SELECT 1 FROM adm_dong)").fetchone()
         if has_dongs is None:
@@ -491,8 +493,29 @@ def _load(
                 f" {max_drop_share:.0%}를 넘어 아무것도 쓰지 않았다 — {dict(dropped)}"
             )
 
+        if source in HIRA_CATEGORIES:
+            district_count, missing = fetch_one(
+                conn,
+                """
+                WITH districts AS (SELECT DISTINCT sgg_cd5 FROM adm_dong),
+                covered AS (
+                  SELECT DISTINCT d.sgg_cd5 FROM adm_dong d
+                  JOIN s3_stage s ON ST_Intersects(d.geom, s.geom)
+                )
+                SELECT (SELECT count(*) FROM districts),
+                       ARRAY(SELECT sgg_cd5 FROM districts EXCEPT SELECT sgg_cd5 FROM covered
+                             ORDER BY 1)
+                """,
+            )
+            if district_count != HIRA_EXPECTED_DISTRICTS:
+                raise ValueError(f"{source}: 서울 {HIRA_EXPECTED_DISTRICTS}개 구의 경계가 필요하다")
+            if missing:
+                raise ValueError(
+                    f"{source}: 서울 전체가 포함되지 않았다. 시설이 없는 구: {', '.join(missing)}"
+                )
+
         if previous_hira is not None:
-            previous_sha256, previous_count = previous_hira
+            previous_sha256, previous_count, citywide = previous_hira
             category = HIRA_CATEGORIES[source]
             if previous_sha256 is None:
                 # 원본 해시가 없는 기존 적재는 승인된 시설 전체가 같을 때만 해시를 기록한다.
@@ -511,8 +534,10 @@ def _load(
                 )
                 if not unchanged:
                     raise ValueError(f"{source}: 같은 수집일 {collected}의 원본 내용이 달라졌다")
+            if previous_sha256 is None or not citywide:
                 conn.execute(
-                    "UPDATE load_unit SET snapshot_collected = %s, snapshot_sha256 = %s"
+                    "UPDATE load_unit SET snapshot_collected = %s, snapshot_sha256 = %s,"
+                    " citywide_verified = true"
                     " WHERE source = %s AND unit = %s",
                     (collected, snapshot_sha256, source, category),
                 )
@@ -551,13 +576,15 @@ def _load(
         for unit in plan.replace:
             conn.execute(
                 "INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot,"
-                " snapshot_collected, snapshot_sha256) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+                " snapshot_collected, snapshot_sha256, citywide_verified)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (source, unit) DO UPDATE SET row_count = EXCLUDED.row_count,"
                 " max_row_count = greatest(load_unit.max_row_count, load_unit.row_count,"
                 " EXCLUDED.row_count),"
                 " checksum = EXCLUDED.checksum, snapshot = EXCLUDED.snapshot,"
                 " snapshot_collected = EXCLUDED.snapshot_collected,"
-                " snapshot_sha256 = EXCLUDED.snapshot_sha256, loaded_at = now()",
+                " snapshot_sha256 = EXCLUDED.snapshot_sha256,"
+                " citywide_verified = EXCLUDED.citywide_verified, loaded_at = now()",
                 (
                     source,
                     unit,
@@ -567,6 +594,7 @@ def _load(
                     snapshot,
                     collected,
                     snapshot_sha256,
+                    source in HIRA_CATEGORIES,
                 ),
             )
 

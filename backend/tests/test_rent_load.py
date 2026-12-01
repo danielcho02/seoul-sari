@@ -274,6 +274,26 @@ def test_older_collection_keeps_newer_contract_month_in_same_stats_period(conn, 
     assert conn.execute(may_query).fetchall() == before
 
 
+def test_rollback_loader_write_does_not_leave_an_earlier_fingerprint(conn, tmp_path):
+    _load(conn, _snapshot(tmp_path, _boundary_rows(), collected=date(2026, 10, 20)))
+    # 이전 적재기의 UPDATE는 최신 경로와 계약 체크섬만 기록한다.
+    conn.execute(
+        "UPDATE load_unit SET snapshot = %s, checksum = %s WHERE source = %s AND unit = %s",
+        ("raw/seoul-rent/2026-10-22", "rollback-writer", "seoul-rent", "2026-05"),
+    )
+    conn.commit()
+    query = (
+        "SELECT snapshot, snapshot_collected, snapshot_sha256 FROM load_unit"
+        " WHERE source = 'seoul-rent' AND unit = '2026-05'"
+    )
+    current = ("raw/seoul-rent/2026-10-22", None, None)
+    assert conn.execute(query).fetchone() == current
+
+    delayed = _snapshot(tmp_path, _boundary_rows(), collected=date(2026, 10, 21))
+    assert "2026-05" not in _load(conn, delayed).replaced
+    assert conn.execute(query).fetchone() == current
+
+
 def test_same_day_changed_contract_month_rolls_back_other_months(conn, tmp_path):
     rows = _boundary_rows()
     _load(conn, _snapshot(tmp_path / "first", rows))
