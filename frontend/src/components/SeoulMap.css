@@ -21,7 +21,7 @@
 
 .map .map-zoom {
   position: absolute;
-  top: 168px;
+  top: 60px;
   right: 16px;
   z-index: 4;
   display: grid;
@@ -42,10 +42,6 @@
   cursor: pointer;
 }
 
-.stage:has(.detail) .map .map-zoom {
-  right: 412px;
-}
-
 @media (max-width: 1023px) {
   /* 지도가 페이지 흐름 안(60vh)에 있을 때: 한 손가락 세로 끌기는 페이지 스크롤에 넘기고,
      지도 이동·확대는 가로 끌기·두 손가락·버튼·방향키로 한다(페이지가 지도에 갇히지 않게). */
@@ -63,9 +59,6 @@
     right: 12px;
   }
 
-  .stage:has(.detail) .map .map-zoom {
-    right: 12px;
-  }
 }
 
 /* 접힌 핀 점은 강조색이라 흰 역 점(동 단계 392개)과 구분된다(QA Q8). 묶음 점은 조금 크게, 묶인 수를 쓴다. */

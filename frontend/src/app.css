@@ -667,6 +667,8 @@ fieldset {
 /* ── 결과 화면 ───────────────────────────── */
 .stage {
   position: relative;
+  display: grid;
+  grid-template-rows: auto auto minmax(400px, 1fr) auto;
   min-height: 0;
   margin: 16px;
   overflow: hidden;
@@ -675,24 +677,19 @@ fieldset {
   border-radius: var(--radius-panel);
 }
 
-/* 세로가 짧은 데스크톱은 지도와 카드가 함께 들어오도록 결과 화면을 스크롤할 수 있게 한다. */
-@media (min-width: 1024px) and (max-height: 740px) {
-  .app:has(> .stage > .stage-footer) {
+/* 데스크톱에서 결과가 길어져도 지도 높이를 확보한다. */
+@media (min-width: 1024px) {
+  .app:has(> .stage) {
     height: auto;
     min-height: 100dvh;
     grid-template-rows: auto 1fr auto;
   }
-
-  .stage:has(> .stage-footer) {
-    min-height: calc(384px + var(--stage-footer-height, 0px));
-  }
 }
 
 .results-bar {
-  position: absolute;
-  top: 16px;
-  left: 16px;
-  right: 16px;
+  grid-row: 1;
+  min-width: 0;
+  margin: 16px 16px 0;
   z-index: 6;
   display: flex;
   align-items: center;
@@ -748,10 +745,9 @@ fieldset {
 }
 
 .stage-head {
-  position: absolute;
-  top: 72px;
-  left: 16px;
-  right: 16px;
+  grid-row: 2;
+  min-width: 0;
+  margin: 12px 16px;
   z-index: 5;
   display: flex;
   align-items: center;
@@ -791,8 +787,8 @@ fieldset {
   box-shadow: var(--shadow-float);
 }
 
-.stage:has(.detail) :is(.results-bar, .stage-head) {
-  right: 412px;
+.stage:has(.detail) :is(.results-bar, .stage-head, .map, .stage-footer) {
+  margin-right: 412px;
 }
 
 .safety-ranking-note {
@@ -837,8 +833,10 @@ fieldset {
 
 /* 지도 */
 .map {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  grid-row: 3;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .map-frame {
@@ -1189,7 +1187,7 @@ fieldset {
 
 .map-reset {
   position: absolute;
-  top: 120px;
+  top: 12px;
   right: 16px;
   z-index: 4;
   min-height: 40px;
@@ -1203,15 +1201,11 @@ fieldset {
   cursor: pointer;
 }
 
-.stage:has(.detail) .map-reset {
-  right: 412px;
-}
-
 /* 범례: 점수 낮음 → 높음 단계 막대, 경로가 있으면 도보·지하철 표시. 노선별 색 범례는 두지 않는다. */
 .legend {
   position: absolute;
   right: 16px;
-  bottom: calc(var(--stage-footer-height, 0px) + 32px);
+  bottom: 12px;
   display: grid;
   justify-items: end;
   gap: 6px;
@@ -1221,10 +1215,6 @@ fieldset {
   font-size: 12px;
   color: var(--muted);
   pointer-events: none;
-}
-
-.stage:has(.detail) .legend {
-  right: 412px;
 }
 
 .legend-score {
@@ -1298,23 +1288,13 @@ fieldset {
 }
 
 .stage-footer {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 16px;
+  grid-row: 4;
+  min-width: 0;
+  margin: 12px 16px 16px;
   z-index: 5;
   display: flex;
   flex-direction: column-reverse;
   gap: 12px;
-  pointer-events: none;
-}
-
-.stage:has(.detail) .stage-footer {
-  right: 412px;
-}
-
-.stage-footer > * {
-  pointer-events: auto;
 }
 
 /* 순위 목록: 데스크톱은 지도 아래 가장자리에 붙은 가로 띠. 칸 구분은 머리카락 선. */
@@ -2342,6 +2322,7 @@ img.media {
   .results-bar,
   .stage-head {
     position: static;
+    margin: 0;
     flex-wrap: wrap;
   }
 
@@ -2443,8 +2424,8 @@ img.media {
   }
 
 
-  .stage:has(.detail) :is(.results-bar, .stage-head, .legend, .map-reset) {
-    right: auto;
+  .stage:has(.detail) :is(.results-bar, .stage-head, .map, .stage-footer) {
+    margin-right: 0;
   }
 
   .detail {
