@@ -103,25 +103,48 @@ def _check_split_gap(destinations: Sequence[Station]) -> None:
 
 
 def resolve_destinations(graph: Graph, names: Iterable[str]) -> list[Station]:
-    """역 이름(괄호·끝 "역" 무시) → 그래프 역. 없음·여럿·서울 밖이면 모두 알리고 멈춘다."""
+    """역 이름을 그래프 역으로 변환한다. 미확정 중복이나 서울 밖은 거부한다."""
     by_name: dict[str, list[Station]] = defaultdict(list)
+
     for s in graph.stations.values():
         by_name[normalize_name(s.name)].append(s)
+
     lat0, lat1, lng0, lng1 = SEOUL_BBOX
     found: list[Station] = []
     problems: list[str] = []
+
+    overrides = {
+        normalize_name(name): rule for name, rule in protocol.DESTINATION_STATION_OVERRIDES.items()
+    }
+
     for name in names:
-        matches = by_name.get(normalize_name(name), [])
+        normalized = normalize_name(name)
+        matches = by_name.get(normalized, [])
+
+        if len(matches) > 1:
+            override = overrides.get(normalized)
+
+            if override is not None:
+                expected_ids, selected_id = override
+
+                if frozenset(s.id for s in matches) == expected_ids:
+                    matches = [s for s in matches if s.id == selected_id]
+
         if not matches:
             problems.append(f"{name}: 없는 역")
+
         elif len(matches) > 1:
             problems.append(f"{name}: 역 {len(matches)}개 {sorted(s.id for s in matches)}")
+
         elif not (lat0 <= matches[0].lat <= lat1 and lng0 <= matches[0].lng <= lng1):
             problems.append(f"{name}: 서울 밖")
+
         else:
             found.append(matches[0])
+
     if problems:
         raise ValueError(f"목적지 역을 하나로 풀지 못했다: {problems}")
+
     return found
 
 
