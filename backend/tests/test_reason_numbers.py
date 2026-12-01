@@ -194,7 +194,7 @@ BUILDING_HEAD_PATTERNS = {
     ),
 }
 BUILDING_EXPECTED_PATTERNS = {
-    "expected.step.deposit,expected.step.rent": (
+    "expected.shown.deposit,expected.shown.rent": (
         r"보증금 ([\d,.]+)만원이면 예상 월세는 ([\d,.]+)만원입니다"
     ),
 }
@@ -337,8 +337,8 @@ def test_building_reason_numbers_come_from_fields(kwargs, constants, note):
         ("recent.median_rent", fmt_num(b.recent.median_rent)),
         ("recent.median_deposit", fmt_num(b.recent.median_deposit)),
         *sample_expected,
-        ("expected.step.deposit", fmt_num(step.deposit)),
-        ("expected.step.rent", fmt_num(step.rent)),
+        ("expected.shown.deposit", fmt_num(step.deposit)),
+        ("expected.shown.rent", fmt_num(step.rent)),
         *trip_expected,
     ]
     patterns = BUILDING_HEAD_PATTERNS | sample_patterns | BUILDING_EXPECTED_PATTERNS | trip_patterns
