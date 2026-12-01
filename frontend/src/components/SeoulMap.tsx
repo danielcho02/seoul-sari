@@ -6,11 +6,12 @@ import { useReducedMotion } from '../hooks/useMotion'
 import { useSubway } from '../hooks/useSubway'
 import { scoreStep, scoreSteps, stepLabel, type ScoreSteps } from '../lib/format'
 import { placeLabels, type DongShape, type GuShape, type ProjectedMap } from '../lib/geo'
-import { fitToSafeArea, focusBox, focusCodes, isWide, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, isWide, markerFits, overlayInsets, routeFocusBox, type Box, type Insets, type MapFocus } from '../lib/mapFocus'
 import type { BuildingPin } from '../lib/buildings'
 import { screenToMap } from '../lib/camera'
 import type { LabelBox } from '../lib/geo'
 import { placeMarkers } from '../lib/markers'
+import { spacedBox } from '../lib/pins'
 import { BuildingPins, DongPins } from './MapPins'
 import { drawRoute, projectSubway } from '../lib/subwayLayer'
 import './SeoulMap.css'
@@ -92,21 +93,24 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
 
   // 크기를 알면 지도 위에 뜬 것들이 덮는 가장자리를 빼고 맞춘다(테스트 환경처럼 크기를 모르면 그대로).
   // 선택한 동을 볼 때는 경로 전체(목적지 포함)가 들어오게 넓힌다. 맞춤 여백은 단계마다 다르고(서울 단계는 넓게),
-  // 핀 숨김에는 단계별 핀 여백(insets, pins: true)을, 이동 한계에는 단계와 상관없는 전체 여백을 쓴다.
+  // 카메라, 이동 한계, 핀 표시가 모두 같은 지도 내부 여백을 쓴다.
   const wide = isWide()
-  const insets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level, pins: true }) : null
-  const fitInsets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level }) : null
+  const margins = overlayInsets(wide)
+  const insets = sized ? margins : null
   const box = route && target.level === 'dong' && target.code === selectedId ? routeFocusBox(map, target.code, route.box) : focusBox(map, target)
   const whole: Box = [0, 0, map.width, map.height]
-  const overview = sized ? fitToSafeArea(whole, size, overlayInsets({ wide, panelOpen: !!selectedId, level: 'seoul' })) : whole
+  const overview = sized ? fitToSafeArea(whole, size, margins) : whole
   const { vb, moved, zoomBy, zoomAtPoint } = useMapCamera({
     frame,
-    target: fitInsets ? fitToSafeArea(box, size, fitInsets) : box,
+    target: sized ? fitToSafeArea(box, size, margins) : box,
     size,
-    // 이동 한계는 단계와 상관없는 전체 여백으로 잰다(핀 숨김 여백과 따로).
-    limits: { bounds: whole, minW: MIN_VIEW_W, maxW: overview[2] * MAX_ZOOM_OUT, insets: sized ? overlayInsets({ wide, panelOpen: !!selectedId }) : { top: 0, right: 0, bottom: 0, left: 0 } },
+    limits: { bounds: whole, minW: MIN_VIEW_W, maxW: overview[2] * MAX_ZOOM_OUT, insets: insets ?? { top: 0, right: 0, bottom: 0, left: 0 } },
     refocusKey: b.refocusKey ?? 0,
   })
+  const zoomed = target.level !== 'seoul' || moved
+  const fits = (spot: LabelBox, pad = 0) => !sized || markerFits(
+    { ...spot, x: spot.x - pad, y: spot.y - pad, w: spot.w + 2 * pad, h: spot.h + 2 * pad }, size, wide, zoomed,
+  )
   // 지도 좌표 1px의 크기(선 굵기·글자 크기를 화면 px로 맞출 때). 크기를 모르면 1.
   // 확대 중 매 프레임 바뀌지 않게 2% 단위로 끊는다(역 392개 memo가 맞도록).
   const unit = size.w && size.h ? quantize(1 / Math.min(size.w / vb[2], size.h / vb[3])) : 1
@@ -122,7 +126,10 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
     .flatMap((a) => {
       const shape = map.byCode.get(a.adm_cd10)
       const at = shape && pinPlacement(shape.label, vb, size, insets)
-      return at ? [{ area: a, at, label: `${a.rank} · ${a.rent.median_rent}만` }] : []
+      if (!at) return []
+      const label = `${a.rank} · ${a.rent.median_rent}만`
+      const dot = spacedBox({ id: a.adm_cd10, x: at.x ?? 0, y: at.y ?? 0, label })
+      return fits(dot, 2) ? [{ area: a, at, label }] : []
     })
   const dest = destination && pinPlacement(map.project(destination.lng, destination.lat), vb, size, insets)
   const pinned = new Set([selectedId, hoveredId, revealed].filter((c): c is string => !!c))
@@ -130,23 +137,24 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   const buildings = closeUp
     ? (b.buildingPins ?? []).flatMap((pin) => {
         const at = pinPlacement(map.project(pin.lng, pin.lat), vb, size, insets)
-        return at ? [{ pin, at }] : []
+        if (!at) return []
+        const hit = { id: pin.id, x: (at.x ?? 0) - 22, y: (at.y ?? 0) - 22, w: 44, h: 44 }
+        return fits(hit) ? [{ pin, at }] : []
       })
     : []
   // 목적지 점은 늘 보이고 결과 알약이 그 점과 건물 핀을 피한다. 목적지 이름은 다른 표지에 가리면 뺀다. 겹치는 점은 묶는다.
   const destPoint = dest && destination ? { id: DEST_ID, x: dest.x ?? 0, y: dest.y ?? 0, label: destination.name } : null
   // 올려 둔 묶음 점은 알약으로 펼치지 않는다(펼치면 자리가 움직여 누를 수 없다). 고르거나 펼친 핀만 늘 알약.
-  const base = placeMarkers(pins, buildings, destPoint, new Set([selectedId, revealed].filter((c): c is string => !!c)))
+  const pillFits = (spot: LabelBox) => fits(spot, 9)
+  const base = placeMarkers(pins, buildings, destPoint, new Set([selectedId, revealed].filter((c): c is string => !!c)), pillFits)
   const hoveredStack = !!hoveredId && !!base.extra.get(hoveredId) && !!base.pills && !base.pills.has(hoveredId)
-  const layout = hoveredStack ? base : placeMarkers(pins, buildings, destPoint, pinned)
+  const layout = hoveredStack ? base : placeMarkers(pins, buildings, destPoint, pinned, pillFits)
   // 표지가 덮는 화면 자리를 지도 좌표로(그 밑의 역 이름표를 뺀다).
   const px = sized ? Math.min(size.w / vb[2], size.h / vb[3]) : 1
   const labelCovers: LabelBox[] = layout.covers.map((c) => {
     const [x, y] = screenToMap(vb, size, [c.x, c.y])
     return { id: c.id, x, y, w: c.w / px, h: c.h / px }
   })
-  const zoomed = target.level !== 'seoul' || moved
-
   const codeOf = (e: MouseEvent | PointerEvent) => (e.target as Element).getAttribute('data-code')
   const handleClick = (e: MouseEvent) => {
     const code = codeOf(e)

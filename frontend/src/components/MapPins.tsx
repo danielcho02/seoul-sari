@@ -16,7 +16,7 @@ interface DongPinsProps {
   onZoomAt: (point: Point) => void
 }
 
-// 핀은 순위 순서의 버튼이라 Tab으로 차례로 지나간다. 점으로 접힌 핀은 한 번 누르면 펼치고, 펼친 핀을 누르면 고른다.
+// 핀은 순위 순서의 버튼이다. 단독 점은 펼칠 자리가 있으면 펼치고, 없으면 바로 동을 고른다.
 // 묶음 점("외 n곳")은 누르면 그 자리로 확대해 묶인 핀을 펼친다. 숨긴 핀은 순위 목록에서 고른다.
 export function DongPins({ pins, layout, selectedId, hoveredId, onSelect, onHover, onReveal, onZoomAt }: DongPinsProps) {
   return (
@@ -30,7 +30,11 @@ export function DongPins({ pins, layout, selectedId, hoveredId, onSelect, onHove
           // 묶음 점은 눌러서 확대해 펼치고, 묶음이 있는 알약은 누르면 그 동을 고른다(묶인 동은 확대하거나 순위 목록에서).
           const group = more ? ` 외 ${more}곳${collapsed ? ' — 눌러서 확대' : ''}` : ''
           const name = `${a.rank}위 ${a.name}${group}, ${a.rent.median_rent}만원`
-          const onClick = () => (collapsed ? (more ? onZoomAt(pointOf(at)) : onReveal(a.adm_cd10)) : onSelect(a.adm_cd10))
+          const onClick = () => {
+            if (collapsed && more) onZoomAt(pointOf(at))
+            else if (collapsed && !layout.cannotExpand.has(a.adm_cd10)) onReveal(a.adm_cd10)
+            else onSelect(a.adm_cd10)
+          }
           return (
             <li key={a.adm_cd10} className={collapsed ? 'is-dot' : undefined} style={at.style}>
               <button

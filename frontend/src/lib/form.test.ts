@@ -148,13 +148,13 @@ describe('PRD 5.1 입력 범위와 기본값', () => {
     return { minimum: range?.minimum ?? NaN, maximum: range?.maximum ?? NaN }
   }
 
-  it('fixes the defaults in one place: P1 budget, 40-minute commute, weights 40/35/15/10, ≤33㎡, no build year, no destination', () => {
+  it('fixes the defaults in one place: P1 budget, 40-minute commute, weights 40/35/15/10/0, ≤33㎡, no build year, no destination', () => {
     expect(INITIAL_FORM).toEqual({
       destination: null,
       maxDeposit: '1000',
       maxRent: '60',
       maxCommute: '40',
-      weights: { cost: 40, commute: 35, station: 15, amenity: 10 },
+      weights: { cost: 40, commute: 35, station: 15, amenity: 10, safety: 0 },
       areaBand: 'le33',
       minBuildYear: '',
     })

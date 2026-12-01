@@ -75,7 +75,7 @@ describe('ConditionForm (steps)', () => {
     expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
-  it('maps priority presets to weights and keeps the four sliders behind 직접 조절', async () => {
+  it('maps priority presets to weights and keeps the five sliders behind 직접 조절', async () => {
     const { onSubmit, user } = setup()
     const custom = screen.getByRole('button', { name: '직접 조절' })
     expect(custom).toHaveAttribute('aria-expanded', 'false')
@@ -84,6 +84,8 @@ describe('ConditionForm (steps)', () => {
     await user.click(screen.getByRole('radio', { name: '통근 우선' }))
     await user.click(custom)
     expect(slider('통근')).toHaveAttribute('aria-valuetext', '반영 50%')
+    expect(slider('안심')).toHaveValue('0')
+    expect(slider('안심')).toHaveAttribute('aria-valuetext', '반영 0%')
     expect(screen.getByText('합계 100')).toBeInTheDocument()
 
     await user.click(screen.getByRole('radio', { name: '균형' }))
@@ -108,7 +110,7 @@ describe('ConditionForm (steps)', () => {
   })
 
   it('refuses all-zero importance', async () => {
-    const zero = { ...INITIAL_FORM, weights: { cost: 0, commute: 0, station: 0, amenity: 0 } }
+    const zero = { ...INITIAL_FORM, weights: { cost: 0, commute: 0, station: 0, amenity: 0, safety: 0 } }
     const { onSubmit, user } = setup({ start: { ...zero, destination: { label: 'x', lat: 37.5, lng: 127 } } })
     await user.click(screen.getByRole('button', { name: '동네 찾기' }))
     expect(onSubmit).not.toHaveBeenCalled()

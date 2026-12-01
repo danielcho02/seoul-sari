@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react'
-import type { AreaBand, AreaRequest, FactorKey } from '../api/types'
+import type { AreaBand, AreaRequest } from '../api/types'
 import { toRequest, validateForm, type FieldErrors, type FieldName, type FormValues } from '../lib/form'
 import { PRESETS, presetOf } from '../lib/presets'
-import { FACTOR_LABELS, FACTORS, normalizeWeights } from '../lib/weights'
+import { FACTOR_LABELS, normalizeWeights, WEIGHT_KEYS } from '../lib/weights'
 import DestinationField from './DestinationField'
 
 interface Props {
@@ -148,7 +148,7 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
             <legend className="sr-only">우선순위</legend>
             {PRESETS.map((p) => (
               <label key={p.id} className="chip">
-                <input type="radio" name={`${id}-preset`} checked={preset?.id === p.id} onChange={() => set('weights', { ...p.weights })} />
+                <input type="radio" name={`${id}-preset`} checked={preset?.id === p.id} onChange={() => set('weights', { safety: 0, ...p.weights })} />
                 {p.label}
               </label>
             ))}
@@ -172,11 +172,11 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
             <legend>중요도</legend>
             <span className="weight-total">합계 {shares ? 100 : 0}</span>
             <div className="weight-stack" aria-hidden="true">
-              {FACTORS.map((k) => (
+              {WEIGHT_KEYS.map((k) => (
                 <span key={k} className={`factor-${k}`} style={{ flexGrow: shares?.[k] ?? 0 }} />
               ))}
             </div>
-            {FACTORS.map((k: FactorKey, i) => {
+            {WEIGHT_KEYS.map((k, i) => {
               const share = shares?.[k] ?? 0
               return (
                 <div key={k} className={`weight factor-${k}`}>
@@ -188,7 +188,7 @@ export default function ConditionForm({ values, onChange, onSubmit, busy, mode =
                     min={0}
                     max={100}
                     step={5}
-                    value={values.weights[k]}
+                    value={values.weights[k] ?? 0}
                     aria-valuetext={`반영 ${share}%`}
                     aria-invalid={shown.weights ? true : undefined}
                     aria-describedby={shown.weights ? weightsError : undefined}
