@@ -229,6 +229,76 @@ def test_reload_same_snapshot_is_idempotent(conn, tmp_path):
     assert _count(conn, CONTRACTS) == 38
 
 
+def test_cli_rejects_an_older_stats_period_and_rolls_back_contracts(
+    conn, migrated_db, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    current = _snapshot(tmp_path, _boundary_rows(), collected=date(2026, 11, 19))
+    rent_main(["load", str(current), "--expected-dongs", "3"])
+
+    queries = (
+        "SELECT * FROM rent_contract ORDER BY natural_key",
+        "SELECT * FROM load_unit ORDER BY source, unit",
+        "SELECT * FROM rent_stats ORDER BY adm_cd10, type_mask, area_band",
+    )
+    before = [conn.execute(query).fetchall() for query in queries]
+    conn.commit()
+    older = _snapshot(tmp_path, [contract("1114010300", "20261010", 60)])
+
+    with pytest.raises(rent.RentLoadError, match="운영 통계 기간을 과거로 변경할 수 없다") as exc:
+        rent_main(["load", str(older), "--expected-dongs", "3"])
+
+    assert exc.value.code == "stale_stats_period"
+    assert [conn.execute(query).fetchall() for query in queries] == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_older_collection_keeps_newer_contract_month_in_same_stats_period(conn, tmp_path, legacy):
+    newer = date(2026, 10, 20)
+    _load(conn, _snapshot(tmp_path, _boundary_rows(), collected=newer))
+    if legacy:
+        conn.execute(
+            "UPDATE load_unit SET snapshot_collected = NULL, snapshot_sha256 = NULL"
+            " WHERE unit = '2026-05'"
+        )
+
+    may_query = "SELECT * FROM rent_contract WHERE contract_month = '2026-05' ORDER BY natural_key"
+    before = conn.execute(may_query).fetchall()
+    # 늘 있던 5월 행 수를 그대로 유지해 급감 가드로는 오래된 자료를 막을 수 없다.
+    older_rows = [dict(row, RTFE="500") for row in _boundary_rows()]
+    older_rows.append(contract("1114010300", "20261010", 60))
+    result = _load(conn, _snapshot(tmp_path, older_rows))
+
+    assert result.replaced == ["2026-10"]
+    assert result.stats.period_end == date(2026, 8, 31)
+    assert conn.execute(may_query).fetchall() == before
+
+
+def test_same_day_changed_contract_month_rolls_back_other_months(conn, tmp_path):
+    rows = _boundary_rows()
+    _load(conn, _snapshot(tmp_path / "first", rows))
+    query = "SELECT * FROM load_unit ORDER BY source, unit"
+    before = conn.execute(query).fetchall()
+    corrected = [dict(row, RTFE="500") for row in rows]
+    corrected.append(contract("1114010300", "20260410", 60))
+
+    with pytest.raises(rent.RentLoadError, match="같은 수집일") as exc:
+        _load(conn, _snapshot(tmp_path / "changed", corrected))
+
+    assert exc.value.code == "snapshot_conflict"
+    assert conn.execute(query).fetchall() == before
+
+
+def test_same_day_separate_month_snapshot_can_publish_the_same_period(conn, tmp_path):
+    _load(conn, _snapshot(tmp_path / "first", _boundary_rows()))
+    second = _snapshot(tmp_path / "second", [contract("1114010300", "20261010", 60)])
+
+    result = _load(conn, second)
+
+    assert result.replaced == ["2026-10"]
+    assert result.stats.period_end == date(2026, 8, 31)
+
+
 def test_month_that_drops_by_more_than_half_is_held_and_raises_after_commit(conn, tmp_path):
     may = [contract("1114010300", "20260510", 50) for _ in range(10)] + _other_bands()
     _load(conn, _snapshot(tmp_path, may))
@@ -249,10 +319,10 @@ def test_repeated_small_drops_cannot_ratchet_below_high_water_mark(conn, tmp_pat
         return [contract("1114010300", "20260510", 50) for _ in range(n_le33)] + _other_bands()
 
     _load(conn, _snapshot(tmp_path / "1", may(8)))  # 10건
-    _load(conn, _snapshot(tmp_path / "2", may(4)))  # 6건: 최고 10건의 절반 이상이라 교체
+    _load(conn, _snapshot(tmp_path / "2", may(4), collected=date(2026, 10, 20)))  # 6건
     # 4건은 직전 6건 기준이면 통과하지만 최고 10건의 절반 미만이라 막는다.
     with pytest.raises(LoadHeldError):
-        _load(conn, _snapshot(tmp_path / "3", may(2)))
+        _load(conn, _snapshot(tmp_path / "3", may(2), collected=date(2026, 10, 21)))
 
     got = conn.execute(
         "SELECT row_count, max_row_count FROM load_unit WHERE source = %s AND unit = '2026-05'",

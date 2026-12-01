@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -68,6 +69,8 @@ def load_rates(conn: psycopg.Connection, folder: Path) -> int:
 
             band = SIZE_BANDS[str(row["CLS_ID"])]
             period = str(row["WRTTIME_IDTFR_ID"])
+            if not re.fullmatch(r"[0-9]{6}", period):
+                raise ValueError(f"R-ONE 기준월은 YYYYMM 형식이어야 한다: {period!r}")
 
             month = date.fromisoformat(f"{period[:4]}-{period[4:6]}-01")
 

@@ -1532,6 +1532,13 @@ def load_approved_pair(
 
     bell_purposes = frozenset(bell_approval["allowed_purposes"])
 
+    if (
+        not cctv_purposes
+        or not bell_purposes
+        or not (cctv_purposes <= CCTV_PURPOSES and bell_purposes <= BELL_PURPOSES)
+    ):
+        raise ValueError("안심 발행에는 정해진 방범 목적만 허용한다")
+
     confirmed = [IntegratedFacilityEvidence(**item) for item in approval["integrated_facilities"]]
 
     reviewed_districts = {

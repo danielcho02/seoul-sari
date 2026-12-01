@@ -8,7 +8,9 @@ from pathlib import Path
 
 import psycopg
 
-from sari.commute.build import file_sha256, load_dong_walk, rep_points
+from sari.api.areas import load_commute_data
+from sari.commute.build import rep_points
+from sari.commute.graph import parse_graph
 from sari.data.snapshot import read_snapshot, write_snapshot
 from sari.db.env import database_url
 
@@ -30,6 +32,7 @@ def validate_pair(files: dict[str, bytes]) -> int:
     if walk.get("graph_sha256") != graph_hash:
         raise ValueError("Commute graph hash mismatch")
 
+    parse_graph(json.loads(files[GRAPH]))
     dongs = walk.get("dongs")
 
     if not isinstance(dongs, dict) or not dongs:
@@ -101,12 +104,8 @@ def restore_snapshot(
 
 def verify_representative_points(conn: psycopg.Connection, derived: Path) -> int:
     """API와 같은 검사로 복구한 파일을 배포 대상 DB의 대표점과 대조한다."""
-    walks = load_dong_walk(
-        derived / WALK,
-        graph_sha256=file_sha256(derived / GRAPH),
-        rep_points=rep_points(conn),
-    )
-    return len(walks)
+    data = load_commute_data(derived / GRAPH, derived / WALK, rep_points(conn))
+    return len(data.dongs)
 
 
 def main() -> None:

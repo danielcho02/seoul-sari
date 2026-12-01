@@ -181,6 +181,28 @@ def test_incomplete_month_rolls_back(migrated_db, tmp_path):
         assert count == 0
 
 
+def test_older_backfill_preserves_newer_month_and_can_supply_missing_month(migrated_db, tmp_path):
+    backfill = make_snapshot(tmp_path)
+    collected = date(2026, 11, 24)
+    current = write_snapshot(
+        tmp_path,
+        rent.SOURCE,
+        collected,
+        {"2026-10_0001.json": api_page([raw_row(CTRT_DAY="20261016")])},
+        source_url="https://data.seoul.go.kr/",
+        base_date=collected.isoformat(),
+        row_count=1,
+    )
+    with psycopg.connect(migrated_db) as conn:
+        assert stage_rent_contracts(conn, current).replaced == ["2026-10"]
+        assert stage_rent_contracts(conn, backfill).replaced == ["2026-09"]
+        assert stage_rent_contracts(conn, backfill).replaced == ["2026-09"]
+        actual = conn.execute(
+            "SELECT contract_month, contract_date FROM rent_contract ORDER BY contract_month"
+        ).fetchall()
+        assert actual == [("2026-09", date(2026, 9, 15)), ("2026-10", date(2026, 10, 16))]
+
+
 @pytest.mark.parametrize(
     "relative",
     [

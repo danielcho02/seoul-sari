@@ -146,31 +146,6 @@ def refresh_rent_statistics(as_of: date) -> dict[str, Any]:
     """기존 통계 정책에 따라 rent_stats를 다시 생성한다."""
     with _connect() as conn:
         with conn.transaction():
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext(%s))",
-                (rent.SOURCE,),
-            )
-
-            _, requested_end = rent.stats_period(
-                as_of,
-                rent.EXCLUDE_RECENT_MONTHS,
-                rent.WINDOW_MONTHS,
-            )
-
-            current = conn.execute("SELECT max(period_end) FROM rent_stats").fetchone()
-
-            if current is None:
-                raise RuntimeError("기존 통계 기간 조회 실패")
-
-            current_end = current[0]
-
-            if current_end is not None and requested_end < current_end:
-                raise rent.RentLoadError(
-                    "stale_stats_period",
-                    f"운영 통계 기간을 과거로 변경할 수 없다: "
-                    f"현재 종료일 {current_end}, 요청 종료일 {requested_end}",
-                )
-
             result = rent.refresh_rent_stats(conn, as_of)
             summary = asdict(result)
             summary["period_start"] = result.period_start.isoformat()
@@ -223,6 +198,8 @@ def refresh_dong_scores() -> dict[str, Any]:
             )
 
             if moved:
+                if os.environ.get("SARI_ALLOW_REP_POINT_CHANGES") != "true":
+                    raise ValueError("대표점 이동은 분리된 배포 검증 환경에서만 활성화한다")
                 proposals = scores.propose_rep_points(conn, moved)
 
                 if {p.adm_cd10 for p in proposals} != set(moved):
@@ -297,11 +274,24 @@ def _fetch(s3: S3Client, bucket: str, key: str, path: Path) -> None:
 
 
 def _download(
-    s3: S3Client, bucket: str, prefix: str, folder: Path, source: str, collected: str
+    s3: S3Client,
+    bucket: str,
+    prefix: str,
+    folder: Path,
+    source: str,
+    collected: str,
+    *,
+    expected_manifest_sha256: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     folder.mkdir(parents=True)
     _fetch(s3, bucket, f"{prefix}/{MANIFEST}", folder / MANIFEST)
-    manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    raw_manifest = (folder / MANIFEST).read_bytes()
+    if (
+        expected_manifest_sha256 is not None
+        and hashlib.sha256(raw_manifest).hexdigest() != expected_manifest_sha256
+    ):
+        raise ValueError("설정에서 승인한 안심 발행 manifest의 SHA-256과 일치하지 않는다")
+    manifest = json.loads(raw_manifest.decode("utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError(f"{prefix}/{MANIFEST}이 JSON 객체가 아니다")
     if (manifest.get("source"), manifest.get("collected")) != (source, collected):
@@ -325,10 +315,11 @@ def load_safety_release(
     bucket: str,
     key: str,
     *,
+    approved_manifest_sha256: str,
     connect: Callable[[], psycopg.Connection] | None = None,
     tmp_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """승인 스냅샷이 도착하면 두 원천을 함께 적재한다."""
+    """별도로 승인한 manifest에 묶인 두 원천을 함께 적재한다."""
 
     source, collected = parse_key(key)
 
@@ -346,6 +337,7 @@ def load_safety_release(
             release_folder,
             source,
             collected,
+            expected_manifest_sha256=approved_manifest_sha256,
         )
 
         manifest, files = read_snapshot(release_folder)
@@ -396,7 +388,7 @@ def load_safety_release(
                 release=safety.SafetyRelease(
                     date.fromisoformat(collected),
                     key,
-                    build.file_sha256(release_folder / MANIFEST),
+                    approved_manifest_sha256,
                 ),
                 reference_files={name: files[name] for name in safety.REFERENCE_FILES.values()},
             )
@@ -446,10 +438,17 @@ def load_object(
         }
 
     if source == safety.RELEASE_SOURCE:
+        approved_digest = os.environ.get("SARI_APPROVED_SAFETY_RELEASE_SHA256", "")
+        if not approved_digest:
+            logger.info("%s %s: 배포 설정에서 발행 승인 대기", source, collected)
+            return {"status": "awaiting_approval", "source": source, "collected": collected}
+        if not re.fullmatch(r"[0-9a-f]{64}", approved_digest):
+            raise ValueError("SARI_APPROVED_SAFETY_RELEASE_SHA256은 소문자 SHA-256이어야 한다")
         return load_safety_release(
             s3,
             bucket,
             key,
+            approved_manifest_sha256=approved_digest,
             connect=connect,
             tmp_dir=tmp_dir,
         )

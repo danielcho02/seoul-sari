@@ -21,7 +21,16 @@ def data_root(tmp_path):
     derived = root / "derived"
     derived.mkdir(parents=True)
 
-    graph = b'{"version": 1}'
+    graph = json.dumps(
+        {
+            "version": 1,
+            "lines": [{"id": "1", "name": "1호선", "operator": "test"}],
+            "stations": [
+                {"id": "fixture-station", "name": "역", "lat": 37.5, "lng": 127.0, "lines": ["1"]}
+            ],
+            "edges": [],
+        }
+    ).encode()
     (derived / GRAPH).write_bytes(graph)
 
     walk = {
