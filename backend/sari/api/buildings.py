@@ -147,6 +147,7 @@ def _expected(row: BuildingRow, band: str, predictions: RentPredictions | None) 
         found = None if key is None else predictions.by_key.get((key, band))
         if found is not None:
             return found.source, found.steps
+    # 보증금 p50은 여기서 소수 1자리로 반올림한다. shown_step의 상한 비교도 이 반올림값으로 한다
     return "recent_median", ((round(stats.deposit_p50, 1), stats.rent_p50),)
 
 
