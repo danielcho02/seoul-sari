@@ -25,7 +25,8 @@ aws sts get-caller-identity
 
 ## 2. API·DB·버킷 배포
 
-기존 스택을 갱신할 때는 배포할 통근 스냅샷에 대해 8장의 `snapshot verify`를 먼저 실행한다. 대표점 불일치가 나오면 8장의 분리된 환경 전환 절차를 따른다.
+기존 스택은 아래 [기존 스택 재배포](#기존-스택-재배포) 절차를 따른다.
+대표점 불일치가 나오면 8장의 분리된 환경 전환 절차를 따른다.
 
 `.env`에 `DB_MASTER_PASSWORD`, `SARI_API_DB_PASSWORD`, `SARI_LOADER_DB_PASSWORD`(영문·숫자 12자 이상)를 채운 뒤:
 
@@ -40,7 +41,7 @@ sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)
 - 한국어 Windows에서 SAM이 `UnicodeDecodeError: 'cp949'`로 멈추면 `export PYTHONUTF8=1` 후 다시 실행한다.
 
 - RDS 생성 때문에 첫 배포는 10~15분 걸린다. RDS는 켜져 있는 동안 과금된다(`docs/plan.md` 8장). 안 쓰는 주에는 `aws rds stop-db-instance --db-instance-identifier <id>`로 멈춘다(7일 뒤 자동으로 켜진다).
-- 첫 배포 뒤, 마이그레이션 파일이 늘 때, **DB 비밀번호를 바꿨을 때** 마이그레이션 Lambda를 부른다(비밀번호는 Lambda 환경변수만 바뀌고 DB 사용자는 이 호출 때 바뀐다). RDS는 밖에서 접속할 수 없다.
+- 첫 배포 뒤에는 **스냅샷 업로드와 수집 일정 활성화 전에** 마이그레이션 Lambda를 부른다. 기존 스택에서 DB 비밀번호를 바꿨다면 스택 갱신 뒤 이 Lambda를 다시 호출해 DB 사용자에게 새 비밀번호를 적용한다. RDS는 밖에서 접속할 수 없다.
 
 ```bash
 aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
@@ -77,6 +78,63 @@ curl -s <ApiUrl>/health
 DB 비밀번호, 서울 열린데이터 API 키, CloudFront 사용 여부, 수집 일정 등
 기존 파라미터가 의도하지 않게 바뀌지 않도록 한다.
 
+- 배포할 통근 스냅샷에 대해 8장의 `snapshot verify`를 실행한다.
+- 스키마가 바뀐 릴리스는 아래 절차로 **마이그레이션을 먼저 적용한 뒤**
+  API·적재 Lambda가 포함된 변경 세트를 실행한다. 기존 전월세·생활시설
+  적재기는 추가 열을 무시하고 계속 실행된다. 새 적재기는 이 열을 사용한다.
+
+#### 기존 DB에 마이그레이션 먼저 적용
+
+저장소 루트에서 실행한다. 같은 릴리스의 코드를 기존 스택의 수동
+마이그레이션 Lambda에 먼저 넣는다. 스택 변경 세트는 이 호출이 성공한
+뒤 실행한다. 사용 중인 AWS 계정과 스택 이름을 확인하고, 다른 스택은
+`stack`과 `region`을 해당 값으로 바꾼다.
+
+```bash
+(
+  set -euo pipefail
+  stack=seoul-sari
+  region=us-east-1
+  export AWS_PAGER=""
+  fn=$(aws cloudformation describe-stack-resource --region "$region" \
+    --stack-name "$stack" --logical-resource-id MigrateFunction \
+    --query StackResourceDetail.PhysicalResourceId --output text)
+  test -n "$fn"
+  test "$fn" != None
+
+  python infra/build_lambda.py --common-function MigrateFunction
+  partial=infra/.aws-sam/partial/MigrateFunction
+  python -c 'import shutil, sys; shutil.make_archive(sys.argv[1] + "/migration", "zip", sys.argv[1] + "/MigrateFunction")' "$partial"
+  revision=$(aws lambda get-function-configuration --region "$region" \
+    --function-name "$fn" --query RevisionId --output text)
+  code_sha=$(aws lambda update-function-code --region "$region" \
+    --function-name "$fn" --revision-id "$revision" \
+    --zip-file "fileb://$partial/migration.zip" --query CodeSha256 --output text)
+  aws lambda wait function-updated --region "$region" --function-name "$fn"
+  test "$code_sha" = "$(aws lambda get-function-configuration --region "$region" \
+    --function-name "$fn" --query CodeSha256 --output text)"
+  outcome=$(aws lambda invoke --region "$region" --function-name "$fn" \
+    --cli-read-timeout 150 --query '[StatusCode, FunctionError]' --output text \
+    "$partial/migration-result.json")
+  cat "$partial/migration-result.json"
+  test "$outcome" = "$(printf '200\tNone')"
+  python -c 'import json, sys; r=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(not (isinstance(r.get("applied"), list) and r.get("login_roles") == ["sari_api", "sari_loader"]))' "$partial/migration-result.json"
+)
+```
+
+종료 코드가 0일 때만 스택 갱신을 진행한다. `applied`가 빈 배열이면
+이 릴리스의 SQL 파일이 이미 적용되고 파일 해시도 기존 기록과 일치한
+상태다. 마이그레이션이나 Lambda 갱신이 실패하면 현재 API·적재기를
+사용하면서 오류를 해결하고 위 단계를 재실행한다. DB가 갱신된 뒤
+스택 배포가 롤백되면 롤백된 Lambda에서 마이그레이션을 호출하기 전에
+이 릴리스의 마이그레이션 패키지를 다시 설치한다.
+
+명령 동작은 [Lambda 코드 갱신](https://docs.aws.amazon.com/cli/latest/reference/lambda/update-function-code.html)과
+[동기 호출](https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html)을 참조한다.
+
+#### 변경 세트 생성 및 적용
+
+- 저장소 루트에서 `python infra/build_lambda.py`로 전체 패키지를 새로 빌드한다.
 - 배포 전에 현재 스택 상태와 파라미터 이름을 확인한다.
 - `sam deploy --no-execute-changeset`으로 변경 세트를 먼저 생성한다.
 - 변경 세트의 리소스 변경 내용과 파라미터 변경 여부를 확인한다.
@@ -162,6 +220,8 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 
 ```bash
 sam deploy --parameter-overrides <2장의 비밀번호 세 개> ExistingDataBucket=seoul-sari-data-<계정 ID>
+aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
+# 호출에 FunctionError가 없고 성공 응답을 확인한 뒤 아래에서 S3 알림을 연결한다.
 FN_ARN=$(aws lambda get-function --function-name <LoadFunctionName> --query Configuration.FunctionArn --output text)
 aws s3api put-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID> --notification-configuration "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"raw/\"},{\"Name\":\"suffix\",\"Value\":\"/manifest.json\"}]}}}]}"
 aws s3api get-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID>

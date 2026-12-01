@@ -533,7 +533,7 @@ def test_report_counts_candidates_and_the_apartment_match_rate(scored):
     }
 
 
-def _cli_load(w: World, graph: Path, *extra: str) -> None:
+def _cli_load(w: World, graph: Path | None, *extra: str) -> None:
     """작은 세계의 아파트 매칭률은 0.5라 따로 말하지 않으면 --allow-low-match를 붙인다."""
     buildings_main(
         [
@@ -542,8 +542,7 @@ def _cli_load(w: World, graph: Path, *extra: str) -> None:
             str(w.apt),
             "--rent-raw",
             str(w.raw_root),
-            "--graph",
-            str(graph),
+            *(("--graph", str(graph)) if graph is not None else ()),
             "--max-bad-share",
             "0.5",
             *(extra or ("--allow-low-match",)),
@@ -560,6 +559,18 @@ def cli_world(world, monkeypatch):
     compute_dong_scores(world.conn, station_points(load_graph(graph)), "t", expected_dongs=3)
     world.conn.commit()  # CLI는 다른 연결이다
     return world, graph
+
+
+def test_cli_load_uses_existing_default_graph_without_a_walk_file(cli_world, monkeypatch, capsys):
+    from sari.commute import build
+
+    world, graph = cli_world
+    monkeypatch.setattr(build, "DEFAULT_OUT", world.tmp / "missing" / graph.name)
+    monkeypatch.setattr(build, "LEGACY_OUT", graph)
+
+    _cli_load(world, None)
+
+    assert json.loads(capsys.readouterr().out)["report"]["points_missing"] == 0
 
 
 def test_cli_load_runs_every_step_and_report_prints_json(world, monkeypatch, capsys):
