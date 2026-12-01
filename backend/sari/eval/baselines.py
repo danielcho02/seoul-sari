@@ -13,7 +13,6 @@ from collections.abc import Collection, Iterable, Mapping
 
 from sari.commute.calc import haversine_km
 from sari.eval.personas import Persona
-from sari.eval.protocol import Task
 from sari.recommend import AreaFacts, RentFacts
 
 BASELINES = ("B1", "B2", "B3", "B4")  # 헤드라인(계획서 2.3~2.6)
@@ -31,7 +30,7 @@ LABELS = {
 }
 
 
-def in_budget(rent: RentFacts | None, p: Persona | Task) -> bool:
+def in_budget(rent: RentFacts | None, p: Persona) -> bool:
     return (
         rent is not None and rent.median_deposit <= p.max_deposit and rent.median_rent <= p.max_rent
     )

@@ -1,8 +1,4 @@
-"""S8a 사전 등록 값(docs/eval/kpi-protocol.md). 결과를 보기 전에 main에 병합한다.
-
-여기 값을 바꾸면 계획서 변경으로 보고한다(S8b "계획서와 달라진 점"). None은 팀이 첫 실행 전에
-정해야 하는 값이고, settings()가 비어 있는 이름을 모두 알리며 실행을 막는다.
-"""
+"""추천 엔진 개발 검증의 시드, 비교 조건, 실행 설정."""
 
 import re
 from collections.abc import Mapping
@@ -13,9 +9,9 @@ from sari.recommend import SIZE_BAND
 
 AREA_BANDS = tuple(SIZE_BAND)  # le33, 33to60, gt60 (rent_contract.area_band와 같다)
 
-# ── 고정값(D6·계획서) ─────────────────────────────────────
+# ── 고정값(추천 엔진 검증) ─────────────────────────────────────
 COMMUTE_DAYS = 22  # D6: 월 교통비 = 왕복 운임 × 22일
-N_PERSONAS = 100  # plan S8a
+N_PERSONAS = 100
 N_BOOT = 10_000  # 부트스트랩 재표본 수
 BOOT_SEED = 20261019  # 부트스트랩 시드(페르소나 시드와 따로 둔다)
 FARE = SEOUL_METRO_ADULT_CARD
@@ -57,38 +53,8 @@ HELDOUT_MIN_GAP_KM = 2.0
 LEGAL_CAP_ADD_PCT = 2.0
 # 최대 통근 후보는 API 입력 범위(AreaRequest.max_commute_min) 안이어야 한다
 COMMUTE_RANGE = (10, 120)
-# 보조표: 엔진·월세 순·통근 순 상위 몇 개를 견주나(PRD 11장 "상위 5개", #56 6a)
+# 보조표: 엔진·월세 순·통근 순 상위 몇 개를 견주나(개발 검증용)
 TOP_N = 5
-
-# ── 참가자 테스트(#56 결정 2026-11-24·25, 계획서 3장) ──────────────
-TASK_LIMIT_MIN = 15.0  # 과제 하나의 시간 제한(분). 넘으면 K1은 15분 + 미완료(#56 1행)
-N_CANDIDATES = 3  # 과제의 끝: 후보 동네 3곳(PRD 8장). K2 분모(#56 3행)
-MIN_VALID_DONGS = 5  # 판정 규칙으로 유효 동이 이보다 적은 과제는 K2에서 뺀다(#56 3행)
-K1_TARGET = 0.5  # K1: 참가자별 단축률 중앙값 ≥ 50%(#56 5행)
-K2_TARGET = 0.9  # K2: 서비스 과제 성공률 ≥ 90%이고 기존 방식보다 높다(PRD 8장)
-MIN_PARTICIPANTS = 8  # PRD 11장 8~12명(#56 7행). 미만이면 인원과 함께 그대로 보고한다
-SUS_MIN = 68.0  # X_sus: PRD 8장 K4(SUS 평균 68점 이상)
-K3_TARGET = 1  # K3: 서비스(B) 과제의 사용한 앱 수 중앙값 ≤ 1(PRD 8장, #57 council 결정)
-K9_TARGET = 0.8  # K9: 빈 결과를 겪은 서비스 과제 중 조건을 넓혀 후보를 얻은 비율 ≥ 80%
-MIN_K9_N = 5  # K9 분모가 이보다 작으면 k/n만 보고하고 판정은 보류한다
-
-
-@dataclass(frozen=True)
-class Task:
-    """참가자 과제 조건(계획서 3.1). 유효 후보 판정 스크립트(#56 2행)가 이 값으로 판정한다."""
-
-    station: str | None  # 목적지 역(통근 그래프 역 이름). None = 아직 정하지 않음(7장 TODO)
-    max_deposit: int
-    max_rent: int
-    max_commute_min: int
-    area_band: str
-
-
-# 목적지 역이 비어 있으면 보고서가 K2 스크립트 판정을 "보류"로 적고 "계획서와 달라진 점"에 올린다.
-TASKS = {
-    "T1": Task(None, 1000, 60, 40, "le33"),  # TODO(팀): 대학 역 1곳
-    "T2": Task(None, 3000, 80, 45, "33to60"),  # TODO(팀): 업무지구 역 1곳
-}
 
 # ── 팀이 첫 실행 전에 정할 값(TODO, 계획서 "실행 전 확인" 목록) ─────────────
 RONE_RATE_PCT: dict[str, float] | None = None  # TODO(팀): R-ONE 서울 전월세전환율(%), 면적 구간별
@@ -97,10 +63,6 @@ BOK_BASE_RATE_PCT: float | None = None  # TODO(팀): 실행 기준일의 한국�
 MAX_COMMUTE_CHOICES: tuple[int, ...] | None = None  # TODO(팀): 페르소나 최대 통근(분) 후보
 HELDOUT_SEED_SHA256: str | None = None  # TODO(팀 밖 보관자): 검증용 시드의 sha256(시드는 비공개)
 KPI1_MARGIN_MAN: float | None = None  # TODO(팀): X1, KPI 1 허용 폭(만원/월)
-# 참가자 판정 기준(계획서 4장 X_s, X_sus는 위 SUS_MIN). 시뮬레이션 실행은 막지 않고, 비어
-# 있으면 보고서가 그 판정을 "보류(기준값 미정)"로 적고 "계획서와 달라진 점"에 올린다.
-# 첫 참가자 전에 채운다.
-SATISFACTION_MIN: float | None = None  # TODO(팀): X_s, 서비스 과제 만족도 평균 기준(5점 척도)
 
 
 @dataclass(frozen=True)
