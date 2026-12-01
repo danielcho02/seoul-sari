@@ -39,7 +39,7 @@ from typing import Any, LiteralString
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from sari.commute.build import default_graph_path, file_sha256
+from sari.commute.build import commute_paths, file_sha256
 from sari.commute.calc import dong_station_walk, haversine_km
 from sari.commute.graph import Graph, load_graph
 from sari.data.adm_dong import LoadHeldError
@@ -823,7 +823,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("report")
     args = parser.parse_args(argv)
     if args.cmd == "load" and args.graph is None:
-        args.graph = default_graph_path()
+        args.graph, _ = commute_paths()
     # 보류·오류는 잡지 않아 `python -m`이 종료 코드 1로 끝난다(rent.py와 같다).
     with psycopg.connect(database_url()) as conn:
         if args.cmd == "report":
