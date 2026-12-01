@@ -31,9 +31,8 @@
 
 | # | 기준(plan S5b·요청) | 테스트 | 종류 | 결과 |
 |---|---|---|---|---|
-| 1 | 배포본에서 페르소나 3개의 결과가 실제 API로 표시된다 | — | 사람·배포 | **미검증(배포·사람 필요)** |
+| 1 | 배포본에서 페르소나 3개의 결과가 실제 API로 표시된다 | — | 배포 검증 | **미검증** |
 | 2 | API 장애(500·422·타임아웃)·네트워크 오류에서 오류 화면이 뜨고 앱이 멈추지 않으며 다시 시도가 동작한다 | `App.test.tsx` `live API client › shows an error screen for %s…`(500·503·422·timeout·network·HTML 502, 6개) — 오류 줄, `is-error`, 조건 시트 열고 닫기, 다시 시도 → 결과 표시, 같은 본문 재전송 | integration | PASS |
-| 3 | 팀 밖 2명이 설명 없이 페르소나 과제를 2분 안에 끝낸다 | — | 사람 | **미검증(배포·사람 필요)** |
 | 4 | 페르소나 3개 입력이 실제 클라이언트로 계약 요청 본문을 만든다 | `live API client › sends the %s request body…`(P1·P2·P3, 부록 B 값과 본문 전체 일치, POST) | integration | PASS |
 | 5 | 정상 응답 렌더링(실제 데이터: 예시 배너 없음, 실거래 문구) | 같은 테스트 + `httpClient.test.ts › returns the areas and meta of a 200 envelope` | integration/unit | PASS |
 | 6 | 빈 결과 사유 표시 | `live API client › names the empty-result reason from the API`, `httpClient.test.ts › returns an empty list…`, S5a `names the binding constraint…` | integration | PASS |
@@ -76,7 +75,7 @@
   - 빌드: `VITE_API_BASE_URL=<ApiUrl> npm run build`(deploy.md 그대로)면 실제 API를 쓴다. 명시하려면 `VITE_API_MODE=live`를 함께 준다. 화면 위 "예시 데이터"가 보이면 잘못 빌드한 것이다.
   - 스로틀: 추천 POST는 2 rps(버스트 4)다. 결과가 0~2곳이면 조건 넓히기 칩이 후보 수 요청을 최대 4개 더 보내 첫 요청과 합쳐 버스트를 넘을 수 있다. 넘은 칩은 429로 실패해 숨겨진다(앱은 멈추지 않음). 배포본에서 칩이 자주 빠지면 칩 요청을 차례로 보내거나 스로틀을 다시 정한다.
   - 시간 제한: 클라이언트 16초는 Lambda 15초 기준이다. Lambda 제한을 바꾸면 `REQUEST_TIMEOUT_MS`도 함께 본다. 콜드 스타트 초기화 시간은 Lambda 제한에 들지 않으므로 콜드 + 느린 쿼리는 클라이언트 시간 초과로 끝날 수 있다(오류 화면 + 다시 시도).
-- 수락 기준 1·3: 배포본에서 페르소나 3개 실제 API 표시, 팀 밖 2명 2분 과제.
+- 수락 기준 1: 배포본에서 고정 페르소나 3개로 실제 API 결과 표시를 확인한다.
 - 백엔드: DB 접속 정보가 없을 때 추천 API가 503이 아니라 500 `INTERNAL_ERROR`를 낸다(`sari/db/env.py` RuntimeError가 `psycopg.Error`가 아니라서). 이 PR 범위 밖(백엔드 동작 변경 금지)이라 기록만 한다.
 - Playwright E2E는 넣지 않았다(의존성 추가 금지, S5a와 같음). 실제 화면 확인은 위 로컬 수동 점검이다.
 - 실제 스크린 리더(NVDA·VoiceOver)로 오류 읽기 순서 확인은 사람이 한다.

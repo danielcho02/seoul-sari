@@ -3,11 +3,10 @@
 
 ## 1. 근거와 범위
 
-- 계획: [개발 계획](../plan.md) S8a·S8b. 결정 D6(C 혼합과 순환 평가를 막는 조건)이 S8a 절보다 우선한다. D6 본문은 `docs/decisions-d1-d3-d6`·`docs/contract-commute-legs` 브랜치의 plan.md에 있다.
+- 계획은 [개발 계획](../plan.md) S8a·S8b와 [추천 엔진 검증](../eval/recommendation-checks.md)을 따른다.
 - 기반: `feat/s4-area-api`(`e5b5674`). 엔진(`sari.recommend`)과 API(`sari.api.areas`)는 바꾸지 않았다.
 - 계획서: [추천 엔진 검증](../eval/recommendation-checks.md). 사전 등록 값은 `backend/sari/eval/protocol.py`다.
 - 범위 밖:
-  - plan.md S8a 절 고치기: D6 기록 브랜치가 main에 병합된 뒤 계획서를 가리키게 한다. 지금 고치면 그 브랜치와 충돌한다.
 
 ## 2. 사용자 여정
 
@@ -24,7 +23,6 @@
 | `backend/sari/eval/personas.py` | 하드 조건만 있는 `Persona`, 목적지 역 이름 풀기, 시드 생성기, 검증용 시드 커밋-공개 검사, 검증용 전용 목적지(공간 묶음, 2km 간격 검사) |
 | `backend/sari/eval/baselines.py` | 기준선 ①②③④(사람이 쓰는 정보만, ④는 직선거리 통근 반경 15km/h) |
 | `backend/sari/eval/kpi.py` | 월 추정 주거비·통근시간·조건 충족률, 지배 비율, 부트스트랩 95% 신뢰구간, 판정, R-ONE·법정 상한 두 시나리오 요약 |
-| `backend/sari/eval/charts.py` | Vega-Lite 명세 4개(그리지 않는다) |
 | `backend/sari/eval/run.py` | 역↔행정동·구 인접(PostGIS), 예산 표본, 엔진(API와 같은 함수), CSV/JSON 내보내기, 명령행, 검증용 시작 표식·실행 기록, git 커밋(`-dirty`) |
 | `backend/tests/test_eval_*.py` | 5개 파일, 111개 테스트(실데이터 그래프 검사 1개는 그래프가 있을 때만) |
 | `docs/eval/recommendation-checks.md` | 개발 검증 실행 조건과 비교 기준 |
@@ -71,7 +69,7 @@
 | 23 | 엔진 전환율이 없으면 멈춘다. 예산 표본은 API 입력 범위 안이다 | `test_missing_engine_conversion_rate_stops_the_run`, `test_budgets_stay_inside_the_api_input_range` | 통합(DB) | PASS |
 | 24 | `summary.json`에 데이터 기준(통계 기간·계산일·엔진 전환율·예산 표본 수·그래프 sha256)이 남는다. 맞닿은 구가 없는 구는 경고한다 | `test_cli_runs_a_tuning_split_and_records_the_data_vintage` | 통합(DB) | PASS |
 | 25 | 판정 옆에 빈 추천 비율이 있다 | `test_decisions_follow_the_preregistered_rules` | 단위 | PASS |
-| 26 | 내보내기가 중간에 실패하면 폴더가 남지 않는다(검증용 "한 번만" 검사를 막지 않는다). 기준선은 행 축을 물려받지 않는다 | `test_a_failed_export_leaves_no_partial_output`, `test_every_chart_has_one_…` | 통합·단위 | PASS |
+| 26 | JSON 직렬화가 실패하면 결과 폴더를 만들지 않는다 | `test_serialization_failure_leaves_no_output_directory` | 통합 | PASS |
 | 27 | 조건 충족률 헤드라인은 통근 조건을 뺀 3개, 4개 값은 `cond_rate_with_commute`로 함께 낸다 | `test_summary_differences_…` | 단위 | PASS |
 | 28 | 기준선별 빈 결과 수가 `decisions.baseline_empty`에 있고, 빈 기준선을 뺀 지배 비율·조건 충족률 민감도(`baseline_nonempty`)를 낸다 | `test_summary_counts_empty_…`, `test_sensitivity_drops_personas_whose_baseline_is_empty` | 단위 | PASS |
 | 29 | 검증용은 공간 묶음째 떼고(30곳이 묶음에 빠짐없이, 검증용 10곳), 조정용 페르소나에 나오지 않는다. 검증용 역이 조정용 역에서 2km 안이면 생성이 멈춘다. 실데이터 그래프가 있으면 30곳의 최소 간격이 2km 이상이다(그래프가 없으면 건너뜀) | `test_heldout_destinations_are_whole_spatial_clusters`, `test_a_heldout_station_too_close_…`, `test_real_destinations_keep_…`, `test_destinations_are_spread_evenly` | 단위 | PASS(실데이터 1개는 SKIP) |

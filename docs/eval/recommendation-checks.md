@@ -8,7 +8,7 @@
 - `DATABASE_URL`, `SARI_COMMUTE_GRAPH`, `SARI_DONG_WALK`를 비교할 스냅샷에 맞춘다. 실행기는 DB를 읽기 전용으로 연다.
 - `backend/sari/eval/protocol.py`의 면적별 R-ONE 전환율·기준월, 한국은행 기준금리, 최대 통근시간 후보, 월 추정 주거비 허용 폭, 검증용 시드 해시를 채운다. 설정이 비어 있으면 실행기가 빠진 값을 알리고 중지한다.
 - 백엔드에서 `uv run python -m sari.eval.run --split tuning --seed 1 --out ../data/eval/tuning-1`을 실행한다.
-- 검증용 실행에는 `--split heldout`과 설정의 SHA-256에 맞는 시드를 사용한다. 시작 표식은 같은 시드의 동시 실행을 막고, 완료 기록은 재실행을 막는다. 계산에 실패했다면 결과 폴더가 없는 것을 확인한 뒤 해당 시작 표식을 지운다.
+- 검증용 실행에는 `--split heldout`과 설정의 SHA-256에 맞는 시드를 사용한다. 시작 표식이 같은 시드의 동시 실행을 막는다. 다른 클론에서도 재실행을 차단하려면 완료 기록 `docs/eval/heldout-runs.tsv`를 커밋하고 그 클론에 반영한다. 계산에 실패했다면 결과 폴더 상태와 완료 기록을 확인한 뒤 실패한 실행의 시작 표식을 정리한다.
 
 합성 DB 통합 검증은 `uv run pytest tests/test_eval_run.py`로 재현한다. PostGIS가 실행 중이어야 하며 `TEST_DATABASE_URL`은 테스트용 DB를 가리킨다.
 
@@ -23,4 +23,4 @@
 ## 출력
 
 - `personas.csv`에는 고정 입력, `outcomes.csv`에는 엔진과 여섯 기준선의 후보·비교값·빈 결과를 남긴다.
-- `summary.json`에는 데이터 조회 기간, 그래프·도보 파일 해시, 시드, 코드 커밋, 비교 결과와 판정을 남긴다.
+- `summary.json`에는 데이터 조회 기간, 그래프·도보 파일 해시, 시드, 코드 커밋, 비교 결과와 판정을 남긴다. DB 조회 기간과 계산일은 동일 DB 내용을 보장하지 않으므로 재실행에는 같은 DB 스냅샷을 사용한다.
