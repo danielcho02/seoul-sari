@@ -9,6 +9,7 @@ from sari.data.rone import load_rates
 from sari.data.snapshot import write_snapshot
 
 SOURCE = "rone-a_2024_00160"
+OTHER_SOURCE = "rone-a_2024_00161"
 COLLECTED = date(2026, 12, 1)
 
 
@@ -37,7 +38,7 @@ def _rows():
     ]
 
 
-def _snapshot(root, rows, *, total=None):
+def _snapshot(root, rows, *, total=None, source=SOURCE, collected=COLLECTED):
     raw = {
         "SttsApiTblData": [
             {
@@ -52,8 +53,8 @@ def _snapshot(root, rows, *, total=None):
 
     return write_snapshot(
         root,
-        SOURCE,
-        COLLECTED,
+        source,
+        collected,
         {"page_0001.json": json.dumps(raw, ensure_ascii=False).encode()},
         source_url="https://example.test",
         base_date="2026-09-30",
@@ -63,10 +64,9 @@ def _snapshot(root, rows, *, total=None):
 
 def _stored(conn):
     return conn.execute("""
-        SELECT month, size_band, rate_pct, snapshot
-        FROM conversion_rate
-        WHERE region = '서울'
-        ORDER BY month, size_band
+        SELECT source, month, size_band, rate_pct, collected
+        FROM rone_conversion_rate
+        ORDER BY source, month, size_band
     """).fetchall()
 
 
@@ -88,16 +88,46 @@ def test_rone_loads_seoul_rates_idempotently(migrated_db, tmp_path):
 
         before = _stored(conn)
 
-        assert load_rates(conn, folder) == 3
+        assert load_rates(conn, folder) == 0
         assert before == _stored(conn)
 
-    snapshot = f"raw/{SOURCE}/2026-12-01"
-
     assert before == [
-        (date(2026, 9, 1), "30to60", Decimal("4.56"), snapshot),
-        (date(2026, 9, 1), "gt60", Decimal("4.55"), snapshot),
-        (date(2026, 9, 1), "le30", Decimal("4.63"), snapshot),
+        (SOURCE, date(2026, 9, 1), "30to60", Decimal("4.56"), COLLECTED),
+        (SOURCE, date(2026, 9, 1), "gt60", Decimal("4.55"), COLLECTED),
+        (SOURCE, date(2026, 9, 1), "le30", Decimal("4.63"), COLLECTED),
     ]
+
+
+def test_rone_keeps_sources_and_newer_revisions_separate_from_published_rates(
+    migrated_db, tmp_path
+):
+    current = _snapshot(tmp_path, _rows())
+    old_rows = _rows()
+    old_rows[0]["DTA_VAL"] = "4.11"
+    old = _snapshot(tmp_path, old_rows, collected=date(2026, 11, 30))
+    other_rows = [dict(row, STATBL_ID="A_2024_00161", DTA_VAL="7.35") for row in _rows()]
+    other = _snapshot(tmp_path, other_rows, source=OTHER_SOURCE)
+
+    with psycopg.connect(migrated_db) as conn:
+        conn.execute("""
+            INSERT INTO conversion_rate (month, size_band, rate_pct, snapshot)
+            VALUES ('2026-09-01', 'le30', 5.10, 'approved')
+        """)
+        conn.execute("SET LOCAL ROLE sari_write")
+        assert load_rates(conn, current) == 3
+        assert load_rates(conn, other) == 3
+        assert load_rates(conn, old) == 0
+
+        assert conn.execute("""
+            SELECT source, rate_pct, collected FROM rone_conversion_rate
+            WHERE size_band = 'le30' ORDER BY source
+        """).fetchall() == [
+            (SOURCE, Decimal("4.63"), COLLECTED),
+            (OTHER_SOURCE, Decimal("7.35"), COLLECTED),
+        ]
+        assert conn.execute("SELECT rate_pct, snapshot FROM conversion_rate").fetchall() == [
+            (Decimal("5.10"), "approved"),
+        ]
 
 
 @pytest.mark.parametrize(

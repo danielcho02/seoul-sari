@@ -7,7 +7,6 @@ from dataclasses import replace
 import psycopg
 import pytest
 
-from sari.data.adm_dong import LoadHeldError
 from sari.data.safety import (
     BELL_SOURCE,
     CCTV_PURPOSES,
@@ -364,7 +363,7 @@ def test_safety_replacement_idempotent(migrated_db):
     assert row == (1, 1, first[1])
 
 
-def test_safety_high_water_guard(migrated_db):
+def test_safety_replacement_records_post_merge_physical_count(migrated_db):
     facility = fixture_facility()
 
     located = [
@@ -376,36 +375,26 @@ def test_safety_high_water_guard(migrated_db):
     ]
 
     with psycopg.connect(migrated_db) as conn:
-        original = _replace_safety_kind(
+        _replace_safety_kind(
             conn,
             CCTV_SOURCE,
             located,
             "original",
         )
 
-        with pytest.raises(LoadHeldError):
-            with conn.transaction():
-                _replace_safety_kind(
-                    conn,
-                    CCTV_SOURCE,
-                    located[:1],
-                    "reduced",
-                )
+        count, checksum = _replace_safety_kind(conn, CCTV_SOURCE, located[:1], "reduced")
 
         row = conn.execute(
             """
-            SELECT row_count, checksum, snapshot
+            SELECT row_count, max_row_count, checksum, snapshot
             FROM load_unit
             WHERE source = %s AND unit = 'cctv'
             """,
             (CCTV_SOURCE,),
         ).fetchone()
 
-    assert row == (
-        10,
-        original[1],
-        "original",
-    )
+    assert count == 1
+    assert row == (1, 10, checksum, "reduced")
 
 
 def test_integrated_facility_confirmed(migrated_db):

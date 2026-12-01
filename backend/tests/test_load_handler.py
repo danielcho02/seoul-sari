@@ -153,6 +153,7 @@ def test_dispatch_table_maps_each_source_to_its_loader():
         "hira-hospital": amenity.load_hira,
         "hira-pharmacy": amenity.load_hira,
         "rone-a_2024_00160": rone.load_rates,
+        "rone-a_2024_00161": rone.load_rates,
     }
 
 
@@ -1143,6 +1144,8 @@ def _make_safety_objects(
     *,
     version="A",
     camera_count="3",
+    cctv_per_gu=None,
+    integrated_districts=0,
 ):
     """가상의 API 원본과 승인 스냅샷을 S3 객체로 구성한다."""
 
@@ -1161,7 +1164,9 @@ def _make_safety_objects(
             ids = [1]
 
             if source == safety.CCTV_SOURCE:
-                if i == 1:
+                if cctv_per_gu is not None:
+                    ids = list(range(1, cctv_per_gu + 1))
+                elif i == 1:
                     ids = [1, 2, 4] if version == "A" else [1, 3, 4]
 
                 elif i == 2:
@@ -1250,9 +1255,18 @@ def _make_safety_objects(
             ),
         }
 
+    integrated = []
+    for district in sorted(safety.DISTRICT_CODES)[:integrated_districts]:
+        source_id = json.dumps(
+            [district, f"테스트기관-{district}", f"{district}-1"],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        integrated.append(dict(cctv_id=source_id, bell_id=source_id, evidence="synthetic match"))
+
     approval = {
         "sources": approvals,
-        "integrated_facilities": [],
+        "integrated_facilities": integrated,
         "reviewed_districts": {},
     }
 
@@ -1572,7 +1586,102 @@ def _safety_database_state(conn):
         """,
             safety.SOURCES,
         ).fetchall(),
+        conn.execute("SELECT * FROM safety_release ORDER BY collected").fetchall(),
     )
+
+
+@pytest.mark.parametrize("integrated_districts", [13, 25])
+def test_safety_coverage_uses_pre_merge_counts(
+    migrated_db, tmp_path, work, monkeypatch, integrated_districts
+):
+    monkeypatch.setenv("DATABASE_URL", _safety_loader_dsn(migrated_db))
+    objects, key = _make_safety_objects(
+        tmp_path, cctv_per_gu=1, integrated_districts=integrated_districts
+    )
+
+    result = load_object(FakeS3(objects), BUCKET, key, tmp_dir=work)
+
+    assert result["cctv_count"] == 25 - integrated_districts
+    assert result["bell_count"] == 25
+    assert result["null_dongs"] == []
+    with psycopg.connect(migrated_db) as conn:
+        assert conn.execute("""
+            SELECT cctv_count_before_merge, bell_count_before_merge FROM safety_release
+        """).fetchone() == (25, 25)
+        assert conn.execute(
+            "SELECT facility_counts FROM dong_safety_score WHERE adm_cd10 = %s",
+            (f"{SAFETY_GU_CODES[0]}00100",),
+        ).fetchone()[0] == {"cctv": 0, "bell": 1}
+
+
+def test_safety_drop_guard_uses_pre_merge_counts(migrated_db, tmp_path, work, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", _safety_loader_dsn(migrated_db))
+    original, original_key = _make_safety_objects(
+        tmp_path / "original", cctv_per_gu=3, integrated_districts=25
+    )
+    first = load_object(FakeS3(original), BUCKET, original_key, tmp_dir=work)
+    assert first["cctv_count"] == 50  # 병합 전 75개
+    with psycopg.connect(migrated_db) as conn:
+        before = _safety_database_state(conn)
+
+    updated, updated_key = _make_safety_objects(
+        tmp_path / "updated", collected=date(2026, 12, 1), cctv_per_gu=1
+    )
+    with pytest.raises(LoadHeldError, match="cctv 75 → 25"):
+        load_object(FakeS3(updated), BUCKET, updated_key, tmp_dir=work)
+
+    with psycopg.connect(migrated_db) as conn:
+        assert _safety_database_state(conn) == before
+
+
+def test_safety_rejects_older_release_with_same_raw_snapshots(
+    migrated_db, tmp_path, work, monkeypatch
+):
+    monkeypatch.setenv("DATABASE_URL", _safety_loader_dsn(migrated_db))
+    objects, original_key = _make_safety_objects(tmp_path / "original")
+    load_object(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
+
+    files = _safety_snapshot_files(objects, safety.RELEASE_SOURCE)
+    approval = json.loads(files["approval.json"])
+    gu = SAFETY_GU_CODES[0]
+    approval["reviewed_districts"][gu] = ["unknown", "synthetic coverage review"]
+    files["approval.json"] = json.dumps(approval).encode()
+    newer_day = date(2026, 12, 1)
+    newer_folder = write_snapshot(
+        tmp_path / "updated",
+        safety.RELEASE_SOURCE,
+        newer_day,
+        files,
+        source_url="https://example.test",
+        base_date=newer_day.isoformat(),
+        row_count=1,
+    )
+    objects.update(_objects(newer_folder))
+    newer_key = f"raw/{safety.RELEASE_SOURCE}/{newer_day}/manifest.json"
+    load_object(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
+
+    with psycopg.connect(migrated_db) as conn:
+        before = _safety_database_state(conn)
+        counts, version = conn.execute(
+            "SELECT facility_counts, inputs_version FROM dong_safety_score WHERE adm_cd10 = %s",
+            (f"{gu}00100",),
+        ).fetchone()
+    assert counts == {"cctv": None, "bell": 1}
+    assert f"release={newer_key}:{hashlib.sha256(objects[newer_key]).hexdigest()}" in version
+
+    with pytest.raises(ValueError, match="이전 안심 승인본"):
+        load_object(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
+
+    approval["reviewed_districts"][gu] = ["keep", "changed same-day review"]
+    files["approval.json"] = json.dumps(approval).encode()
+    _rewrite_safety_snapshot(
+        tmp_path / "same-day", objects, safety.RELEASE_SOURCE, files, collected=newer_day
+    )
+    with pytest.raises(ValueError, match="같은 수집일의 안심 승인본"):
+        load_object(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
+
+    with psycopg.connect(migrated_db) as conn:
+        assert _safety_database_state(conn) == before
 
 
 def test_safety_release_preserves_previous_data_on_failure(
@@ -1752,7 +1861,7 @@ def test_hira_snapshot_loads_as_loader_role(
 
         unit_before = conn.execute(
             """
-            SELECT unit, row_count, checksum
+            SELECT unit, row_count, checksum, snapshot
             FROM load_unit
             WHERE source = %s
         """,
@@ -1772,6 +1881,24 @@ def test_hira_snapshot_loads_as_loader_role(
 
     assert first == second
 
+    older_day = date(2026, 11, 30)
+    older_folder = write_snapshot(
+        tmp_path,
+        source,
+        older_day,
+        {"page_0001.xml": _hira_xml([dict(rows[0], ykiho="older-hira")])},
+        source_url="https://example.test",
+        base_date=older_day.isoformat(),
+        row_count=1,
+    )
+    with pytest.raises(ValueError, match="마지막 적재보다 이전 스냅샷"):
+        load_object(
+            FakeS3(_objects(older_folder)),
+            BUCKET,
+            f"raw/{source}/{older_day}/manifest.json",
+            tmp_dir=work,
+        )
+
     with psycopg.connect(migrated_db) as conn:
         after = conn.execute(
             """
@@ -1785,7 +1912,7 @@ def test_hira_snapshot_loads_as_loader_role(
 
         unit_after = conn.execute(
             """
-            SELECT unit, row_count, checksum
+            SELECT unit, row_count, checksum, snapshot
             FROM load_unit
             WHERE source = %s
         """,
@@ -1844,16 +1971,21 @@ def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source):
     assert list(work.iterdir()) == []
 
 
-@pytest.mark.parametrize("bad_walk", [False, True])
-def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, bad_walk):
+@pytest.mark.parametrize("case", ["success", "stale_walk", "scores_failed"])
+def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, case):
     from sari import scores
     from sari.commute import build
     from sari.commute.graph import load_graph
     from tests.test_scores import C, _seed
 
+    seed_published_scores = """
+        INSERT INTO dong_safety_score (adm_cd10, safety_score, facility_counts, inputs_version)
+        SELECT adm_cd10, 100, '{"cctv": 1, "bell": 1}'::jsonb, 'approved' FROM adm_dong
+    """
     with psycopg.connect(migrated_db) as conn:
         _seed(conn)
         conn.execute("UPDATE amenity SET source = 'sbiz_store'")
+        conn.execute(seed_published_scores)
 
         before = build.rep_points(conn)
         proposal = scores.propose_rep_points(conn, [C])[0]
@@ -1862,7 +1994,7 @@ def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, bad
 
     expected = dict(before)
     expected[C] = (
-        proposal.lat + (0.001 if bad_walk else 0),
+        proposal.lat + (0.001 if case == "stale_walk" else 0),
         proposal.lon,
     )
 
@@ -1923,21 +2055,29 @@ def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, bad
 
     compute = scores.compute_dong_scores
 
+    def recompute(conn, stations, version):
+        if case == "scores_failed":
+            assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 0
+            raise RuntimeError("synthetic access score failure")
+        return compute(conn, stations, version, expected_dongs=3)
+
     monkeypatch.setattr(
         scores,
         "compute_dong_scores",
-        lambda conn, stations, version: compute(conn, stations, version, expected_dongs=3),
+        recompute,
     )
 
     event = {"action": "refresh_dong_scores"}
 
-    if bad_walk:
-        with pytest.raises(build.StaleDongWalkError):
+    if case != "success":
+        expected_error = build.StaleDongWalkError if case == "stale_walk" else RuntimeError
+        with pytest.raises(expected_error):
             load_handler.handler(event, None)
 
         with psycopg.connect(migrated_db) as conn:
             assert build.rep_points(conn) == before
             assert conn.execute("SELECT count(*) FROM dong_score").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 3
         return
 
     result = load_handler.handler(event, None)
@@ -1951,12 +2091,16 @@ def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, bad
     with psycopg.connect(migrated_db) as conn:
         assert build.rep_points(conn)[C] == pytest.approx(expected[C])
         assert conn.execute("SELECT count(*) FROM dong_score").fetchone()[0] == 3
+        assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 0
+        conn.execute(seed_published_scores)
 
     second = load_handler.handler(event, None)
 
     assert second["status"] == "refreshed"
     assert second["moved_dongs"] == []
     assert second["dongs"] == 3
+    with psycopg.connect(migrated_db) as conn:
+        assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 3
 
 
 def test_refresh_dong_scores_rejects_extra_fields():

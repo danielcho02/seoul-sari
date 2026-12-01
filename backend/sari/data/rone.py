@@ -1,4 +1,4 @@
-"""R-ONE 서울 규모별 전월세전환율 스냅샷 적재."""
+"""R-ONE 서울 규모별 전월세전환율을 통계표별 후보로 적재한다."""
 
 import argparse
 import json
@@ -24,6 +24,7 @@ SIZE_BANDS = {
 
 
 def load_rates(conn: psycopg.Connection, folder: Path) -> int:
+    """운영 전환율은 건드리지 않고 신규 또는 갱신된 후보 건수를 반환한다."""
     manifest, files = read_snapshot(folder)
     source = manifest["source"]
 
@@ -31,6 +32,7 @@ def load_rates(conn: psycopg.Connection, folder: Path) -> int:
         raise ValueError("지원하지 않는 R-ONE 통계표")
 
     table = TABLES[source]
+    collected = date.fromisoformat(manifest["collected"])
     rates = {}
     total = 0
     totals = set()
@@ -93,23 +95,24 @@ def load_rates(conn: psycopg.Connection, folder: Path) -> int:
         if any((month, band) not in rates for band in SIZE_BANDS.values()):
             raise ValueError(f"규모별 전환율 누락: {month}")
 
-    snapshot = "/".join(folder.resolve().parts[-3:])
-
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO conversion_rate
-                (region, month, size_band, rate_pct, snapshot)
-            VALUES ('서울', %s, %s, %s, %s)
-            ON CONFLICT (region, month, size_band)
+            INSERT INTO rone_conversion_rate
+                (source, month, size_band, rate_pct, collected)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (source, month, size_band)
             DO UPDATE SET
                 rate_pct = EXCLUDED.rate_pct,
-                snapshot = EXCLUDED.snapshot
+                collected = EXCLUDED.collected
+            WHERE EXCLUDED.collected > rone_conversion_rate.collected
             """,
-            [(month, band, rate, snapshot) for (month, band), rate in sorted(rates.items())],
+            [
+                (source, month, band, rate, collected)
+                for (month, band), rate in sorted(rates.items())
+            ],
         )
-
-    return len(rates)
+        return cur.rowcount
 
 
 def main() -> None:
@@ -120,7 +123,7 @@ def main() -> None:
     with psycopg.connect(database_url()) as conn:
         count = load_rates(conn, args.snapshot)
 
-    print("Loaded conversion rates:", count)
+    print("Staged conversion rates:", count)
 
 
 if __name__ == "__main__":

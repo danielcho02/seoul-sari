@@ -905,37 +905,11 @@ def _replace_safety_kind(
 
     facilities = [facility for facility, _ in located]
 
-    if not facilities:
-        raise ValueError(f"{source}: 적재할 시설이 없다")
-
     if any(f.source != source or f.kind != kind for f in facilities):
         raise ValueError("시설 출처 또는 종류 불일치")
 
     if len({f.source_id for f in facilities}) != len(facilities):
         raise ValueError("중복 시설 ID")
-
-    conn.execute(
-        "SELECT pg_advisory_xact_lock(hashtext(%s))",
-        ("safety",),
-    )
-
-    previous = dict(
-        conn.execute(
-            """
-        SELECT unit, greatest(row_count, max_row_count)
-        FROM load_unit
-        WHERE source = %s
-        """,
-            (source,),
-        ).fetchall()
-    )
-
-    incoming = {kind: len(facilities)}
-
-    plan = plan_unit_replacements(previous, incoming)
-
-    if plan.held:
-        raise LoadHeldError(f"{source}: 시설 수 급감 {previous.get(kind, 0)} → {len(facilities)}")
 
     conn.execute(
         """
@@ -1222,11 +1196,24 @@ def prepare_safety_source(
 # ── 검증 승인 후 통합 적재 ─────────────────────────
 
 
+@dataclass(frozen=True)
+class SafetyRelease:
+    collected: date
+    manifest_key: str
+    manifest_sha256: str
+
+
+def lock_publication(conn: psycopg.Connection) -> None:
+    """안심 점수 발행과 행정동 대표점 갱신에 같은 잠금을 사용한다."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("safety",))
+
+
 def _publish_safety_pair(
     conn: psycopg.Connection,
     cctv: PreparedSafety,
     bells: PreparedSafety,
     *,
+    release: SafetyRelease,
     confirmed: list[IntegratedFacilityEvidence],
     reviewed_districts: Mapping[str, tuple[str, str]],
 ) -> dict[str, Any]:
@@ -1240,11 +1227,7 @@ def _publish_safety_pair(
         raise ValueError("시설 출처 불일치")
 
     with conn.transaction():
-        conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            ("safety",),
-        )
-
+        coverage = district_distribution(conn, cctv.facilities + bells.facilities)
         kept_cctv, integrated = merge_integrated_facilities(
             conn,
             cctv.facilities,
@@ -1257,7 +1240,7 @@ def _publish_safety_pair(
             kept_cctv + bells.facilities,
         )
 
-        flagged = {gu for gu, values in distribution.items() if values["flagged"]}
+        flagged = {gu for gu, values in coverage.items() if values["flagged"]}
 
         if flagged - set(reviewed_districts):
             raise ValueError(
@@ -1270,7 +1253,7 @@ def _publish_safety_pair(
         }
 
         for gu, (decision, reason) in reviewed_districts.items():
-            if gu not in distribution:
+            if gu not in coverage:
                 raise ValueError(f"알 수 없는 자치구: {gu}")
 
             if decision not in ("keep", "unknown"):
@@ -1287,7 +1270,7 @@ def _publish_safety_pair(
                 "cctv": values["cctv"],
                 "bell": values["bell"],
             }
-            for gu, values in distribution.items()
+            for gu, values in coverage.items()
         }
 
         missing = insufficient_districts(district_counts)
@@ -1310,6 +1293,7 @@ def _publish_safety_pair(
         )
 
         inputs_version = (
+            f"release={release.manifest_key}:{release.manifest_sha256};"
             f"cctv={cctv.snapshot}:{cctv_checksum};bell={bells.snapshot}:{bell_checksum}"
         )
 
@@ -1330,6 +1314,7 @@ def _publish_safety_pair(
             "missing_districts": {kind: sorted(districts) for kind, districts in missing.items()},
             "integrated_facilities": integrated,
             "district_distribution": distribution,
+            "district_distribution_before_merge": coverage,
             "inputs_version": inputs_version,
         }
 
@@ -1516,6 +1501,7 @@ def load_approved_pair(
     bell_folder: Path,
     approval: Mapping[str, Any],
     *,
+    release: SafetyRelease,
     reference_files: Mapping[str, bytes],
 ) -> dict[str, Any]:
     """승인 자료를 대조한 뒤 두 원천과 점수를 함께 적재한다."""
@@ -1553,10 +1539,25 @@ def load_approved_pair(
     }
 
     with conn.transaction():
-        conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            ("safety",),
-        )
+        lock_publication(conn)
+        previous_release = conn.execute("""
+            SELECT collected, manifest_key, manifest_sha256,
+                   cctv_count_before_merge, bell_count_before_merge
+            FROM safety_release
+            ORDER BY collected DESC LIMIT 1
+        """).fetchone()
+        previous_counts: dict[str, int] = {}
+        if previous_release is not None:
+            previous_day, previous_key, previous_hash, previous_cctv, previous_bell = (
+                previous_release
+            )
+            if release.collected < previous_day:
+                raise ValueError("이전 안심 승인본으로 되돌릴 수 없다")
+            if release.collected == previous_day and (
+                release.manifest_key != previous_key or release.manifest_sha256 != previous_hash
+            ):
+                raise ValueError("같은 수집일의 안심 승인본 내용이 달라졌다")
+            previous_counts = {"cctv": previous_cctv, "bell": previous_bell}
 
         cctv = prepare_safety_source(
             conn,
@@ -1589,11 +1590,39 @@ def load_approved_pair(
 
                 if new_date < old_date:
                     raise ValueError("이전 원천으로 되돌릴 수 없다")
+                if previous_release is None and new_date != old_date:
+                    raise ValueError("기존 안심 승인본을 재적재해 병합 전 개소 수를 먼저 기록한다")
 
-        return _publish_safety_pair(
+        incoming = {"cctv": len(cctv.facilities), "bell": len(bells.facilities)}
+        held = plan_unit_replacements(previous_counts, incoming).held
+        if held:
+            detail = ", ".join(
+                f"{kind} {previous_counts[kind]} → {incoming[kind]}" for kind in held
+            )
+            raise LoadHeldError(f"안전시설 수 급감(교차 원천 병합 전): {detail}")
+
+        result = _publish_safety_pair(
             conn,
             cctv,
             bells,
+            release=release,
             confirmed=confirmed,
             reviewed_districts=reviewed_districts,
         )
+        conn.execute(
+            """
+            INSERT INTO safety_release
+                (collected, manifest_key, manifest_sha256,
+                 cctv_count_before_merge, bell_count_before_merge)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (collected) DO NOTHING
+            """,
+            (
+                release.collected,
+                release.manifest_key,
+                release.manifest_sha256,
+                incoming["cctv"],
+                incoming["bell"],
+            ),
+        )
+        return result
