@@ -130,12 +130,10 @@ def test_build_prepares_source_before_sam(monkeypatch, function):
     assert calls[1][:2] == ["fake-sam", "build"]
     assert "--no-cached" in calls[1]
 
+    assert ("--common-only" in calls[0]) == (function in {"MigrateFunction", "CollectFunction"})
     if function:
-        assert "--common-only" in calls[0]
         assert function in calls[1]
         assert "--build-dir" in calls[1]
-    else:
-        assert "--common-only" not in calls[0]
 
 
 def test_build_stops_when_preparation_fails(monkeypatch):

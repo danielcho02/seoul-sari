@@ -314,41 +314,42 @@ SAM 빌드에는 원본 데이터, 인증 정보 및 로컬 검증 산출물이
 포함되지 않아야 한다. 다만 8장에서 설명하는 통근 가공 JSON
 두 개는 Lambda 실행에 필요하므로 포함한다.
 
-`.lambda-src/api/` 및 `.aws-sam/build/ApiFunction/`에서
+`.lambda-src/api/`와 SAM의 ApiFunction·LoadFunction 빌드 결과에서
 `data/derived/commute_graph_v1.json`과
 `data/derived/dong_station_walk_v1.json`의 포함 여부와
 원본 파일 대비 SHA-256 일치 여부를 확인한다.
 
-`.lambda-src/common/` 및 MigrateFunction, LoadFunction,
-CollectFunction의 빌드 결과물에는 위 두 파일이 포함되지 않아야 한다.
+`.lambda-src/common/`과 MigrateFunction·CollectFunction의 빌드 결과에는
+위 두 파일이 포함되지 않아야 한다.
 `data/raw/`, 원천 CSV·XLSX, `.env`, 로컬 가상환경은 포함하지 않는다.
 
 
 ## 8. 통근 데이터 Lambda 패키징
 
-추천 API에서 사용하는 통근 데이터는 로컬에서 생성한 다음 두 파일이다.
+추천 API와 LoadFunction의 `refresh_dong_scores` 명령이 사용하는 통근 데이터는
+로컬에서 생성한 다음 두 파일이다.
 
 - `backend/data/derived/commute_graph_v1.json`
 - `backend/data/derived/dong_station_walk_v1.json`
 
 `infra/prepare_lambda_source.py`는 백엔드 코드와 requirements.txt를
-API용 패키지와 공통 패키지로 분리한다.
+통근 데이터가 필요한 Lambda용 패키지와 공통 패키지로 분리한다.
 
 | 패키지 경로 | 대상 Lambda | 통근 데이터 |
 |---|---|---|
-| `.lambda-src/api/` | ApiFunction | 포함 |
-| `.lambda-src/common/` | MigrateFunction, LoadFunction, CollectFunction | 미포함 |
+| `.lambda-src/api/` | ApiFunction, LoadFunction | 포함 |
+| `.lambda-src/common/` | MigrateFunction, CollectFunction | 미포함 |
 
-API용 통근 데이터는 `.lambda-src/api/data/derived/`에 복사한다.
+통근 데이터는 `.lambda-src/api/data/derived/`에 복사한다.
 복사 전 통근 그래프의 SHA-256과 도보 데이터에 기록된 그래프
 SHA-256의 일치 여부를 검사하며, 복사 후 원본과 패키지 파일의
 동일성을 검사한다.
 
 전체 빌드는 저장소 루트에서 `python infra/build_lambda.py`로 실행한다.
 
-통근 데이터 없이 공통 Lambda를 개별 빌드하려면
-`python infra/build_lambda.py --common-function MigrateFunction`과
-같이 대상 Lambda의 논리 ID를 지정한다.
+개별 빌드는 `python infra/build_lambda.py --common-function MigrateFunction`과
+같이 대상 Lambda의 논리 ID를 지정한다. MigrateFunction과 CollectFunction은
+통근 데이터 없이 빌드할 수 있다. LoadFunction은 개별 빌드에도 두 파일이 필요하다.
 
 개별 빌드 결과물은 `infra/.aws-sam/partial/`에 별도로 저장하며
 전체 스택 배포에는 사용하지 않는다.
@@ -473,9 +474,9 @@ manifest의 base_date는 원본에 포함된 가장 최근 기준일인
 
 - 그래프 생성 종료 코드 0, failures 및 gaps 없음.
 - 두 가공 파일의 그래프 SHA256 및 행정동 대표점 일치.
-- API용 패키지 및 ApiFunction 빌드 결과물에 통근 가공 JSON 두 개 포함.
+- ApiFunction·LoadFunction 빌드 결과에 통근 가공 JSON 두 개 포함.
 - 두 JSON 파일의 SHA-256이 로컬 원본과 일치.
-- MigrateFunction, LoadFunction, CollectFunction의 빌드 결과물에는 통근 가공 JSON 미포함.
+- MigrateFunction·CollectFunction 빌드 결과에는 통근 가공 JSON 미포함.
 - 원천 데이터 및 인증 정보 미포함.
 - 배포된 추천 API에서 COMMUTE_DATA_UNAVAILABLE 오류가 발생하지 않는지 확인.
 

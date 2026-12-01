@@ -281,7 +281,7 @@ Resources:
   LoadFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: .lambda-src/common
+      CodeUri: .lambda-src/api
       Handler: sari.jobs.load_handler.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       MemorySize: !Ref LoaderMemorySize
