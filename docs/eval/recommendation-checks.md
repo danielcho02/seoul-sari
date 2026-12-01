@@ -5,10 +5,12 @@
 ## 실행
 
 - 백엔드에서 `uv sync --locked --group model`을 실행한다.
-- `DATABASE_URL`, `SARI_COMMUTE_GRAPH`, `SARI_DONG_WALK`를 비교할 스냅샷에 맞춘다. 통근 경로의 기본값은 추천 API와 같다. 실행기는 읽기 전용 `REPEATABLE READ` 트랜잭션에서 DB 조회 시점을 고정한다.
+- `DATABASE_URL`, `SARI_COMMUTE_GRAPH`, `SARI_DONG_WALK`를 비교할 스냅샷에 맞춘다. 통근 경로의 기본값은 추천 API와 같다. 조정용과 기준 검증에 같은 DB 스냅샷과 통근 파일을 사용한다. 복원에 사용한 DB 덤프의 SHA-256을 확인한 뒤 두 명령에 `--db-snapshot-sha256`으로 전달한다. 실행기는 기록할 해시의 형식을 확인하며, 덤프의 무결성은 복원 전에 확인한다. 실행기는 읽기 전용 `REPEATABLE READ` 트랜잭션에서 DB 조회 시점을 고정한다.
 - `backend/sari/eval/protocol.py`의 면적별 R-ONE 전환율·기준월, 한국은행 기준금리, 최대 통근시간 후보, 월 추정 주거비 허용 폭, 검증용 시드 해시를 채운 뒤 설정을 커밋한다. 검증 시드는 `2**40` 이상으로 고르고, 10진수 문자열의 SHA-256을 소문자 16진수 64자로 기록한다. 설정이 비어 있으면 실행기가 빠진 값을 알리고 중지한다.
-- 백엔드에서 `uv run python -m sari.eval.run --split tuning --seed 1 --out ../data/derived/eval/tuning-1`을 실행한다.
-- 기준 검증은 `git worktree add --detach <작업트리경로> <전체커밋SHA>`로 만든 전용 작업 트리에서 실행한다. 실행 중에는 그 작업 트리의 코드와 HEAD를 바꾸지 않는다. 이 작업 트리의 백엔드에서 `uv run python -m sari.eval.run --split heldout --seed <검증시드> --commit <전체커밋SHA> --out ../data/derived/eval/heldout`을 실행한다. 시작과 결과 저장 전에 커밋과 추적 파일을 확인한다. 두 분할 모두 매 실행에 새 출력 폴더를 사용한다.
+- 기준금리는 2026-12-01 조회 기준 3.25%이며 적용 시작일은 2026-11-26이다. 첫 실행의 기준일에 유효한 금리인지 다시 확인한다. [한국은행 기준금리 추이](https://www.bok.or.kr/portal/singl/baseRate/list.do?menuNo=200643)
+- 전환율은 #11 원본에서 서울·주거 유형·기준월·통계표 ID를 확인하고, 평가 면적 구간과 원본 구간의 30~33㎡ 차이를 해결한 뒤 채운다. 엔진이 읽는 DB의 세 구간 전환율과 기준월도 확인한다. [연립·다세대 규모별 통계표](https://www.reb.or.kr/r-one/portal/stat/easyStatPage/A_2024_00160.do) · [단독주택 규모별 통계표](https://www.reb.or.kr/r-one/portal/stat/easyStatPage/A_2024_00161.do)
+- 백엔드에서 `uv run python -m sari.eval.run --split tuning --seed 1 --db-snapshot-sha256 <DB덤프SHA256> --out ../data/derived/eval/tuning-1`을 실행한다.
+- 기준 검증은 `git worktree add --detach <작업트리경로> <전체커밋SHA>`로 만든 전용 작업 트리에서 실행한다. 실행 중에는 그 작업 트리의 코드와 HEAD를 바꾸지 않는다. 이 작업 트리의 백엔드에서 `uv run python -m sari.eval.run --split heldout --seed <검증시드> --commit <전체커밋SHA> --db-snapshot-sha256 <DB덤프SHA256> --out ../data/derived/eval/heldout`을 실행한다. 시작과 결과 저장 전에 커밋과 추적 파일을 확인한다. 두 분할 모두 매 실행에 새 출력 폴더를 사용한다.
 - 최초 기준 검증은 한 클론을 지정해 수행한다. 그 클론에 연결된 모든 작업 트리는 Git 공용 디렉터리의 시드별 시작 표식을 공유한다. `docs/eval/heldout-runs.tsv`를 개발 브랜치에 옮겨 커밋하면 완료 기록을 다른 클론에도 배포할 수 있다. TSV에는 로컬 절대 경로 대신 결과 폴더 이름을 남긴다.
 - 재현은 완료 기록에 적힌 실행 커밋의 별도 작업 트리에서 같은 시드·DB·통근 스냅샷과 새 출력 폴더로 실행한다. 기준 검증 명령에 `--reproduce-from <완료TSV경로>`를 추가한다. 완료 TSV의 시드 해시와 커밋을 확인한 뒤 재현하고, 기존 완료 기록은 그대로 둔다.
 
@@ -35,4 +37,5 @@
 ## 출력
 
 - `personas.csv`에는 고정 입력, `outcomes.csv`에는 엔진과 여섯 기준선의 후보·비교값·빈 결과를 남긴다.
-- `summary.json`에는 데이터 조회 기간, 계산에 사용한 그래프·도보 파일 바이트의 SHA-256, 시드, 코드 커밋, 비교 결과와 판정을 남긴다. DB 조회 기간과 계산일은 데이터의 내용을 식별하는 지문이 아니므로 재실행에는 같은 DB 스냅샷을 사용한다.
+- 두 CSV와 `summary.json`의 `data`에는 계산에 사용한 그래프·도보 파일의 SHA-256과 전달받은 DB 덤프 SHA-256을 남긴다. CSV의 빈 추천 행에도 같은 해시가 들어간다. 합성 실행처럼 DB 해시를 전달하지 않으면 CSV는 해당 칸이 비고 JSON에는 해당 키가 생략된다.
+- `summary.json`에는 DB 조회 기간과 계산일, 시드, 코드 커밋, 비교 결과와 판정을 함께 남긴다. 재실행에는 같은 덤프에서 복원한 DB 스냅샷과 같은 통근 파일을 사용하고 두 실행의 해시를 대조한다.
