@@ -142,7 +142,7 @@ DB 비밀번호, 서울 열린데이터 API 키, CloudFront 사용 여부, 수�
 
 - 저장소 루트에서 `python infra/build_lambda.py`로 전체 패키지를 새로 빌드한다.
 - 배포 전에 현재 스택 상태와 파라미터 이름을 확인한다.
-- `sam deploy --no-execute-changeset`으로 변경 세트를 먼저 생성한다.
+- `infra` 폴더에서 `sam deploy --no-execute-changeset`으로 변경 세트를 먼저 생성한다.
 - 변경 세트의 리소스 변경 내용과 파라미터 변경 여부를 확인한다.
 - 기존 파라미터를 유지하는 갱신이면 CloudFormation 변경 세트에서
   기존 파라미터에 `UsePreviousValue=true`를 명시한다.
@@ -337,7 +337,8 @@ RDS의 정제된 계약 행 수와 반드시 같아야 하는 값은 아니다.
 
 ### 심평원 병원·약국 적재
 
-서울 전체를 조회한 페이지 세트를 병원과 약국 각각 하나의 스냅샷으로 올린다.
+전국 또는 서울 전체를 조회한 페이지 세트를 병원과 약국 각각 하나의 스냅샷으로 올린다.
+유효한 서울 외 시설은 서울 집계와 정제 오류율에서 제외한다.
 페이지 번호와 시설 ID를 확인하고, 서울 25개 구마다 유효한 시설이 있는
 스냅샷만 기존 생활시설 집계를 대체한다. 일부 구만 수집한 스냅샷은
 적재에 실패한다. 같은 수집일의 이전 배포본으로 다시 확인하려면 원본
@@ -522,7 +523,7 @@ cd backend
 uv sync --locked
 uv run --locked python -m sari.commute.snapshot restore "data/$snap"
 if ($LASTEXITCODE -ne 0) { throw "통근 스냅샷 복구 실패" }
-uv run --locked python -m sari.commute.snapshot verify
+uv run --locked python -m sari.commute.snapshot --root data verify
 if ($LASTEXITCODE -ne 0) { throw "배포 대상 DB의 대표점 검증 실패" }
 cd ..
 ```
@@ -530,6 +531,9 @@ cd ..
 복구 시 manifest에 기록된 파일 해시와 그래프·도보 데이터의
 해시 관계를 확인한다. 기존 운영 파일의 내용이 다르면
 덮어쓰지 않고 실패한다.
+
+`verify`는 `--root`를 지정하면 해당 디렉터리의 `derived/`를 검사한다.
+인자를 생략하면 추천 API와 같은 환경변수와 기본 경로를 사용한다.
 
 복구 후 Windows SAM 빌드 환경을 준비하고 전체 빌드를 실행한다.
 
@@ -549,7 +553,7 @@ CI 전용 합성 통근 데이터는 운영 스냅샷으로 저장하지 않는�
 
 1. 현재 배포 커밋, 통근 스냅샷 키와 해시, API URL을 기록한다. 기존 API와 DB는 서비스 가능한 상태로 둔다.
 2. 새 스택 이름으로 새 통근 파일을 패키징한다. 후보 스택에서만 `AllowRepPointChanges=true`를 설정한다. 별도 DB에 마이그레이션과 원본 적재를 완료한다. 데이터 공유가 필요하면 원본을 읽어서 후보 스택의 버킷으로 복사한다. 활성 스택의 버킷 알림은 기존 대상에 유지한다.
-3. 후보 스택의 Loader에서 `refresh_dong_scores`를 실행한 뒤 후보 DB에 읽기 전용으로 연결해 `snapshot verify`를 실행한다. 결과의 도보 파일 해시와 데이터 버전을 기록한다.
+3. 후보 스택의 Loader에서 `refresh_dong_scores`를 실행한 뒤 후보 DB에 읽기 전용으로 연결해 `snapshot --root data verify`로 패키징할 파일 쌍을 검사한다. 해당 도보 파일 해시와 데이터 버전을 기록한다.
 4. 후보 스택의 `AllowRepPointChanges`를 기본값 `false`로 돌린다. 후보 API에서 고정 입력으로 지역 추천과 건물 추천을 호출해 두 경로가 성공하고 예상한 데이터 기준을 사용하는지 확인한다. `/health/db`는 DB 연결만 점검한다.
 5. 3장대로 후보 스택의 `ApiUrl`을 넣어 프런트를 빌드하고 후보 스택의 `SiteBucketName`에 배포한다. 후보 `SiteUrl`에서 브라우저로 지역·건물 추천을 호출해 CORS까지 확인한다. 이후 서비스 안내 주소를 후보 `SiteUrl`로 갱신한다. 문제가 생기면 안내 주소를 기존 `SiteUrl`로 되돌리고 기존 사이트·API·DB 조합을 사용한다.
 
@@ -575,7 +579,7 @@ API Lambda 환경변수:
 | SARI_COMMUTE_GRAPH | /var/task/data/derived/commute_graph_v1.json |
 | SARI_DONG_WALK | /var/task/data/derived/dong_station_walk_v1.json |
 
-기존 공통 CodeUri를 유지하므로 다른 Lambda 패키지에도 두 가공 파일이 포함될 수 있다.
+통근 가공 파일은 API·적재 Lambda 패키지에 포함한다. 마이그레이션과 수집 Lambda에는 공통 패키지를 사용한다.
 
 원천 API JSON, CSV, XLSX, 보완 스냅샷, 인증키 및 `.env`는 패키징하지 않는다. 기존 `data/` 전체 제외 방침에서 필요한 가공 JSON 두 개만 예외로 포함한다.
 

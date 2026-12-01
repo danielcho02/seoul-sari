@@ -1,5 +1,6 @@
 import hashlib
 import json
+import sys
 from datetime import date
 
 import psycopg
@@ -8,7 +9,12 @@ from s3_fixtures import insert_dongs
 
 from sari.commute import build
 from sari.commute.build import StaleDongWalkError, rep_points
-from sari.commute.snapshot import create_snapshot, restore_snapshot, verify_representative_points
+from sari.commute.snapshot import (
+    create_snapshot,
+    main,
+    restore_snapshot,
+    verify_representative_points,
+)
 from sari.data.snapshot import read_snapshot
 
 GRAPH = "commute_graph_v1.json"
@@ -150,7 +156,7 @@ def test_commute_paths_reuse_an_existing_pair_until_the_new_pair_is_complete(
     assert build.commute_paths() == (new_graph, old_dir / WALK)
 
 
-def test_verify_rejects_valid_hash_pair_with_old_representative_points(migrated_db, data_root):
+def test_verify_uses_the_api_paths_unless_a_root_is_specified(migrated_db, data_root, monkeypatch):
     derived = data_root / "derived"
     with psycopg.connect(migrated_db) as conn:
         insert_dongs(conn)
@@ -166,7 +172,15 @@ def test_verify_rejects_valid_hash_pair_with_old_representative_points(migrated_
         (derived / WALK).write_text(json.dumps(walk), encoding="utf-8")
         assert verify_representative_points(conn, derived) == len(points)
 
-        walk["dongs"][next(iter(points))]["lat"] += 0.001
-        (derived / WALK).write_text(json.dumps(walk), encoding="utf-8")
-        with pytest.raises(StaleDongWalkError):
-            verify_representative_points(conn, derived)
+    walk["dongs"][next(iter(points))]["lat"] += 0.001
+    stale_walk = derived / "stale.json"
+    stale_walk.write_text(json.dumps(walk), encoding="utf-8")
+    monkeypatch.setenv("DATABASE_URL", migrated_db)
+    monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(derived / GRAPH))
+    monkeypatch.setenv("SARI_DONG_WALK", str(stale_walk))
+    monkeypatch.setattr(sys, "argv", ["snapshot", "verify"])
+    with pytest.raises(StaleDongWalkError):
+        main()
+
+    monkeypatch.setattr(sys, "argv", ["snapshot", "--root", str(data_root), "verify"])
+    main()

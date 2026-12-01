@@ -294,6 +294,35 @@ def test_rollback_loader_write_does_not_leave_an_earlier_fingerprint(conn, tmp_p
     assert conn.execute(query).fetchone() == current
 
 
+def test_rollback_replacing_the_same_day_rows_clears_the_old_fingerprint(conn, tmp_path):
+    month = "2026-05"
+    original = _snapshot(tmp_path, _boundary_rows())
+    _load(conn, original)
+    unit = "SELECT checksum, snapshot_sha256 FROM load_unit WHERE unit = %s"
+    checksum, digest = conn.execute(unit, (month,)).fetchone()
+    assert digest
+
+    conn.execute(
+        f"CREATE TEMP TABLE rollback_rows ON COMMIT DROP AS SELECT {rent._COLUMNS}"  # noqa: S608
+        " FROM rent_contract WHERE contract_month = %s",
+        (month,),
+    )
+    # 이전 적재기와 같은 DELETE·재삽입으로 natural_key에 없는 준공연도를 바꾼다.
+    conn.execute("UPDATE rollback_rows SET build_year = 1981")
+    conn.execute("DELETE FROM rent_contract WHERE contract_month = %s", (month,))
+    conn.execute(
+        f"INSERT INTO rent_contract ({rent._COLUMNS}) SELECT * FROM rollback_rows"  # noqa: S608
+    )
+    conn.commit()
+
+    assert conn.execute(unit, (month,)).fetchone() == (checksum, None)
+    assert month not in _load(conn, original).replaced
+    result = conn.execute(
+        "SELECT DISTINCT build_year FROM rent_contract WHERE contract_month = %s", (month,)
+    ).fetchall()
+    assert result == [(1981,)]
+
+
 def test_same_day_changed_contract_month_rolls_back_other_months(conn, tmp_path):
     rows = _boundary_rows()
     _load(conn, _snapshot(tmp_path / "first", rows))

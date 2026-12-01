@@ -1796,6 +1796,13 @@ def test_hira_snapshot_loads_as_loader_role(
             "clCd": "31",
         },
         {
+            "ykiho": "national-outside-001",
+            "yadmNm": "서울밖시설",
+            "XPos": "129.06",
+            "YPos": "35.17",
+            "clCd": "31",
+        },
+        {
             "ykiho": "hira-002",
             "yadmNm": "다른구시설",
             "XPos": "127.02",
@@ -1990,7 +1997,9 @@ def test_hira_snapshot_loads_as_loader_role(
     "source",
     ["hira-hospital", "hira-pharmacy"],
 )
-@pytest.mark.parametrize("case", ["missing", "duplicate", "page_size", "repeated_facility"])
+@pytest.mark.parametrize(
+    "case", ["missing", "duplicate", "page_size", "repeated_facility", "missing_id"]
+)
 def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, case):
     rows = [
         {
@@ -2029,6 +2038,9 @@ def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, c
         }
         row_count = 3
         message = "numOfRows가 일치하지 않는다"
+    elif case == "missing_id":
+        files["first.xml"] = _hira_xml([dict(rows[0], ykiho="   ")])
+        message = "시설 ID가 없는 행"
 
     folder = write_snapshot(
         tmp_path,
