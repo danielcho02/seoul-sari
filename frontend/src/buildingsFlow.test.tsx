@@ -51,6 +51,13 @@ const buildingRegion = () => screen.getByRole('region', { name: '건물 후보' 
 const areaRankingStatus = () => within(screen.getByRole('heading', { name: /^추천 동네/ }).parentElement!).getByRole('status')
 
 describe('safety in recommendations', () => {
+  it('opens the same area when the safety summary on its card is pressed', async () => {
+    const { user } = setup()
+    const [first] = await searchP1(user)
+    await user.click(within(first).getByText(/^방범시설 /))
+    expect(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).toBeInTheDocument()
+  })
+
   it('sends the same normalized safety-only weights in both recommendation requests', async () => {
     const { user, recommend, buildings } = setup()
     await user.selectOptions(screen.getByRole('combobox', { name: '목적지' }), '서울대입구역 (2호선)')

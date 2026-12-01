@@ -1196,8 +1196,10 @@ fieldset {
   top: 12px;
   right: 16px;
   z-index: 4;
+  width: 80px;
   min-height: 40px;
-  padding: 0 14px;
+  padding: 0;
+  white-space: nowrap;
   border: 0;
   border-radius: var(--radius-control);
   background: var(--surface);
@@ -1579,10 +1581,9 @@ fieldset {
   font-size: 11px;
 }
 
-.rail li > .safety-info {
-  box-sizing: border-box;
-  max-width: 248px;
-  padding: 0 16px 12px;
+.rail-item > .safety-info {
+  grid-column: 1 / -1;
+  margin-top: 4px;
   font-size: 12px;
 }
 
@@ -1851,6 +1852,7 @@ img.media {
   top: 12px;
   right: 12px;
   box-shadow: var(--shadow-float);
+  scroll-margin-block: 8px;
 }
 
 .where {
@@ -2410,10 +2412,6 @@ img.media {
 
   .rail-item {
     width: 100%;
-  }
-
-  .rail li > .safety-info {
-    max-width: none;
   }
 
   .suggest,

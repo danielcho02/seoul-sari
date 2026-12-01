@@ -1,5 +1,6 @@
 import type { Area } from '../api/types'
-import type { ProjectedMap } from './geo'
+import type { LabelBox, ProjectedMap } from './geo'
+import { overlaps } from './pins'
 import { STATION_COORDS } from './stations'
 
 // 지도를 어디까지 보여 줄지. 상세 패널의 위치 줄(서울·구·동·역), 목록 항목 hover, 선택이 모두 이 값 하나로 지도를 움직인다.
@@ -96,6 +97,15 @@ const NARROW_INSETS: Insets = { top: 64, right: 56, bottom: 76, left: 16 }
 
 export function overlayInsets(wide: boolean): Insets {
   return wide ? WIDE_INSETS : NARROW_INSETS
+}
+
+// CSS의 버튼 위치와 크기. 지도에 그려진 경우에만 전체 보기의 클릭 영역을 뺀다.
+export function markerFits(box: LabelBox, size: { w: number; h: number }, wide: boolean, reset: boolean): boolean {
+  if (box.x < 0 || box.y < 0 || box.x + box.w > size.w || box.y + box.h > size.h) return false
+  const edge = size.w - (wide ? 16 : 12)
+  const zoom = { id: 'zoom', x: edge - 40, y: 60, w: 40, h: 84 }
+  const resetButton = { id: 'reset', x: edge - 80, y: 12, w: 80, h: 40 }
+  return !overlaps(box, zoom) && (!reset || !overlaps(box, resetButton))
 }
 
 // 초점 단계에서 진하게 남길 동. 나머지는 흐려진다(서울·역 단계는 흐리지 않는다).

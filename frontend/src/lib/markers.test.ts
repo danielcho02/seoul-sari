@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Area } from '../api/types'
+import type { LabelBox } from './geo'
 import { placeMarkers, type DongPinSpot } from './markers'
+import { markerFits } from './mapFocus'
 import { overlaps, pillBox } from './pins'
 
 const spot = (rank: number, rent: number, x: number, y: number): DongPinSpot => ({
@@ -10,6 +12,13 @@ const spot = (rank: number, rent: number, x: number, y: number): DongPinSpot => 
 })
 
 describe('placeMarkers', () => {
+  it('folds even a selected top pill if it would clip the top edge', () => {
+    const fit = (box: LabelBox) => markerFits(box, { w: 578, h: 280 }, true, true)
+    const layout = placeMarkers([spot(1, 48, 150, 26)], [], null, new Set(['d1']), fit)
+    expect(layout.pills?.has('d1')).toBe(false)
+    expect(layout.hidden.has('d1')).toBe(false)
+  })
+
   it('keeps pills apart after a stack widens one with "+n" (리뷰: 넓어진 알약이 이웃 알약을 덮었다)', () => {
     // C는 A 알약에 가려 A에 묶이고, A는 "+1"이 붙어 오른쪽 B 알약 쪽으로 넓어진다.
     const pins = [spot(1, 48, 100, 100), spot(2, 47, 173, 100), spot(3, 46, 100, 75)]

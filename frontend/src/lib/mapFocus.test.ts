@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import geoRaw from '../../public/data/adm_dong_20260701.geojson?raw'
 import { projectDongs, type DongCollection } from './geo'
-import { fitToSafeArea, focusBox, focusCodes, focusOf, overlayInsets } from './mapFocus'
+import { fitToSafeArea, focusBox, focusCodes, focusOf, markerFits, overlayInsets } from './mapFocus'
 
 const map = projectDongs(JSON.parse(geoRaw) as DongCollection)
 const ratio = (b: number[]) => b[2] / b[3]
 const contains = (outer: number[], inner: number[]) =>
   outer[0] <= inner[0] && outer[1] <= inner[1] && outer[0] + outer[2] >= inner[0] + inner[2] && outer[1] + outer[3] >= inner[1] + inner[3]
+
+it('keeps a pin hit box away from the reset control and inside the map', () => {
+  const size = { w: 578, h: 280 }
+  const hit = { id: 'building', x: 491, y: 16, w: 44, h: 44 }
+  expect(markerFits(hit, size, true, true)).toBe(false)
+  expect(markerFits(hit, size, true, false)).toBe(true)
+  expect(markerFits({ ...hit, x: 350 }, size, true, true)).toBe(true)
+  expect(markerFits({ ...hit, x: 350, y: -1 }, size, true, true)).toBe(false)
+  expect(markerFits({ ...hit, x: 525, y: 91 }, size, true, false)).toBe(false)
+})
 
 describe('focusBox', () => {
   it('shows the whole city for 서울', () => {

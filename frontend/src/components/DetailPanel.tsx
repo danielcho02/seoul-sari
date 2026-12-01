@@ -41,12 +41,21 @@ const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: 
 export default function DetailPanel({ area: a, meta, isSample, level, onPreview, onLock, onClose, ...b }: Props) {
   const root = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
   // 위치 줄에서 Esc는 서울 전체로(이미 서울이면 닫기), 그 밖에서는 패널을 닫는다.
   const [closing, close] = useExit(onClose)
   useDialog(true, close, root, {
     initialFocus: heading,
     onEscape: (e) => ((e.target as HTMLElement).dataset.level && level !== 'seoul' ? onLock('seoul') : close()),
   })
+  useEffect(() => {
+    const button = closeButton.current
+    if (!button) return
+    const rect = button.getBoundingClientRect()
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      button.scrollIntoView?.({ block: 'nearest', behavior: 'instant' })
+    }
+  }, [a.adm_cd10])
   const photo = usePhotoReveal(a.adm_cd10, level === 'dong')
   // 가장 높은 항목 하나만 강조색으로 칠한다. 모르는 점수(null)는 고르지 않는다.
   const known = (k: (typeof FACTORS)[number]) => a.breakdown[k] ?? -1
@@ -71,7 +80,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
           </span>
         )}
       </figure>
-      <button type="button" className="icon-button detail-close" aria-label="닫기" onClick={close}>
+      <button ref={closeButton} type="button" className="icon-button detail-close" aria-label="닫기" onClick={close}>
         <Icon name="close" />
       </button>
 

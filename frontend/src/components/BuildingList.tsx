@@ -38,7 +38,7 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
   const heading = useRef<HTMLHeadingElement>(null)
   const dong = state.status === 'success' ? state.dongs.find((d) => d.adm_cd10 === admCd10) : undefined
   const safetyRanking = state.status === 'success' ? state.meta.safety_ranking : undefined
-  const safetyStatus = dong && safetyRanking ? SAFETY_RANKING_NOTES[safetyRanking] : ''
+  const safetyStatus = dong && dong.candidates > 0 && safetyRanking ? SAFETY_RANKING_NOTES[safetyRanking] : ''
   // 다시 시도하면 누른 버튼이 사라진다. 초점을 제목에 옮겨 패널 안에 남긴다(body로 떨어지면 Esc가 듣지 않는다).
   const retry = () => {
     heading.current?.focus()
@@ -51,7 +51,7 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
       </h3>
       <p role="status" aria-live="polite" className="buildings-status">
         {state.status === 'loading' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
-        {safetyStatus && <span className="safety-ranking-note">{safetyStatus}</span>}
+        {safetyStatus && <span className="safety-ranking-note">전체 건물 후보 기준 · {safetyStatus}</span>}
       </p>
       {state.status === 'error' && <BuildingsError error={state.error} onRetry={retry} onEditConditions={onEditConditions} />}
       {state.status === 'success' && !dong && (

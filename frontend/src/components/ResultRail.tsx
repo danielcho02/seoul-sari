@@ -73,8 +73,8 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
                 {isFarFromStation(a) && <span className="tag">역 1km+</span>}
               </span>
             )}
+            <SafetyInfo id={`${safetyId}-${a.adm_cd10}`} safety={a.safety} basis="dong" />
           </button>
-          <SafetyInfo id={`${safetyId}-${a.adm_cd10}`} safety={a.safety} basis="dong" />
         </li>
       ))}
     </ol>
