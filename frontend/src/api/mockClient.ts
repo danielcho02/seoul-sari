@@ -3,7 +3,7 @@ import { inSeoul } from '../lib/seoul'
 import { FACTORS } from '../lib/weights'
 import { fromBuildingEnvelope, fromEnvelope } from './envelope'
 import { COMMUTES, DONGS, MOCK_META, UNREACHABLE, type DongFixture } from './fixtures'
-import { BAND_FACTOR, buildingsEnvelope, commuteScore, KNOWN_DONG_CODES, NEUTRAL_SCORE, weighted } from './mockBuildings'
+import { BAND_FACTOR, buildingsEnvelope, commuteScore, KNOWN_DONG_CODES, mockSafetyMeta, NEUTRAL_SCORE, weighted } from './mockBuildings'
 import type {
   Area,
   AreaBand,
@@ -112,7 +112,7 @@ export function recommendNow(req: AreaRequest): AreaResponse {
   if (!inSeoul(req.destination)) return VALIDATION_ERROR_FIXTURE
   // S4처럼 합이 100이 아니면 비율로 맞추고, 모두 0이면 거부한다.
   const total = FACTORS.reduce((s, k) => s + req.weights[k], 0)
-  if (total === 0) return validationError('중요도가 모두 0입니다.', ['weights'])
+  if (total === 0 && !req.weights.safety) return validationError('중요도가 모두 0입니다.', ['weights'])
 
   const destination = nearestDestination(req.destination)
   const commutes = COMMUTES[destination]
@@ -143,6 +143,7 @@ export function recommendNow(req: AreaRequest): AreaResponse {
         unreachable: UNREACHABLE[destination].length,
       },
       candidates: candidates.length,
+      ...mockSafetyMeta(req.weights, total, candidates.length),
       scores_missing: areas.filter((a) => a.breakdown.station === null || a.breakdown.amenity === null).length,
       empty_reason: areas.length
         ? null

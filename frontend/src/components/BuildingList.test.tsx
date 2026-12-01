@@ -30,6 +30,19 @@ function setup(state: BuildingsState, admCd10 = CHEONGNYONG, selectedId: string 
 const item = (name: string) => screen.getByRole('heading', { level: 4, name: new RegExp(name) }).closest('li')!
 
 describe('BuildingList', () => {
+  it('shows the safety band, counts and basis without the ranking percentile', () => {
+    const state = success()
+    const building = state.dongs[0].buildings.find((b) => b.name === '관악 청솔')!
+    const dong = state.dongs[0].buildings.find((b) => b.name === '관악 스카이뷰')!
+    building.safety = { band: 'medium', cctv_count: null, bell_count: 0, basis: 'building' }
+    building.breakdown.safety = 96.7
+    dong.safety = { band: 'low', cctv_count: 3, bell_count: 1, basis: 'dong' }
+    setup(state)
+    expect(item('관악 청솔')).toHaveTextContent(/방범시설 보통.*건물 기준.*CCTV 모름.*안전비상벨 0개소.*대리지표/)
+    expect(item('관악 청솔')).not.toHaveTextContent('96.7')
+    expect(item('관악 스카이뷰')).toHaveTextContent(/방범시설 적음.*동 기준.*CCTV 3개소.*안전비상벨 1개소.*대리지표/)
+  })
+
   it('is a real list of headed items, one per candidate', () => {
     const state = success()
     setup(state)

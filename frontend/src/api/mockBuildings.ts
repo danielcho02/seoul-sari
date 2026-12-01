@@ -1,8 +1,8 @@
 import { EXPECTED_SOURCE_LABELS, won } from '../lib/buildings'
 import { STATION_COORDS } from '../lib/stations'
-import { FACTORS } from '../lib/weights'
+import { DEFAULT_WEIGHTS, FACTORS } from '../lib/weights'
 import { DONGS, MOCK_META, type DongFixture } from './fixtures'
-import type { AreaBand, AreaRequest, Building, BuildingDong, BuildingRequest, BuildingResponse, BuildingType, CommuteLeg, ExpectedSource, Funnel, ShortageReason } from './types'
+import type { AreaBand, AreaMeta, AreaRequest, Building, BuildingDong, BuildingRequest, BuildingResponse, BuildingType, CommuteLeg, ExpectedSource, Funnel, ShortageReason } from './types'
 
 // S6b 건물 목업. 동 목업(fixtures.ts)마다 아래 템플릿 7개로 건물을 만든다(실측 아님).
 // 화면이 그려야 하는 경우가 모두 나오게 짰다: 건물·동 기준 통근, 저장 좌표 있음·없음(좌표 없는 아파트 포함),
@@ -20,7 +20,14 @@ export const commuteScore = (minutes: number) => Math.max(0, Math.min(100, Math.
 // (S4·S6b는 후보끼리 백분위를 낸다. 목업 점수는 지어낸 고정값이라 백분위 계산은 흉내 내지 않는다.)
 export const NEUTRAL_SCORE = 50
 export function weighted(breakdown: Record<(typeof FACTORS)[number], number | null>, weights: AreaRequest['weights'], total: number): number {
-  return FACTORS.reduce((s, k) => s + (breakdown[k] ?? NEUTRAL_SCORE) * weights[k], 0) / total
+  // 이 목업의 모든 방범시설 자료가 결측이라 안심만 선택한 요청에는 기본 중요도를 적용한다.
+  const effective = total > 0 ? weights : DEFAULT_WEIGHTS
+  return FACTORS.reduce((s, k) => s + (breakdown[k] ?? NEUTRAL_SCORE) * effective[k], 0) / (total || 100)
+}
+
+export function mockSafetyMeta(weights: AreaRequest['weights'], total: number, candidates: number): Pick<AreaMeta, 'safety_ranking'> {
+  if (!weights.safety || !candidates) return {}
+  return { safety_ranking: total > 0 ? 'unavailable' : 'fallback_unavailable' }
 }
 
 // S6b sari.api.buildings의 MIN_CANDIDATES·SMALL_SAMPLE과 같은 값.
@@ -225,6 +232,7 @@ export function buildingsEnvelope(req: BuildingRequest, commutes: Readonly<Recor
   const total = FACTORS.reduce((s, k) => s + req.weights[k], 0)
   const dongs = req.adm_cd10s.map((cd) => toDong(req, DONGS.find((d) => d.adm_cd10 === cd)!, commutes[cd], total))
   const returned = dongs.flatMap((d) => d.buildings)
+  const candidates = dongs.reduce((s, d) => s + d.candidates, 0)
   return {
     success: true,
     data: { dongs },
@@ -238,7 +246,8 @@ export function buildingsEnvelope(req: BuildingRequest, commutes: Readonly<Recor
         building_basis: returned.filter((b) => b.commute.basis === 'building').length,
         dong_basis: returned.filter((b) => b.commute.basis === 'dong').length,
       },
-      candidates: dongs.reduce((s, d) => s + d.candidates, 0),
+      candidates,
+      ...mockSafetyMeta(req.weights, total, candidates),
       min_candidates: MIN_CANDIDATES,
       detached_dong_only: (req.housing_types ?? ALL_TYPES).includes('detached'),
     },

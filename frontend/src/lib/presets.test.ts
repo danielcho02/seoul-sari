@@ -16,6 +16,7 @@ describe('priority presets', () => {
 
   it('starts on 가격 우선 and calls hand-tuned weights 직접', () => {
     expect(presetOf(INITIAL_FORM.weights)?.id).toBe('price')
+    expect(presetOf({ ...INITIAL_FORM.weights, safety: 20 })).toBeUndefined()
     expect(presetOf({ cost: 30, commute: 30, station: 30, amenity: 10 })).toBeUndefined()
     expect(priorityLabel({ cost: 30, commute: 30, station: 30, amenity: 10 })).toBe('직접')
     expect(priorityLabel(INITIAL_FORM.weights)).toBe('가격 우선')
