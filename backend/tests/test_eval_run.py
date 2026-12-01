@@ -339,6 +339,9 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     for name, value in filled.items():
         monkeypatch.setattr(protocol, name, value)
     monkeypatch.setattr(run, "HELDOUT_LOG", tmp_path / "heldout-runs.tsv")
+    monkeypatch.setattr(
+        run, "_heldout_marker", lambda digest: tmp_path / f"heldout-{digest}.started"
+    )
     monkeypatch.setattr(run, "git_sha", lambda: "a" * 40)
     return tmp_path
 
@@ -459,10 +462,15 @@ def test_record_only_recovers_completed_files_without_reopening_the_database(cli
     before = {p.name: p.read_bytes() for p in out.iterdir()}
     monkeypatch.delenv("DATABASE_URL")
 
+    with monkeypatch.context() as scoped:
+        scoped.setattr(run, "HELDOUT_LOG", cli / "other-worktree.tsv")
+        with pytest.raises(SystemExit, match="시작 표식과 완료된 결과"):
+            run.main([*_heldout_args(out), "--record-only"])
+
     assert run.main([*_heldout_args(out), "--record-only"]) == 0
     assert run.main([*_heldout_args(out), "--record-only"]) == 0
     [line] = log.read_text(encoding="utf-8").splitlines()
-    assert line.split("\t")[2:] == [str(out), "a" * 40]
+    assert line.split("\t")[2:] == [out.name, "a" * 40]
     assert {p.name: p.read_bytes() for p in out.iterdir()} == before
 
 
@@ -476,6 +484,22 @@ def test_eval_connection_keeps_one_read_only_snapshot(cli, monkeypatch):
 
     monkeypatch.setattr(run, "evaluate", verify_transaction)
     assert run.main(["--split", "tuning", "--seed", "1", "--out", str(cli / "t")]) == 0
+
+
+def test_completed_run_can_be_reproduced_without_creating_a_second_log_entry(cli):
+    first = cli / "first"
+    copy = cli / "repeat"
+    log = cli / "heldout-runs.tsv"
+    assert run.main(_heldout_args(first)) == 0
+    original = log.read_bytes()
+
+    with pytest.raises(SystemExit, match="시드와 커밋이 없다"):
+        run.main([*_heldout_args(copy), "--reproduce-from", str(cli / "missing.tsv")])
+    assert run.main([*_heldout_args(copy), "--reproduce-from", str(log)]) == 0
+    assert log.read_bytes() == original
+    assert {p.name: p.read_bytes() for p in first.iterdir()} == {
+        p.name: p.read_bytes() for p in copy.iterdir()
+    }
 
 
 def test_git_sha_is_the_commit_or_unknown_without_git(monkeypatch):
@@ -515,6 +539,26 @@ def test_git_sha_ignores_untracked_files_in_a_real_repo(tmp_path):
     assert re.fullmatch("[0-9a-f]{40}", run.git_sha(tmp_path))
     (tmp_path / "a.py").write_text("x = 2\n", encoding="utf-8")  # 추적하는 파일을 고치면 dirty
     assert run.git_sha(tmp_path).endswith("-dirty")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git이 없다")
+def test_linked_worktrees_share_the_heldout_claim(tmp_path):
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    repo.mkdir()
+    run._git(repo, "init", "-q")
+    run._git(
+        repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init"
+    )
+    run._git(repo, "worktree", "add", "--detach", str(other), "HEAD")
+    digest, sha = seed_digest(HELD), run.git_sha(repo)
+    marker = run._heldout_marker(digest, repo)
+    assert marker == run._heldout_marker(digest, other)
+
+    run._claim_heldout(marker, tmp_path / "first", sha)
+    with pytest.raises(SystemExit, match="이미 시작됐다"):
+        run._claim_heldout(run._heldout_marker(digest, other), tmp_path / "other-output", sha)
+    assert run.git_sha(other) == sha
 
 
 def test_heldout_run_verifies_commit_before_claiming_and_publishing(cli, monkeypatch):
