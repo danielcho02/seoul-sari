@@ -74,8 +74,8 @@ describe('pin layout at a distance', () => {
   })
 
   it('zooms in when a stacked dot is pressed, also right after hovering it (리뷰 HIGH)', async () => {
-    // 이 크기의 서울 단계에는 묶음 점이 있다(1000×900에서는 모두 알약에 묶여 볼 것이 없다).
-    frameSize = { width: 800, height: 600 }
+    // 짧은 데스크톱에서 상세 패널을 열어 지도 폭이 줄면 서울 보기에 묶음 점이 생긴다.
+    frameSize = { width: 500, height: 360 }
     const user = userEvent.setup()
     const rail = await searchWide(user)
     await user.click(rail[0])
@@ -108,6 +108,7 @@ describe('pin layout at a distance', () => {
   })
 
   it('opens a long-route dong without building pins until the user zooms in once (결정 3 그대로)', async () => {
+    frameSize = { width: 800, height: 400 }
     const user = userEvent.setup()
     const rail = await searchWide(user)
     expect(rail[4]).toHaveAccessibleName(/대학동/)
@@ -134,6 +135,7 @@ describe('the top pick on the first view (browser QA F1)', () => {
 
 describe('station labels under the pins (QA Q5)', () => {
   it('drops a station name that a pin covers and keeps the open ones', async () => {
+    frameSize = { width: 500, height: 360 }
     const user = userEvent.setup()
     const rail = await searchWide(user)
     expect(rail[0]).toHaveAccessibleName(/낙성대동/)
