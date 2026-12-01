@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 from collections import Counter
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -247,6 +248,7 @@ def test_empty_recommendation_is_a_failure_in_the_denominator(seeded_dsn, world)
 
 
 def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
+    tmp_path = tmp_path / "out"
     personas, results = simulated
     summary = summarize(results, SETTINGS)
 
@@ -275,6 +277,21 @@ def test_serialization_failure_leaves_no_output_directory(simulated, tmp_path, m
         run.write_results(tmp_path / "out", personas, results, summarize(results, SETTINGS))
 
     assert not (tmp_path / "out").exists()
+
+
+def test_csv_write_failure_leaves_no_output_directory(simulated, tmp_path, monkeypatch):
+    personas, results = simulated
+    original = Path.write_text
+
+    def fail_second_csv(self, *args, **kwargs):
+        if self.name == "outcomes.csv":
+            raise OSError("simulated disk failure")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_second_csv)
+    with pytest.raises(OSError, match="disk failure"):
+        run.write_results(tmp_path / "out", personas, results, summarize(results, SETTINGS))
+    assert not list(tmp_path.iterdir())
 
 
 # ── 명령행 ──────────────────────────────────────────────────
@@ -374,12 +391,16 @@ def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
     assert data["dong_walk_sha256"] == walk_hash != file_sha256(walk)
 
 
+def _heldout_args(out, commit="a" * 40):
+    return ["--split", "heldout", "--seed", str(HELD), "--out", str(out), "--commit", commit]
+
+
 @pytest.mark.parametrize("sha", ["unknown", "a" * 40 + "-dirty"])
 def test_unreproducible_heldout_run_does_not_claim_the_seed(cli, monkeypatch, sha):
     monkeypatch.setattr(run, "git_sha", lambda: sha)
     out = cli / "heldout"
     with pytest.raises(SystemExit, match="변경 사항이 없는 Git 작업 트리"):
-        run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(out)])
+        run.main(_heldout_args(out))
     assert not out.exists()
     assert not (cli / "heldout-runs.tsv").exists()
     assert not list(cli.glob("heldout-*.started"))
@@ -387,7 +408,7 @@ def test_unreproducible_heldout_run_does_not_claim_the_seed(cli, monkeypatch, sh
 
 def test_cli_runs_the_heldout_split_only_once(cli):
     out = cli / "heldout"
-    args = ["--split", "heldout", "--seed", str(HELD), "--out", str(out)]
+    args = _heldout_args(out)
 
     assert run.main(args) == 0
     with pytest.raises(SystemExit, match="한 번만"):
@@ -396,19 +417,65 @@ def test_cli_runs_the_heldout_split_only_once(cli):
 
 def test_heldout_run_is_logged_and_refused_in_another_folder(cli):
     # 출력 폴더만 보면 --out을 바꿔 다시 돌릴 수 있다. 시드 해시를 키로 한 기록이 막는다.
-    first = ["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "a")]
+    first = _heldout_args(cli / "a")
     assert run.main(first) == 0
 
     [line] = (cli / "heldout-runs.tsv").read_text(encoding="utf-8").splitlines()
     assert line.split("\t")[0] == seed_digest(HELD)
     with pytest.raises(SystemExit, match="한 번만"):
-        run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "b")])
+        run.main(_heldout_args(cli / "b"))
     assert not (cli / "b").exists()
 
 
 def test_tuning_runs_are_not_logged(cli):
     assert run.main(["--split", "tuning", "--seed", "1", "--out", str(cli / "t")]) == 0
     assert not (cli / "heldout-runs.tsv").exists()
+
+
+def test_tuning_cannot_overwrite_heldout_results(cli):
+    out = cli / "heldout"
+    assert run.main(_heldout_args(out)) == 0
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    with pytest.raises(SystemExit, match="결과 폴더"):
+        run.main(["--split", "tuning", "--seed", "1", "--out", str(out)])
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+def test_record_only_recovers_completed_files_without_reopening_the_database(cli, monkeypatch):
+    out = cli / "heldout"
+    log = cli / "heldout-runs.tsv"
+    original = Path.replace
+
+    def fail_log(self, target):
+        if target == log:
+            raise PermissionError("simulated log failure")
+        return original(self, target)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "replace", fail_log)
+        with pytest.raises(PermissionError, match="log failure"):
+            run.main(_heldout_args(out))
+    assert not log.exists()
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    monkeypatch.delenv("DATABASE_URL")
+
+    assert run.main([*_heldout_args(out), "--record-only"]) == 0
+    assert run.main([*_heldout_args(out), "--record-only"]) == 0
+    [line] = log.read_text(encoding="utf-8").splitlines()
+    assert line.split("\t")[2:] == [str(out), "a" * 40]
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+def test_eval_connection_keeps_one_read_only_snapshot(cli, monkeypatch):
+    evaluate = run.evaluate
+
+    def verify_transaction(conn, *args, **kwargs):
+        assert conn.execute("SHOW transaction_isolation").fetchone() == ("repeatable read",)
+        assert conn.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        return evaluate(conn, *args, **kwargs)
+
+    monkeypatch.setattr(run, "evaluate", verify_transaction)
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(cli / "t")]) == 0
 
 
 def test_git_sha_is_the_commit_or_unknown_without_git(monkeypatch):
@@ -450,8 +517,7 @@ def test_git_sha_ignores_untracked_files_in_a_real_repo(tmp_path):
     assert run.git_sha(tmp_path).endswith("-dirty")
 
 
-def test_heldout_run_reads_the_commit_once_before_claiming(cli, monkeypatch):
-    # 표식을 만들기 전에 한 번 읽고, 요약과 실행 기록에 같은 값을 쓴다.
+def test_heldout_run_verifies_commit_before_claiming_and_publishing(cli, monkeypatch):
     marker = cli / f"heldout-{seed_digest(HELD)}.started"
     calls = []
 
@@ -461,12 +527,26 @@ def test_heldout_run_reads_the_commit_once_before_claiming(cli, monkeypatch):
 
     monkeypatch.setattr(run, "git_sha", fake_sha)
     out = cli / "e"
-    assert run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(out)]) == 0
+    assert run.main(_heldout_args(out, "b" * 40)) == 0
 
-    assert calls == [False]
+    assert calls == [False, True]
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     [line] = (cli / "heldout-runs.tsv").read_text(encoding="utf-8").splitlines()
     assert summary["settings"]["git_sha"] == line.split("\t")[3] == "b" * 40
+
+
+def test_heldout_run_refuses_a_different_commit_before_or_during_calculation(cli, monkeypatch):
+    out = cli / "heldout"
+    with pytest.raises(SystemExit, match="실행 커밋"):
+        run.main(_heldout_args(out, "b" * 40))
+    assert not list(cli.glob("heldout-*.started"))
+
+    commits = iter(["a" * 40, "b" * 40])
+    monkeypatch.setattr(run, "git_sha", lambda: next(commits))
+    with pytest.raises(SystemExit, match="결과를 게시하지 않았다"):
+        run.main(_heldout_args(out))
+    assert not out.exists()
+    assert not (cli / "heldout-runs.tsv").exists()
 
 
 def test_an_overlapping_heldout_run_is_refused_before_computing(cli, monkeypatch):
@@ -475,14 +555,13 @@ def test_an_overlapping_heldout_run_is_refused_before_computing(cli, monkeypatch
     marker.write_text("", encoding="utf-8")
     monkeypatch.setattr(run, "evaluate", lambda *a: 1 / 0)  # 계산까지 가면 실패한다
 
-    # 복구 방법(결과 폴더가 없는지 확인 → 표식 삭제 → 재실행)을 알려 준다.
-    with pytest.raises(SystemExit, match="한 번만.*결과 폴더.*표식을 지우고.*다시 돌린다"):
-        run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "c")])
+    with pytest.raises(SystemExit, match="한 번만.*--record-only"):
+        run.main(_heldout_args(cli / "c"))
     assert not (cli / "c").exists()
 
 
 def test_a_heldout_run_leaves_its_start_marker(cli):
-    assert run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(cli / "d")]) == 0
+    assert run.main(_heldout_args(cli / "d")) == 0
     assert (cli / f"heldout-{seed_digest(HELD)}.started").exists()
 
 

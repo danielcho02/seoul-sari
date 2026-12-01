@@ -5,11 +5,16 @@
 ## 실행
 
 - 백엔드에서 `uv sync --locked --group model`을 실행한다.
-- `DATABASE_URL`, `SARI_COMMUTE_GRAPH`, `SARI_DONG_WALK`를 비교할 스냅샷에 맞춘다. 실행기는 DB를 읽기 전용으로 연다.
+- `DATABASE_URL`, `SARI_COMMUTE_GRAPH`, `SARI_DONG_WALK`를 비교할 스냅샷에 맞춘다. 실행기는 읽기 전용 `REPEATABLE READ` 트랜잭션에서 DB 조회 시점을 고정한다.
 - `backend/sari/eval/protocol.py`의 면적별 R-ONE 전환율·기준월, 한국은행 기준금리, 최대 통근시간 후보, 월 추정 주거비 허용 폭, 검증용 시드 해시를 채운 뒤 설정을 커밋한다. 검증 시드는 `2**40` 이상으로 고르고, 10진수 문자열의 SHA-256을 소문자 16진수 64자로 기록한다. 설정이 비어 있으면 실행기가 빠진 값을 알리고 중지한다.
 - 백엔드에서 `uv run python -m sari.eval.run --split tuning --seed 1 --out ../data/derived/eval/tuning-1`을 실행한다.
-- 기준 검증은 추적 파일에 미커밋 변경이 없는 Git 작업 트리에서 `--split heldout`과 설정의 SHA-256에 맞는 시드로 실행한다. 실행기를 수정하는 동안에는 별도의 조정용 시드와 `--split tuning`을 사용한다. 시작 표식이 기준 검증의 동시 실행을 막는다. 다른 클론에도 완료 기록 `docs/eval/heldout-runs.tsv`를 반영하려면 그 파일만 스테이징해 커밋한다. 계산에 실패했다면 결과 폴더 상태와 완료 기록을 확인한 뒤 실패한 실행의 시작 표식을 정리한다.
-- 완료한 기준 검증을 재현할 때는 기록에 있는 실행 커밋을 별도의 작업 트리에 체크아웃한다. 결과 기록을 추가하기 전의 커밋이므로 그 작업 트리에서 같은 시드·DB·통근 스냅샷을 사용해 다른 출력 폴더에 다시 실행할 수 있다. 재현 과정의 시작 표식과 완료 기록은 그 작업 트리에만 둔다.
+- 기준 검증은 `git worktree add --detach <작업트리경로> <전체커밋SHA>`로 만든 전용 작업 트리에서 실행한다. 실행 중에는 그 작업 트리의 코드와 HEAD를 바꾸지 않는다. 이 작업 트리의 백엔드에서 `uv run python -m sari.eval.run --split heldout --seed <검증시드> --commit <전체커밋SHA> --out ../data/derived/eval/heldout`을 실행한다. 시작과 결과 저장 전에 커밋과 추적 파일을 확인한다. 두 분할 모두 매 실행에 새 출력 폴더를 사용한다.
+- 시작 표식이 기준 검증의 동시 계산을 막는다. 다른 클론에도 완료 기록을 반영하려면 `docs/eval/heldout-runs.tsv`를 개발 브랜치에 옮겨 그 파일만 커밋한다. 재현은 완료 기록에 적힌 실행 커밋의 별도 작업 트리에서 같은 시드·DB·통근 스냅샷과 새 출력 폴더로 실행한다.
+
+## 중단된 실행 복구
+
+- 실행 프로세스가 종료되고 두 CSV와 `summary.json`이 모두 저장됐는데 완료 기록만 실패했다면, 같은 경로·시드·커밋의 기준 검증 명령에 `--record-only`를 추가한다. DB를 열거나 다시 계산하지 않고 TSV 기록만 추가한다.
+- `summary.json`이 없으면 게시가 중단된 상태다. 실행 프로세스가 없고 해당 시드의 완료 기록도 없는지 확인한다. 부분 출력 폴더가 있다면 다른 경로에 보존한 뒤 해당 실행의 `docs/eval/heldout-<시드 해시>.started` 표식을 옮기고 새 출력 폴더에서 재시도한다.
 
 합성 DB 통합 검증은 `uv run pytest tests/test_eval_run.py`로 재현한다. PostGIS가 실행 중이어야 하며 `TEST_DATABASE_URL`은 테스트용 DB를 가리킨다.
 

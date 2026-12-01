@@ -3,8 +3,7 @@
 uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
     DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK는 API와 같다(읽기 전용 연결로만 읽는다).
     protocol.py의 빈 값(TODO)을 모두 채워야 돈다. 검증용(--split heldout)은 한 번만
-    돈다: 시드가 사전 등록 해시와 맞아야 하고, 출력 폴더가 이미 있거나 그 해시가 실행 기록
-    (HELDOUT_LOG, 커밋한다)에 있으면 멈춘다.
+    돈다. 전용 작업 트리의 --commit과 사전 등록 시드가 필요하다. 출력 폴더는 매번 새로 만든다.
 
 엔진은 API(_recommend)와 같은 함수(fetch_area_facts → commute_minutes → hard_filter → rank)를
 같은 순서로 부른다. 목적지는 공공데이터 역 좌표이고 사용자 입력이 아니다.
@@ -62,6 +61,7 @@ ALL_HOUSING_TYPES = list(HOUSING_TYPES.values())  # API 기본값(4종 모두)�
 GU_TOUCH_DEG = 1e-5  # 경계 단순화로 생긴 약 1m 틈은 맞닿은 구로 본다
 # 검증용 실행 기록(추가만 한다). 저장소에 커밋해 다른 폴더·클론에서 다시 돌리는 것도 막는다.
 HELDOUT_LOG = Path(__file__).resolve().parents[3] / "docs" / "eval" / "heldout-runs.tsv"
+RESULT_FILES = ("personas.csv", "outcomes.csv", "summary.json")
 
 # 역마다 가장 가까운 행정동(폴리곤 안이면 거리 0)과 그 폴리곤 안에 있는지.
 _STATION_DONG = """
@@ -280,18 +280,30 @@ def write_results(
 ) -> None:
     """personas.csv · outcomes.csv(페르소나 × 7방법) · summary.json.
 
-    내용을 모두 만든 뒤에 폴더를 만든다. 중간에 실패하면 반쯤 쓴 검증용 폴더가 남지 않는다.
+    임시 폴더에 모두 쓴 뒤 새 출력 폴더를 확보한다. 완료를 나타내는 summary.json은 마지막에 옮긴다.
     """
     files = {
         "personas.csv": _csv_text([f.name for f in fields(Persona)], [asdict(p) for p in personas]),
         "outcomes.csv": _csv_text(_OUTCOME_COLUMNS, _outcome_rows(results)),
         "summary.json": _json_text(summary),
     }
-    out.mkdir(parents=True, exist_ok=True)
-    for name, text in files.items():
-        # CSV는 한국어 Windows Excel에서 바로 열리게 BOM을 붙인다.
-        encoding = "utf-8-sig" if name.endswith(".csv") else "utf-8"
-        (out / name).write_text(text, encoding=encoding, newline="")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".sari-eval-", dir=out.parent) as tmp:
+        staging = Path(tmp)
+        for name, content in files.items():
+            # CSV는 한국어 Windows Excel에서 바로 열리게 BOM을 붙인다.
+            encoding = "utf-8-sig" if name.endswith(".csv") else "utf-8"
+            (staging / name).write_text(content, encoding=encoding, newline="")
+        out.mkdir()
+        published = []
+        try:
+            for name in RESULT_FILES:
+                published.append((staging / name).replace(out / name))
+        except OSError:
+            for path in published:
+                path.unlink()
+            out.rmdir()
+            raise
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -310,7 +322,7 @@ def git_sha(repo: Path = Path(__file__).parent) -> str:
 
     추적하지 않는 파일(검증용 시작 표식, data/derived 그래프, 출력 폴더)은 dirty로 보지 않는다.
 
-    git이 없거나 저장소 밖이면 "unknown"이고 실행은 막지 않는다.
+    git이 없거나 저장소 밖이면 "unknown"이다.
     """
     try:
         sha = _git(repo, "rev-parse", "HEAD").strip()
@@ -330,26 +342,47 @@ def _heldout_logged(digest: str) -> bool:
 
 
 def _log_heldout(digest: str, out: Path, sha: str) -> None:
+    previous = HELDOUT_LOG.read_text(encoding="utf-8") if HELDOUT_LOG.exists() else ""
+    if any(line.split("\t")[0] == digest for line in previous.splitlines()):
+        return
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
-    with HELDOUT_LOG.open("a", encoding="utf-8", newline="") as f:
-        f.write(f"{digest}\t{stamp}\t{out}\t{sha}\n")
+    with tempfile.TemporaryDirectory(prefix=".sari-heldout-", dir=HELDOUT_LOG.parent) as tmp:
+        staged_log = Path(tmp) / HELDOUT_LOG.name
+        row = f"{digest}\t{stamp}\t{out}\t{sha}\n"
+        staged_log.write_text(previous + row, encoding="utf-8", newline="")
+        staged_log.replace(HELDOUT_LOG)
 
 
-def _claim_heldout(digest: str) -> None:
-    """검증용 시작 표식을 배타적으로 만든다. 겹쳐 시작한 두 번째 실행은 계산 전에 멈춘다.
-
-    표식은 지우지 않는다. 계산 중 실패해 결과가 없으면 사람이 확인하고 지운 뒤 다시 돌린다.
-    """
-    marker = HELDOUT_LOG.parent / f"heldout-{digest}.started"
+def _claim_heldout(marker: Path, out: Path, sha: str) -> None:
+    """같은 시드의 다른 실행은 계산 전에 멈춘다."""
     try:
         with marker.open("x", encoding="utf-8") as f:
-            f.write(datetime.now(UTC).isoformat(timespec="seconds") + "\n")
+            f.write(_json_text({"out": str(out.resolve()), "git_sha": sha}) + "\n")
     except FileExistsError:
         raise SystemExit(
-            f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다. 앞 실행이 실패했다면"
-            " 결과 폴더가 없는지 확인하고, 이 표식을 지우고"
-            " 다시 돌린다"
+            f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다."
+            " 완료된 결과 폴더는 --record-only로 기록한다."
+            " 중단된 실행은 개발 검증 문서의 복구 순서를 따른다."
         ) from None
+
+
+def _recover_record(marker: Path, out: Path, sha: str, seed: int) -> None:
+    """같은 실행의 완료된 파일만 확인하고 TSV 기록을 복구한다."""
+    try:
+        claim = json.loads(marker.read_text(encoding="utf-8"))
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise SystemExit(f"시작 표식과 완료된 요약을 읽을 수 없다: {err}") from err
+    expected = {"split": "heldout", "seed": seed, "git_sha": sha}
+    settings = summary.get("settings") if isinstance(summary, dict) else None
+    if (
+        claim != {"out": str(out.resolve()), "git_sha": sha}
+        or not isinstance(settings, dict)
+        or any(settings.get(k) != v for k, v in expected.items())
+        or not all((out / name).is_file() for name in RESULT_FILES)
+    ):
+        raise SystemExit("시작 표식과 완료된 결과의 경로·시드·커밋이 일치해야 한다")
+    _log_heldout(seed_digest(seed), out.resolve(), sha)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -357,23 +390,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--split", choices=("tuning", "heldout"), required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--commit", help="기준 검증용 작업 트리의 전체 커밋 SHA")
+    parser.add_argument("--record-only", action="store_true", help="기준 검증의 완료 기록만 복구")
     args = parser.parse_args(argv)
 
-    s = protocol.settings()  # 사전 등록 값이 비어 있으면 여기서 멈춘다
+    heldout = args.split == "heldout"
     digest = seed_digest(args.seed)
-    if args.split == "heldout" and (args.out.exists() or _heldout_logged(digest)):
+    marker = HELDOUT_LOG.parent / f"heldout-{digest}.started"
+    if args.record_only and not heldout:
+        parser.error("--record-only에는 --split heldout이 필요하다")
+    if not args.record_only and (args.out.exists() or (heldout and _heldout_logged(digest))):
         raise SystemExit(
-            f"검증용 결과가 이미 있다({args.out} 또는 {HELDOUT_LOG}). 검증용은 한 번만 돌린다"
+            f"결과 폴더 또는 완료 기록이 이미 있다({args.out}). 기준 검증은 한 번만 돌린다"
         )
-    sha = git_sha()  # 표식을 만들기 전에 읽어 요약과 실행 기록에 같은 값을 쓴다
-    if args.split == "heldout" and not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise SystemExit("기준 검증에는 변경 사항이 없는 Git 작업 트리와 실행 커밋이 필요하다")
-    if args.split == "heldout" and digest == protocol.HELDOUT_SEED_SHA256:
-        _claim_heldout(digest)  # 틀린 시드는 표식을 남기지 않고 generate가 거부한다
+    s = protocol.settings()  # 사전 등록 값이 비어 있으면 여기서 멈춘다
+    sha = git_sha()
+    if heldout:
+        if args.commit != sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise SystemExit(
+                "변경 사항이 없는 Git 작업 트리에서 --commit에 전체 실행 커밋을 지정한다"
+            )
+        if digest != protocol.HELDOUT_SEED_SHA256:
+            raise SystemExit("검증용 시드가 사전 등록 해시와 일치하지 않는다")
+        if args.record_only:
+            _recover_record(marker, args.out, sha, args.seed)
+            return 0
+        _claim_heldout(marker, args.out, sha)
     graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
     walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         # 실행 중 원본 경로가 바뀌어도 계산과 해시가 같은 바이트를 사용한다.
         graph_bytes = graph_path.read_bytes()
         walk_bytes = walk_path.read_bytes()
@@ -405,9 +452,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
     summary = summarize(results, s) | {"data": data}
     summary["settings"] |= {"split": args.split, "seed": args.seed, "git_sha": sha}
+    if heldout and git_sha() != sha:
+        raise SystemExit("검증 중 Git 작업 트리 또는 실행 커밋이 바뀌어 결과를 게시하지 않았다")
     write_results(args.out, personas, results, summary)
-    if args.split == "heldout":  # 결과를 다 쓴 뒤에 남긴다. 중간 실패는 시작 표식이 막는다
-        _log_heldout(digest, args.out, sha)
+    if heldout:
+        _log_heldout(digest, args.out.resolve(), sha)
     print(f"{args.split} seed={args.seed}: 페르소나 {len(personas)}명 → {args.out}")
     return 0
 
