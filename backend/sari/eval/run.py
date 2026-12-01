@@ -59,8 +59,9 @@ from sari.recommend import (
 
 ALL_HOUSING_TYPES = list(HOUSING_TYPES.values())  # API 기본값(4종 모두)과 같다
 GU_TOUCH_DEG = 1e-5  # 경계 단순화로 생긴 약 1m 틈은 맞닿은 구로 본다
+_CODE_DIR = Path(__file__).resolve().parent
 # 검증용 실행 기록(추가만 한다). 저장소에 커밋해 다른 폴더·클론에서 다시 돌리는 것도 막는다.
-HELDOUT_LOG = Path(__file__).resolve().parents[3] / "docs" / "eval" / "heldout-runs.tsv"
+HELDOUT_LOG = _CODE_DIR.parents[2] / "docs" / "eval" / "heldout-runs.tsv"
 RESULT_FILES = ("personas.csv", "outcomes.csv", "summary.json")
 
 # 역마다 가장 가까운 행정동(폴리곤 안이면 거리 0)과 그 폴리곤 안에 있는지.
@@ -317,7 +318,7 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
-def git_sha(repo: Path = Path(__file__).parent) -> str:
+def git_sha(repo: Path = _CODE_DIR) -> str:
     """실행한 코드의 커밋(추적하는 파일에 커밋 안 한 변경이 있으면 끝에 -dirty).
 
     추적하지 않는 파일(검증용 시작 표식, data/derived 그래프, 출력 폴더)은 dirty로 보지 않는다.
@@ -334,30 +335,47 @@ def git_sha(repo: Path = Path(__file__).parent) -> str:
     return f"{sha}-dirty" if dirty else sha
 
 
-def _heldout_logged(digest: str) -> bool:
-    if not HELDOUT_LOG.exists():
+def _heldout_logged(digest: str, log: Path, commit: str | None = None) -> bool:
+    if not log.is_file():
         return False
-    lines = HELDOUT_LOG.read_text(encoding="utf-8").splitlines()
-    return any(line.split("\t")[0] == digest for line in lines)
+    with log.open(encoding="utf-8", newline="") as f:
+        return any(
+            len(row) == 4 and row[0] == digest and (commit is None or row[3] == commit)
+            for row in csv.reader(f, delimiter="\t")
+        )
 
 
 def _log_heldout(digest: str, out: Path, sha: str) -> None:
     previous = HELDOUT_LOG.read_text(encoding="utf-8") if HELDOUT_LOG.exists() else ""
-    if any(line.split("\t")[0] == digest for line in previous.splitlines()):
+    if _heldout_logged(digest, HELDOUT_LOG):
         return
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
     with tempfile.TemporaryDirectory(prefix=".sari-heldout-", dir=HELDOUT_LOG.parent) as tmp:
         staged_log = Path(tmp) / HELDOUT_LOG.name
-        row = f"{digest}\t{stamp}\t{out}\t{sha}\n"
-        staged_log.write_text(previous + row, encoding="utf-8", newline="")
+        with staged_log.open("w", encoding="utf-8", newline="") as f:
+            if previous:
+                f.write(previous.rstrip("\n") + "\n")
+            csv.writer(f, delimiter="\t", lineterminator="\n").writerow(
+                [digest, stamp, out.name, sha]
+            )
         staged_log.replace(HELDOUT_LOG)
 
 
+def _heldout_marker(digest: str, repo: Path = _CODE_DIR) -> Path:
+    common_dir = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    return Path(common_dir) / "sari-eval" / f"heldout-{digest}.started"
+
+
+def _claim_details(out: Path, sha: str) -> dict[str, str]:
+    return {"out": str(out.resolve()), "git_sha": sha, "log": str(HELDOUT_LOG.resolve())}
+
+
 def _claim_heldout(marker: Path, out: Path, sha: str) -> None:
-    """같은 시드의 다른 실행은 계산 전에 멈춘다."""
+    """같은 저장소에 연결된 작업 트리에서 독립 실행이 중복되지 않게 한다."""
+    marker.parent.mkdir(exist_ok=True)
     try:
         with marker.open("x", encoding="utf-8") as f:
-            f.write(_json_text({"out": str(out.resolve()), "git_sha": sha}) + "\n")
+            f.write(_json_text(_claim_details(out, sha)) + "\n")
     except FileExistsError:
         raise SystemExit(
             f"검증용 실행이 이미 시작됐다({marker}). 검증용은 한 번만 돌린다."
@@ -376,7 +394,7 @@ def _recover_record(marker: Path, out: Path, sha: str, seed: int) -> None:
     expected = {"split": "heldout", "seed": seed, "git_sha": sha}
     settings = summary.get("settings") if isinstance(summary, dict) else None
     if (
-        claim != {"out": str(out.resolve()), "git_sha": sha}
+        claim != _claim_details(out, sha)
         or not isinstance(settings, dict)
         or any(settings.get(k) != v for k, v in expected.items())
         or not all((out / name).is_file() for name in RESULT_FILES)
@@ -391,15 +409,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commit", help="기준 검증용 작업 트리의 전체 커밋 SHA")
-    parser.add_argument("--record-only", action="store_true", help="기준 검증의 완료 기록만 복구")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--record-only", action="store_true", help="기준 검증의 완료 기록만 복구")
+    mode.add_argument("--reproduce-from", type=Path, help="이미 완료한 기준 검증의 TSV")
     args = parser.parse_args(argv)
 
     heldout = args.split == "heldout"
     digest = seed_digest(args.seed)
-    marker = HELDOUT_LOG.parent / f"heldout-{digest}.started"
-    if args.record_only and not heldout:
-        parser.error("--record-only에는 --split heldout이 필요하다")
-    if not args.record_only and (args.out.exists() or (heldout and _heldout_logged(digest))):
+    if (args.record_only or args.reproduce_from) and not heldout:
+        parser.error("--record-only와 --reproduce-from에는 --split heldout이 필요하다")
+    first_heldout = heldout and not args.record_only and args.reproduce_from is None
+    if not args.record_only and (
+        args.out.exists() or (first_heldout and _heldout_logged(digest, HELDOUT_LOG))
+    ):
         raise SystemExit(
             f"결과 폴더 또는 완료 기록이 이미 있다({args.out}). 기준 검증은 한 번만 돌린다"
         )
@@ -412,10 +434,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if digest != protocol.HELDOUT_SEED_SHA256:
             raise SystemExit("검증용 시드가 사전 등록 해시와 일치하지 않는다")
-        if args.record_only:
-            _recover_record(marker, args.out, sha, args.seed)
-            return 0
-        _claim_heldout(marker, args.out, sha)
+        if args.reproduce_from is not None:
+            if not _heldout_logged(digest, args.reproduce_from, sha):
+                raise SystemExit("재현에 사용할 완료 TSV에 해당 검증 시드와 커밋이 없다")
+        else:
+            marker = _heldout_marker(digest)
+            if args.record_only:
+                _recover_record(marker, args.out, sha, args.seed)
+                return 0
+            _claim_heldout(marker, args.out, sha)
     graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
     walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
@@ -455,7 +482,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if heldout and git_sha() != sha:
         raise SystemExit("검증 중 Git 작업 트리 또는 실행 커밋이 바뀌어 결과를 게시하지 않았다")
     write_results(args.out, personas, results, summary)
-    if heldout:
+    if first_heldout:
         _log_heldout(digest, args.out.resolve(), sha)
     print(f"{args.split} seed={args.seed}: 페르소나 {len(personas)}명 → {args.out}")
     return 0
