@@ -837,6 +837,10 @@ def test_refresh_rent_statistics_with_real_db(migrated_db, tmp_path, monkeypatch
     assert contracts_before == contracts_after
     assert units_before == units_after
 
+    with pytest.raises(RentLoadError, match="운영 통계 기간을 과거로 변경할 수 없다") as exc:
+        load_handler.handler({**event, "as_of": "2026-10-28"}, None)
+    assert exc.value.code == "stale_stats_period"
+
 
 def test_refresh_rent_statistics_preserves_existing_stats_on_failure(
     migrated_db, tmp_path, monkeypatch
@@ -973,63 +977,6 @@ def test_verify_rent_contract_status(
     assert result["matches_load_unit"] is expected_match
     assert result["row_count"] == actual[0]
     assert result["checksum"] == actual[1]
-
-
-@pytest.mark.parametrize(
-    ("current_end", "as_of", "rejected"),
-    [
-        (None, date(2026, 11, 28), False),
-        (date(2026, 9, 30), date(2026, 11, 28), False),
-        (date(2026, 9, 30), date(2026, 12, 1), False),
-        (date(2026, 9, 30), date(2026, 10, 28), True),
-    ],
-)
-def test_refresh_rent_statistics_period_guard(
-    monkeypatch,
-    current_end,
-    as_of,
-    rejected,
-):
-    conn = MagicMock()
-    conn.__enter__.return_value = conn
-
-    conn.execute.side_effect = [
-        Mock(),
-        Mock(fetchone=Mock(return_value=(current_end,))),
-    ]
-
-    start, end = rent.stats_period(
-        as_of,
-        rent.EXCLUDE_RECENT_MONTHS,
-        rent.WINDOW_MONTHS,
-    )
-
-    refresh = Mock(
-        return_value=rent.StatsResult(
-            start,
-            end,
-            {"dong": 1, "gu": 0, "seoul": 0},
-            0,
-        )
-    )
-
-    monkeypatch.setattr(load_handler, "_connect", lambda: conn)
-    monkeypatch.setattr(rent, "refresh_rent_stats", refresh)
-
-    if rejected:
-        with pytest.raises(
-            rent.RentLoadError,
-            match="운영 통계 기간을 과거로 변경할 수 없다",
-        ):
-            load_handler.refresh_rent_statistics(as_of)
-
-        refresh.assert_not_called()
-    else:
-        result = load_handler.refresh_rent_statistics(as_of)
-
-        assert result["status"] == "refreshed"
-        assert result["period_end"] == end.isoformat()
-        refresh.assert_called_once_with(conn, as_of)
 
 
 # S10a 안전시설 승인 스냅샷 통합 테스트
@@ -1359,6 +1306,7 @@ def test_safety_raw_waits_for_approval(source, work):
     [
         ("missing_csv", "승인 스냅샷 파일 구성"),
         ("missing_evidence", "검증 근거"),
+        ("wrong_purpose", "정해진 방범 목적"),
         ("mixed_version", "원천 ID 집합"),
     ],
 )
@@ -1380,7 +1328,7 @@ def test_safety_release_rejects_invalid_reference(tmp_path, work, case, message)
             files,
         )
 
-    elif case == "missing_evidence":
+    elif case in {"missing_evidence", "wrong_purpose"}:
         files = _safety_snapshot_files(
             objects,
             safety.RELEASE_SOURCE,
@@ -1388,7 +1336,11 @@ def test_safety_release_rejects_invalid_reference(tmp_path, work, case, message)
 
         approval = json.loads(files["approval.json"])
 
-        del approval["sources"][safety.BELL_SOURCE]["coordinate_evidence"]
+        bell = approval["sources"][safety.BELL_SOURCE]
+        if case == "missing_evidence":
+            del bell["coordinate_evidence"]
+        else:
+            bell["allowed_purposes"].append("기타")
 
         files["approval.json"] = json.dumps(approval).encode()
 
@@ -1437,7 +1389,7 @@ def test_safety_release_rejects_invalid_reference(tmp_path, work, case, message)
     conn = FakeConn()
 
     with pytest.raises(ValueError, match=message):
-        load_object(
+        _load_authorized_safety_fixture(
             FakeS3(objects),
             BUCKET,
             key,
@@ -1472,12 +1424,39 @@ def _safety_loader_dsn(migrated_db):
     )
 
 
+def _load_authorized_safety_fixture(s3, bucket, key, **kwargs):
+    digest = hashlib.sha256(s3.objects[key]).hexdigest()
+    return load_handler.load_safety_release(
+        s3, bucket, key, approved_manifest_sha256=digest, **kwargs
+    )
+
+
+def test_safety_release_waits_for_configured_digest(work, monkeypatch):
+    monkeypatch.delenv("SARI_APPROVED_SAFETY_RELEASE_SHA256", raising=False)
+    key = f"raw/{safety.RELEASE_SOURCE}/{SAFETY_COLLECTED.isoformat()}/manifest.json"
+    s3 = FakeS3({})
+    result = load_object(s3, BUCKET, key, connect=_no_connect, tmp_dir=work)
+    assert result["status"] == "awaiting_approval"
+    assert s3.downloaded == []
+
+
+def test_safety_release_other_digest_stops_after_manifest(tmp_path, work, monkeypatch):
+    objects, key = _make_safety_objects(tmp_path / "original")
+    monkeypatch.setenv("SARI_APPROVED_SAFETY_RELEASE_SHA256", "0" * 64)
+    s3 = FakeS3(objects)
+    with pytest.raises(ValueError, match="발행 manifest의 SHA-256"):
+        load_object(s3, BUCKET, key, connect=_no_connect, tmp_dir=work)
+    assert s3.downloaded == [key]
+
+
 def test_safety_release_end_to_end(migrated_db, tmp_path, work, monkeypatch):
     loader_dsn = _safety_loader_dsn(migrated_db)
 
     monkeypatch.setenv("DATABASE_URL", loader_dsn)
 
     objects, key = _make_safety_objects(tmp_path / "src")
+    digest = hashlib.sha256(objects[key]).hexdigest()
+    monkeypatch.setenv("SARI_APPROVED_SAFETY_RELEASE_SHA256", digest)
 
     first = load_object(
         FakeS3(objects),
@@ -1599,7 +1578,7 @@ def test_safety_coverage_uses_pre_merge_counts(
         tmp_path, cctv_per_gu=1, integrated_districts=integrated_districts
     )
 
-    result = load_object(FakeS3(objects), BUCKET, key, tmp_dir=work)
+    result = _load_authorized_safety_fixture(FakeS3(objects), BUCKET, key, tmp_dir=work)
 
     assert result["cctv_count"] == 25 - integrated_districts
     assert result["bell_count"] == 25
@@ -1619,7 +1598,7 @@ def test_safety_drop_guard_uses_pre_merge_counts(migrated_db, tmp_path, work, mo
     original, original_key = _make_safety_objects(
         tmp_path / "original", cctv_per_gu=3, integrated_districts=25
     )
-    first = load_object(FakeS3(original), BUCKET, original_key, tmp_dir=work)
+    first = _load_authorized_safety_fixture(FakeS3(original), BUCKET, original_key, tmp_dir=work)
     assert first["cctv_count"] == 50  # 병합 전 75개
     with psycopg.connect(migrated_db) as conn:
         before = _safety_database_state(conn)
@@ -1628,7 +1607,7 @@ def test_safety_drop_guard_uses_pre_merge_counts(migrated_db, tmp_path, work, mo
         tmp_path / "updated", collected=date(2026, 12, 1), cctv_per_gu=1
     )
     with pytest.raises(LoadHeldError, match="cctv 75 → 25"):
-        load_object(FakeS3(updated), BUCKET, updated_key, tmp_dir=work)
+        _load_authorized_safety_fixture(FakeS3(updated), BUCKET, updated_key, tmp_dir=work)
 
     with psycopg.connect(migrated_db) as conn:
         assert _safety_database_state(conn) == before
@@ -1639,7 +1618,7 @@ def test_safety_rejects_older_release_with_same_raw_snapshots(
 ):
     monkeypatch.setenv("DATABASE_URL", _safety_loader_dsn(migrated_db))
     objects, original_key = _make_safety_objects(tmp_path / "original")
-    load_object(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
+    _load_authorized_safety_fixture(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
 
     files = _safety_snapshot_files(objects, safety.RELEASE_SOURCE)
     approval = json.loads(files["approval.json"])
@@ -1658,7 +1637,7 @@ def test_safety_rejects_older_release_with_same_raw_snapshots(
     )
     objects.update(_objects(newer_folder))
     newer_key = f"raw/{safety.RELEASE_SOURCE}/{newer_day}/manifest.json"
-    load_object(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
+    _load_authorized_safety_fixture(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
 
     with psycopg.connect(migrated_db) as conn:
         before = _safety_database_state(conn)
@@ -1670,7 +1649,7 @@ def test_safety_rejects_older_release_with_same_raw_snapshots(
     assert f"release={newer_key}:{hashlib.sha256(objects[newer_key]).hexdigest()}" in version
 
     with pytest.raises(ValueError, match="이전 안심 승인본"):
-        load_object(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
+        _load_authorized_safety_fixture(FakeS3(objects), BUCKET, original_key, tmp_dir=work)
 
     approval["reviewed_districts"][gu] = ["keep", "changed same-day review"]
     files["approval.json"] = json.dumps(approval).encode()
@@ -1678,7 +1657,7 @@ def test_safety_rejects_older_release_with_same_raw_snapshots(
         tmp_path / "same-day", objects, safety.RELEASE_SOURCE, files, collected=newer_day
     )
     with pytest.raises(ValueError, match="같은 수집일의 안심 승인본"):
-        load_object(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
+        _load_authorized_safety_fixture(FakeS3(objects), BUCKET, newer_key, tmp_dir=work)
 
     with psycopg.connect(migrated_db) as conn:
         assert _safety_database_state(conn) == before
@@ -1693,7 +1672,7 @@ def test_safety_release_preserves_previous_data_on_failure(
 
     original, original_key = _make_safety_objects(tmp_path / "original")
 
-    result = load_object(
+    result = _load_authorized_safety_fixture(
         FakeS3(original),
         BUCKET,
         original_key,
@@ -1739,7 +1718,7 @@ def test_safety_release_preserves_previous_data_on_failure(
         RuntimeError,
         match="synthetic failure",
     ):
-        load_object(
+        _load_authorized_safety_fixture(
             FakeS3(updated),
             BUCKET,
             updated_key,
@@ -1753,9 +1732,11 @@ def test_safety_release_preserves_previous_data_on_failure(
     assert list(work.iterdir()) == []
 
 
-def _hira_xml(rows, *, total=None):
+def _hira_xml(rows, *, total=None, page=1, page_size=None):
     if total is None:
         total = len(rows)
+    if page_size is None:
+        page_size = len(rows)
 
     items = "".join(
         "<item>" + "".join(f"<{key}>{value}</{key}>" for key, value in row.items()) + "</item>"
@@ -1767,6 +1748,8 @@ def _hira_xml(rows, *, total=None):
         "<header><resultCode>00</resultCode></header>"
         "<body>"
         f"<totalCount>{total}</totalCount>"
+        f"<pageNo>{page}</pageNo>"
+        f"<numOfRows>{page_size}</numOfRows>"
         f"<items>{items}</items>"
         "</body>"
         "</response>"
@@ -1814,15 +1797,19 @@ def test_hira_snapshot_loads_as_loader_role(
             }
         )
 
-    raw = _hira_xml(rows)
-
     collected = date(2026, 12, 1)
+
+    def pages(records):
+        return {
+            f"page_{page:04d}.xml": _hira_xml([row], total=len(records), page=page, page_size=1)
+            for page, row in reversed(list(enumerate(records, 1)))
+        }
 
     folder = write_snapshot(
         tmp_path,
         source,
         collected,
-        {"page_0001.xml": raw},
+        pages(rows),
         source_url="https://example.test",
         base_date=collected.isoformat(),
         row_count=len(rows),
@@ -1861,7 +1848,7 @@ def test_hira_snapshot_loads_as_loader_role(
 
         unit_before = conn.execute(
             """
-            SELECT unit, row_count, checksum, snapshot
+            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at
             FROM load_unit
             WHERE source = %s
         """,
@@ -1871,6 +1858,7 @@ def test_hira_snapshot_loads_as_loader_role(
     assert before == [("hira-001", category)]
     assert len(unit_before) == 1
     assert unit_before[0][:2] == (category, 1)
+    assert len(unit_before[0][4]) == 64
 
     second = load_object(
         FakeS3(objects),
@@ -1880,6 +1868,20 @@ def test_hira_snapshot_loads_as_loader_role(
     )
 
     assert first == second
+
+    changed_rows = [dict(rows[0], yadmNm="같은 날 변경된 시설"), *rows[1:]]
+    changed_folder = write_snapshot(
+        tmp_path / "changed",
+        source,
+        collected,
+        pages(changed_rows),
+        source_url="https://example.test",
+        base_date=collected.isoformat(),
+        row_count=len(rows),
+    )
+
+    with pytest.raises(ValueError, match="같은 수집일"):
+        load_object(FakeS3(_objects(changed_folder)), BUCKET, key, tmp_dir=work)
 
     older_day = date(2026, 11, 30)
     older_folder = write_snapshot(
@@ -1912,7 +1914,7 @@ def test_hira_snapshot_loads_as_loader_role(
 
         unit_after = conn.execute(
             """
-            SELECT unit, row_count, checksum, snapshot
+            SELECT unit, row_count, checksum, snapshot, snapshot_sha256, loaded_at
             FROM load_unit
             WHERE source = %s
         """,
@@ -1923,12 +1925,30 @@ def test_hira_snapshot_loads_as_loader_role(
     assert unit_before == unit_after
     assert list(work.iterdir()) == []
 
+    with psycopg.connect(migrated_db) as conn:
+        conn.execute(
+            "UPDATE load_unit SET snapshot_collected = NULL, snapshot_sha256 = NULL"
+            " WHERE source = %s",
+            (source,),
+        )
+
+    with pytest.raises(ValueError, match="같은 수집일"):
+        load_object(FakeS3(_objects(changed_folder)), BUCKET, key, tmp_dir=work)
+    assert load_object(FakeS3(objects), BUCKET, key, tmp_dir=work) == first
+
+    with psycopg.connect(migrated_db) as conn:
+        (digest, loaded_at) = conn.execute(
+            "SELECT snapshot_sha256, loaded_at FROM load_unit WHERE source = %s", (source,)
+        ).fetchone()
+        assert (digest, loaded_at) == unit_before[0][4:]
+
 
 @pytest.mark.parametrize(
     "source",
     ["hira-hospital", "hira-pharmacy"],
 )
-def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source):
+@pytest.mark.parametrize("case", ["missing", "duplicate", "page_size"])
+def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, case):
     rows = [
         {
             "ykiho": "hira-001",
@@ -1939,20 +1959,33 @@ def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source):
         }
     ]
 
-    # API 전체 행 수는 2건이지만 실제 수집은 1건이다.
-    raw = _hira_xml(rows, total=2)
+    # 중복 페이지와 다른 페이지 크기는 총 행 수를 맞춰도 적재할 수 없다.
+    files = {"first.xml": _hira_xml(rows, total=2)}
+    message = "원본 행 수 불일치"
+    if case == "duplicate":
+        files["second.xml"] = _hira_xml([dict(rows[0], ykiho="hira-002")], total=2)
+        message = "pageNo 중복"
+    elif case == "page_size":
+        files = {
+            "first.xml": _hira_xml(rows, total=3),
+            "second.xml": _hira_xml(
+                [dict(rows[0], ykiho="hira-002")], total=3, page=2, page_size=2
+            ),
+            "third.xml": _hira_xml([dict(rows[0], ykiho="hira-003")], total=3, page=3),
+        }
+        message = "numOfRows가 일치하지 않는다"
 
     folder = write_snapshot(
         tmp_path,
         source,
         date(2026, 12, 1),
-        {"page_0001.xml": raw},
+        files,
         source_url="https://example.test",
         base_date="2026-12-01",
-        row_count=1,
+        row_count=len(files),
     )
 
-    with pytest.raises(ValueError, match="원본 행 수 불일치"):
+    with pytest.raises(ValueError, match=message):
         load_object(
             FakeS3(_objects(folder)),
             BUCKET,
@@ -1971,7 +2004,7 @@ def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source):
     assert list(work.iterdir()) == []
 
 
-@pytest.mark.parametrize("case", ["success", "stale_walk", "scores_failed"])
+@pytest.mark.parametrize("case", ["success", "stale_walk", "scores_failed", "changes_disabled"])
 def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, case):
     from sari import scores
     from sari.commute import build
@@ -2052,6 +2085,10 @@ def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, cas
         password="test-only-password",
     )
     monkeypatch.setenv("DATABASE_URL", loader_dsn)
+    if case == "changes_disabled":
+        monkeypatch.delenv("SARI_ALLOW_REP_POINT_CHANGES", raising=False)
+    else:
+        monkeypatch.setenv("SARI_ALLOW_REP_POINT_CHANGES", "true")
 
     compute = scores.compute_dong_scores
 
@@ -2070,7 +2107,11 @@ def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, cas
     event = {"action": "refresh_dong_scores"}
 
     if case != "success":
-        expected_error = build.StaleDongWalkError if case == "stale_walk" else RuntimeError
+        expected_error = {
+            "stale_walk": build.StaleDongWalkError,
+            "scores_failed": RuntimeError,
+            "changes_disabled": ValueError,
+        }[case]
         with pytest.raises(expected_error):
             load_handler.handler(event, None)
 
@@ -2094,6 +2135,7 @@ def test_refresh_dong_scores_transaction(migrated_db, tmp_path, monkeypatch, cas
         assert conn.execute("SELECT count(*) FROM dong_safety_score").fetchone()[0] == 0
         conn.execute(seed_published_scores)
 
+    monkeypatch.delenv("SARI_ALLOW_REP_POINT_CHANGES")
     second = load_handler.handler(event, None)
 
     assert second["status"] == "refreshed"

@@ -136,6 +136,8 @@ def test_rone_keeps_sources_and_newer_revisions_separate_from_published_rates(
         "missing_size",
         "duplicate",
         "wrong_table",
+        "month_suffix",
+        "invalid_month",
         "invalid_rate",
         "wrong_total",
     ],
@@ -154,6 +156,12 @@ def test_rone_rejects_invalid_snapshot_and_preserves_rates(migrated_db, tmp_path
 
     elif case == "wrong_table":
         rows[0]["STATBL_ID"] = "WRONG_TABLE"
+
+    elif case == "month_suffix":
+        rows[0]["WRTTIME_IDTFR_ID"] = "202609-extra"
+
+    elif case == "invalid_month":
+        rows[0]["WRTTIME_IDTFR_ID"] = "202613"
 
     elif case == "invalid_rate":
         rows[0]["DTA_VAL"] = "-1"
