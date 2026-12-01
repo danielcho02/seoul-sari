@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from sari.api.areas import CommuteData, CommuteStore, get_commute_store
 from sari.api.main import app
+from sari.commute import build
 from sari.commute.build import file_sha256, write_dong_walk
 from sari.eval import protocol, run
 from sari.eval.fare import FareConfig
@@ -394,6 +395,18 @@ def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
     assert data["dong_walk_sha256"] == walk_hash != file_sha256(walk)
 
 
+def test_cli_uses_the_legacy_commute_pair_with_no_paths_configured(cli, monkeypatch):
+    graph = cli / "commute_graph_v1.json"
+    monkeypatch.setattr(build, "DEFAULT_OUT", cli / "new" / graph.name)
+    monkeypatch.setattr(build, "LEGACY_OUT", graph)
+    monkeypatch.delenv("SARI_COMMUTE_GRAPH")
+    monkeypatch.delenv("SARI_DONG_WALK")
+    out = cli / "tuning-1"
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(out)]) == 0
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["data"]["graph_sha256"] == file_sha256(graph)
+
+
 def _heldout_args(out, commit="a" * 40):
     return ["--split", "heldout", "--seed", str(HELD), "--out", str(out), "--commit", commit]
 
@@ -543,8 +556,8 @@ def test_git_sha_ignores_untracked_files_in_a_real_repo(tmp_path):
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git이 없다")
 def test_linked_worktrees_share_the_heldout_claim(tmp_path):
-    repo = tmp_path / "repo"
-    other = tmp_path / "other"
+    repo = tmp_path / "저장소"
+    other = tmp_path / "연결 작업 트리"
     repo.mkdir()
     run._git(repo, "init", "-q")
     run._git(

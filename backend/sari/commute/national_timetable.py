@@ -1,6 +1,7 @@
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import time
+from io import BytesIO
 from itertools import pairwise
 from pathlib import Path
 
@@ -227,7 +228,7 @@ def parse_row(row: tuple) -> list[NationalStop]:
 
 
 def read_national_timetable(
-    path: Path,
+    path: Path | BytesIO,
 ) -> tuple[list[NationalStop], dict[str, int]]:
     # 로컬 XLSX 가공 시에만 필요한 의존성.
     from openpyxl import load_workbook

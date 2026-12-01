@@ -25,13 +25,15 @@ aws sts get-caller-identity
 
 ## 2. API·DB·버킷 배포
 
+기존 스택은 아래 [기존 스택 재배포](#기존-스택-재배포) 절차를 따른다.
+대표점 불일치가 나오면 8장의 분리된 환경 전환 절차를 따른다.
+
 `.env`에 `DB_MASTER_PASSWORD`, `SARI_API_DB_PASSWORD`, `SARI_LOADER_DB_PASSWORD`(영문·숫자 12자 이상)를 채운 뒤:
 
 ```bash
 cd infra
 env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
-python prepare_lambda_source.py
-sam build
+python build_lambda.py &&
 sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
 ```
 
@@ -39,7 +41,7 @@ sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)
 - 한국어 Windows에서 SAM이 `UnicodeDecodeError: 'cp949'`로 멈추면 `export PYTHONUTF8=1` 후 다시 실행한다.
 
 - RDS 생성 때문에 첫 배포는 10~15분 걸린다. RDS는 켜져 있는 동안 과금된다(`docs/plan.md` 8장). 안 쓰는 주에는 `aws rds stop-db-instance --db-instance-identifier <id>`로 멈춘다(7일 뒤 자동으로 켜진다).
-- 첫 배포 뒤, 마이그레이션 파일이 늘 때, **DB 비밀번호를 바꿨을 때** 마이그레이션 Lambda를 부른다(비밀번호는 Lambda 환경변수만 바뀌고 DB 사용자는 이 호출 때 바뀐다). RDS는 밖에서 접속할 수 없다.
+- 첫 배포 뒤에는 **스냅샷 업로드와 수집 일정 활성화 전에** 마이그레이션 Lambda를 부른다. 기존 스택에서 DB 비밀번호를 바꿨다면 스택 갱신 뒤 이 Lambda를 다시 호출해 DB 사용자에게 새 비밀번호를 적용한다. RDS는 밖에서 접속할 수 없다.
 
 ```bash
 aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
@@ -76,8 +78,71 @@ curl -s <ApiUrl>/health
 DB 비밀번호, 서울 열린데이터 API 키, CloudFront 사용 여부, 수집 일정 등
 기존 파라미터가 의도하지 않게 바뀌지 않도록 한다.
 
+- 배포할 통근 스냅샷에 대해 8장의 `snapshot verify`를 실행한다.
+- 기존 스택의 선행 릴리스까지 마이그레이션을 적용한 상태에서 진행한다.
+  이번 릴리스의 테이블과 열 추가는 아래 절차로 **마이그레이션을 먼저 적용한 뒤**
+  API·적재 Lambda가 포함된 변경 세트를 실행한다. 기존 전월세·생활시설
+  적재기는 추가 열을 무시하고 계속 실행된다. 새 적재기는 이 열을 사용한다.
+- 수집 일정 실행과 겹치지 않는 시간을 잡고 그동안 수동 수집과 manifest
+  업로드, 적재 Lambda 직접 호출을 멈춘다. 이미 받은 적재는 완료 로그나
+  DLQ를 확인한 뒤 전환한다. 배포 검증 후 업로드를 재개한다.
+
+#### 기존 DB에 마이그레이션 먼저 적용
+
+저장소 루트에서 실행한다. 같은 릴리스의 코드를 기존 스택의 수동
+마이그레이션 Lambda에 먼저 넣는다. 스택 변경 세트는 이 호출이 성공한
+뒤 실행한다. 사용 중인 AWS 계정과 스택 이름을 확인하고, 다른 스택은
+`stack`과 `region`을 해당 값으로 바꾼다.
+
+```bash
+(
+  set -euo pipefail
+  stack=seoul-sari
+  region=us-east-1
+  export AWS_PAGER=""
+  fn=$(aws cloudformation describe-stack-resource --region "$region" \
+    --stack-name "$stack" --logical-resource-id MigrateFunction \
+    --query StackResourceDetail.PhysicalResourceId --output text)
+  test -n "$fn"
+  test "$fn" != None
+
+  python infra/build_lambda.py --common-function MigrateFunction
+  partial=infra/.aws-sam/partial/MigrateFunction
+  python -c 'import shutil, sys; shutil.make_archive(sys.argv[1] + "/migration", "zip", sys.argv[1] + "/MigrateFunction")' "$partial"
+  revision=$(aws lambda get-function-configuration --region "$region" \
+    --function-name "$fn" --query RevisionId --output text)
+  code_sha=$(aws lambda update-function-code --region "$region" \
+    --function-name "$fn" --revision-id "$revision" \
+    --zip-file "fileb://$partial/migration.zip" --query CodeSha256 --output text)
+  test -n "$code_sha"
+  test "$code_sha" != None
+  aws lambda wait function-updated --region "$region" --function-name "$fn"
+  test "$code_sha" = "$(aws lambda get-function-configuration --region "$region" \
+    --function-name "$fn" --query CodeSha256 --output text)"
+  outcome=$(aws lambda invoke --region "$region" --function-name "$fn" \
+    --cli-read-timeout 150 --query '[StatusCode, FunctionError]' --output text \
+    "$partial/migration-result.json")
+  cat "$partial/migration-result.json"
+  test "$outcome" = "$(printf '200\tNone')"
+  python -c 'import json, sys; r=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(not (isinstance(r.get("applied"), list) and r.get("login_roles") == ["sari_api", "sari_loader"]))' "$partial/migration-result.json"
+)
+```
+
+종료 코드가 0일 때만 스택 갱신을 진행한다. `applied`가 빈 배열이면
+이 릴리스의 SQL 파일이 이미 적용되고 파일 해시도 기존 기록과 일치한
+상태다. 마이그레이션이나 Lambda 갱신이 실패하면 현재 API·적재기를
+사용하면서 오류를 해결하고 위 단계를 재실행한다. DB가 갱신된 뒤
+스택 배포가 롤백되면 롤백된 Lambda에서 마이그레이션을 호출하기 전에
+이 릴리스의 마이그레이션 패키지를 다시 설치한다.
+
+명령 동작은 [Lambda 코드 갱신](https://docs.aws.amazon.com/cli/latest/reference/lambda/update-function-code.html)과
+[동기 호출](https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html)을 참조한다.
+
+#### 변경 세트 생성 및 적용
+
+- 저장소 루트에서 `python infra/build_lambda.py`로 전체 패키지를 새로 빌드한다.
 - 배포 전에 현재 스택 상태와 파라미터 이름을 확인한다.
-- `sam deploy --no-execute-changeset`으로 변경 세트를 먼저 생성한다.
+- `infra` 폴더에서 `sam deploy --no-execute-changeset`으로 변경 세트를 먼저 생성한다.
 - 변경 세트의 리소스 변경 내용과 파라미터 변경 여부를 확인한다.
 - 기존 파라미터를 유지하는 갱신이면 CloudFormation 변경 세트에서
   기존 파라미터에 `UsePreviousValue=true`를 명시한다.
@@ -148,12 +213,39 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 
 ## 4. 되돌리기
 
-- 코드: `git revert` → 이전 커밋에서 2·3단계를 다시 실행한다.
+- 코드: 이전 패키지의 통근 파일과 DB 대표점이 같고 스키마가 이전 코드와 호환되면 기존 스택에서 아래 절차대로 API·적재기·프런트를 함께 되돌린다. 대표점이 바뀌었거나 스키마가 호환되지 않으면 8장 절차대로 이전 사이트·API·DB가 함께 있는 환경으로 연결을 되돌린다.
 - DB 스키마: 마이그레이션은 **전진 전용**이다(되돌림 파일이 없고, 적용한 파일은 고치지 않는다 — 고치면 적용기가 sha256 불일치로 멈춘다). 되돌릴 때는 반대 작업을 하는 새 마이그레이션 파일을 추가하고 마이그레이션 Lambda를 다시 부른다.
-- DB 데이터: 적재는 멱등이고 원본은 S3 `raw/`에 남아 있으므로, 잘못 들어간 데이터는 해당 스냅샷을 다시 적재해 덮어쓴다(`docs/plan.md` 1장 규칙 7).
+- DB 데이터: 원본은 S3 `raw/`에 남는다. 같은 원본으로 실패한 적재를 재시도할 수 있다. 최신 수집일을 확인하는 전월세·심평원 데이터는 오래된 원본을 바로 올려도 최신 데이터를 대체할 수 없다. 원천을 다시 수집해 정정하거나 이전 DB를 별도 환경에 복원하고 검증한 뒤 전환한다.
 - 최후 수단(스키마·데이터가 함께 망가진 경우): RDS 자동 백업(보존 1일)으로 시점 복원한다. 새 인스턴스로 복원되므로 `aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <DB 식별자> --target-db-instance-identifier <DB 식별자>-restore --restore-time <UTC 시각>` 뒤 스택을 지우고 새로 배포하는 편이 단순하다(새 배포는 아래 "남은 데이터 버킷으로 다시 배포"를 따른다). 복원은 수십 분 걸리고 그동안 과금된다.
 - 마이그레이션 순서: 병렬 PR 때문에 "이미 적용한 최신 파일보다 앞 순서" 파일이 생기면 적용기가 거부한다. 공유 DB에서는 병합 순서를 맞춰 다시 적용하고, 로컬 개발 DB에서만 `SARI_ALLOW_UNORDERED_MIGRATIONS=1`로 허용한다.
 - 전부 지우기: `aws s3 rm s3://<SiteBucketName> --recursive` 후 `sam delete --stack-name seoul-sari`. 버킷이 비어 있지 않으면 스택 삭제가 실패한다. 데이터 버킷(`DataBucketName`)은 원본 보관용이라 `Retain`이다. 스택을 지워도 남는다. 다시 만들 때는 아래 절을 따른다.
+
+### 기존 스택에서 코드 되돌리기
+
+현재 DB에 적용한 SQL과 현재 릴리스의 생활편의 점수 계산 모듈을 보존한다.
+마이그레이션은 적용했던 파일의 이름과 내용을 검사한다. 생활편의 점수
+모듈은 같은 DB에서 심평원 시설과 기존 상가 시설이 중복 집계되지 않게
+하며, 동과 건물 재계산에 같은 기준을 적용한다.
+
+```bash
+rollback_commit='<이전코드커밋>'
+deployed_commit='<현재DB에적용한활성릴리스커밋>'
+git worktree add --detach ../seoul-sari-rollback "$rollback_commit"
+cd ../seoul-sari-rollback
+git restore --source "$deployed_commit" -- backend/sari/db/migrations backend/sari/scores.py
+```
+
+이 작업 트리의 이전 API·적재 코드에 복원한 SQL과 점수 계산 모듈을 포함해 패키징한다.
+배포 뒤 건물 재적재나 동 점수 갱신에도 이 작업 트리를 사용한다.
+통근 파일 검증에는 현재 릴리스 작업 트리의 `snapshot --root <데이터루트> verify`를
+사용한다. `<데이터루트>`는 롤백 패키지에 넣을 통근 파일 쌍의 `derived/` 상위 경로다.
+2장의 마이그레이션 선행 절차에서 현재 DB에 적용한 SQL 목록이 그대로
+포함된 마이그레이션 패키지를 사용한다. 이전 릴리스에 단독 빌드 도구가
+없으면 그 패키지는 현재 릴리스 작업 트리에서 만들고, 전체 API·적재
+패키지는 위 롤백 작업 트리에서 그 릴리스의 빌드 명령으로 만든다.
+`applied: []`와 두 로그인 역할이 확인되면 기존 파라미터를 점검하고
+변경 세트를 실행한다. 전체 빌드의 마이그레이션 패키지에도 복원한 SQL
+디렉터리가 포함됐는지 확인한 뒤 API 및 프런트 검증을 마친다.
 
 ### 남은 데이터 버킷으로 다시 배포
 
@@ -161,6 +253,8 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 
 ```bash
 sam deploy --parameter-overrides <2장의 비밀번호 세 개> ExistingDataBucket=seoul-sari-data-<계정 ID>
+aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
+# 호출에 FunctionError가 없고 성공 응답을 확인한 뒤 아래에서 S3 알림을 연결한다.
 FN_ARN=$(aws lambda get-function --function-name <LoadFunctionName> --query Configuration.FunctionArn --output text)
 aws s3api put-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID> --notification-configuration "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"raw/\"},{\"Name\":\"suffix\",\"Value\":\"/manifest.json\"}]}}}]}"
 aws s3api get-bucket-notification-configuration --bucket seoul-sari-data-<계정 ID>
@@ -245,6 +339,24 @@ RDS의 정제된 계약 행 수와 반드시 같아야 하는 값은 아니다.
 각 단계의 완료를 확인한 뒤 다음 단계로 넘어간다.
 계약 적재와 시세 통계 갱신을 동시에 실행하지 않는다.
 
+### 심평원 병원·약국 적재
+
+전국 또는 서울 전체를 조회한 페이지 세트를 병원과 약국 각각 하나의 스냅샷으로 올린다.
+유효한 서울 외 시설은 서울 집계와 정제 오류율에서 제외한다.
+병·의원 집계에는 한방종합병원을 포함하고, 요양병원·조산원·보건기관·약국·한약방은 제외한다.
+[심평원 요양종별 코드체계](https://www.hl7korea.or.kr/fhir/krcore/CodeSystem-hira-healthcare-organization-types.html)
+페이지 번호와 시설 ID를 확인하고, 서울 25개 구마다 유효한 시설이 있는
+스냅샷만 기존 생활시설 집계를 대체한다. 일부 구만 수집한 스냅샷은
+적재에 실패한다. 같은 수집일의 이전 배포본으로 다시 확인하려면 원본
+manifest를 재처리해 범위 검증 결과를 기록한다. 범위가 확인될 때까지
+생활편의 점수는 기존 상가 원천을 사용한다.
+
+### R-ONE 전월세전환율 후보 적재
+
+`rone-a_2024_00160`과 `rone-a_2024_00161`은 `rone_conversion_rate`에 통계표별로 저장한다.
+같은 통계표·계약월·면적 구간에는 더 최근 수집일의 값만 반영한다. 추천·평가·학습이 읽는
+`conversion_rate`의 운영 원천과 반영 절차는 팀 합의 후 확정한다.
+
 ### 실패했을 때: DLQ와 알람
 
 - 실패한 적재는 **재시도 없이** `LoadDlq`로 간다. 메시지에 원래 S3 이벤트(키)와 오류(`errorType`, `errorMessage`)가 들어 있다.
@@ -315,22 +427,156 @@ SAM 빌드에는 원본 데이터, 인증 정보 및 로컬 검증 산출물이
 포함되지 않아야 한다. 다만 8장에서 설명하는 통근 가공 JSON
 두 개는 Lambda 실행에 필요하므로 포함한다.
 
-`.lambda-src` 및 각 Lambda의 SAM 빌드 결과물에서
+`.lambda-src/api/`와 SAM의 ApiFunction·LoadFunction 빌드 결과에서
 `data/derived/commute_graph_v1.json`과
-`data/derived/dong_station_walk_v1.json`의 포함 여부를 확인한다.
+`data/derived/dong_station_walk_v1.json`의 포함 여부와
+원본 파일 대비 SHA-256 일치 여부를 확인한다.
+
+`.lambda-src/common/`과 MigrateFunction·CollectFunction의 빌드 결과에는
+위 두 파일이 포함되지 않아야 한다.
 `data/raw/`, 원천 CSV·XLSX, `.env`, 로컬 가상환경은 포함하지 않는다.
 
 
 ## 8. 통근 데이터 Lambda 패키징
 
-추천 API에서 사용하는 통근 데이터는 로컬에서 생성한 다음 두 파일이다.
+추천 API와 LoadFunction의 `refresh_dong_scores` 명령이 사용하는 통근 데이터는
+로컬에서 생성한 다음 두 파일이다.
 
 - `backend/data/derived/commute_graph_v1.json`
 - `backend/data/derived/dong_station_walk_v1.json`
 
-`infra/prepare_lambda_source.py`는 기존 백엔드 코드와 requirements.txt에 더해 위 두 파일을 `.lambda-src/data/derived/`로 복사한다.
+`infra/prepare_lambda_source.py`는 백엔드 코드와 requirements.txt를
+통근 데이터가 필요한 Lambda용 패키지와 공통 패키지로 분리한다.
 
-두 파일 중 하나라도 없으면 패키지 준비 단계에서 실패한다. 최초 배포 또는 통근 데이터 갱신 시 가공 파일을 먼저 생성해야 한다.
+| 패키지 경로 | 대상 Lambda | 통근 데이터 |
+|---|---|---|
+| `.lambda-src/api/` | ApiFunction, LoadFunction | 포함 |
+| `.lambda-src/common/` | MigrateFunction, CollectFunction | 미포함 |
+
+통근 데이터는 `.lambda-src/api/data/derived/`에 복사한다.
+복사 전 통근 그래프의 SHA-256과 도보 데이터에 기록된 그래프
+SHA-256의 일치 여부를 검사하며, 복사 후 원본과 패키지 파일의
+동일성을 검사한다.
+
+전체 빌드는 저장소 루트에서 `python infra/build_lambda.py`로 실행한다.
+
+개별 빌드는 `python infra/build_lambda.py --common-function MigrateFunction`과
+같이 대상 Lambda의 논리 ID를 지정한다. MigrateFunction과 CollectFunction은
+통근 데이터 없이 빌드할 수 있다. LoadFunction은 개별 빌드에도 두 파일이 필요하다.
+
+개별 빌드 결과물은 `infra/.aws-sam/partial/`에 별도로 저장하며
+전체 스택 배포에는 사용하지 않는다.
+배포 전에는 반드시 전체 빌드를 다시 실행한다.
+
+전체 빌드에서는 두 파일 중 하나라도 없으면 패키지 준비 단계에서 실패한다.
+통근 데이터가 없는 환경에서는 공통 Lambda만 개별 빌드할 수 있다.
+최초 전체 빌드 전에는 운영용 통근 가공 파일을 복구하거나 생성해야 한다.
+
+### 운영용 통근 데이터 스냅샷 복구
+
+운영용 통근 그래프와 행정동별 역 도보 데이터는 기존 데이터 버킷에 보관한다.
+같은 날짜에 도보 데이터를 정정한 경우 `derived/revisions/<도보 SHA-256>/commute-v1/<스냅샷 날짜>/`를 사용한다.
+
+스냅샷은 다음 세 파일로 구성한다.
+
+- `commute_graph_v1.json`
+- `dong_station_walk_v1.json`
+- `manifest.json`
+
+manifest에는 각 파일의 SHA-256, 가공 파일 생성일(base_date),
+스냅샷 보관일(collected), 행정동 수(row_count)를 기록한다.
+
+2026-12-01에 업로드한 운영용 리비전은 대표점 6개 보정이 반영된
+`derived/revisions/d1c32dc81b54e3a77a6df1a1e5eb3fa09926aab6dedc55c69bd199f92291421d/commute-v1/2026-12-01/`이다.
+
+[AWS 실환경 통합 검증](eval/aws-integration-check.md)은 11월 27~28일에 사용한 배포와 데이터의 기록이다.
+새 패키지를 배포할 때는 배포 커밋, 통근 파일 해시, 적용한 마이그레이션과 실데이터 추천 확인 시각을 함께 기록한다.
+
+저장소를 새로 clone한 환경에서는 AWS 자격 증명을 설정하고
+DataBucketName 스택 출력값으로 데이터 버킷을 확인한 뒤,
+운영 스냅샷을 다운로드한다.
+
+다음은 Windows PowerShell 기준 복구 절차다.
+저장소 루트에서 실행하며, AWS 프로필은 본인 환경에 맞게 지정한다.
+
+```powershell
+$profile = "cloudproject"
+
+$bucket = aws cloudformation describe-stacks `
+    --stack-name seoul-sari `
+    --profile $profile `
+    --region us-east-1 `
+    --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue | [0]" `
+    --output text
+
+$walkSha = "d1c32dc81b54e3a77a6df1a1e5eb3fa09926aab6dedc55c69bd199f92291421d"
+$snap = "derived/revisions/$walkSha/commute-v1/2026-12-01"
+
+aws s3 cp "s3://$bucket/$snap/" "backend/data/$snap/" `
+    --recursive --profile $profile --region us-east-1
+if ($LASTEXITCODE -ne 0) { throw "통근 스냅샷 다운로드 실패" }
+if ((Get-FileHash "backend/data/$snap/dong_station_walk_v1.json" -Algorithm SHA256).Hash -ine $walkSha) {
+    throw "운영 통근 리비전의 도보 파일 SHA-256 불일치"
+}
+```
+
+다운로드가 성공하면 backend 폴더에서 복구한다. 기존 스택을 갱신하는 경우
+`DATABASE_URL`에 배포 대상 RDS의 읽기 전용 연결을 설정하고, 해당 DB에 접근할 수
+있는 승인된 환경에서 검증한다. 대표점 검사를 통과한 파일 쌍으로 SAM 전체 빌드를 진행한다.
+
+```powershell
+cd backend
+uv sync --locked
+uv run --locked python -m sari.commute.snapshot restore "data/$snap"
+if ($LASTEXITCODE -ne 0) { throw "통근 스냅샷 복구 실패" }
+uv run --locked python -m sari.commute.snapshot --root data verify
+if ($LASTEXITCODE -ne 0) { throw "배포 대상 DB의 대표점 검증 실패" }
+cd ..
+```
+
+복구 시 manifest에 기록된 파일 해시와 그래프·도보 데이터의
+해시 관계를 확인한다. 기존 운영 파일의 내용이 다르면
+덮어쓰지 않고 실패한다.
+
+`verify`는 `--root`를 지정하면 해당 디렉터리의 `derived/`를 검사한다.
+인자를 생략하면 추천 API와 같은 환경변수와 기본 경로를 사용한다.
+
+복구 후 Windows SAM 빌드 환경을 준비하고 전체 빌드를 실행한다.
+
+통근 데이터 갱신 시에는 새로운 날짜의 스냅샷을 생성하고
+JSON 파일 두 개를 먼저, manifest.json을 마지막에 업로드한다.
+기존 스냅샷은 덮어쓰지 않는다.
+
+통근 스냅샷은 Lambda 패키징용 가공 데이터이므로
+RDS 적재 대상이 아니며 raw/ 적재 이벤트를 발생시키지 않는다.
+CI 전용 합성 통근 데이터는 운영 스냅샷으로 저장하지 않는다.
+
+### 대표점이 달라지는 릴리스 전환
+
+활성 API가 읽는 통근 파일과 같은 환경의 DB 대표점은 한 쌍이다. 대표점이 바뀌는 릴리스는
+별도 스택과 DB에서 준비하고, 기존 스택에서 API 파일과 DB 대표점을 차례로 교체하는 방식으로
+전환하지 않는다. 새 스택의 자원과 비용을 승인받아 사용할 수 있을 때 다음 순서로 진행한다.
+
+1. 현재 배포 커밋, 통근 스냅샷 키와 해시, API URL을 기록한다. 기존 API와 DB는 서비스 가능한 상태로 둔다.
+2. 새 스택 이름으로 새 통근 파일을 패키징한다. 후보 스택에서만 `AllowRepPointChanges=true`를 설정한다. 별도 DB에 마이그레이션과 원본 적재를 완료한다. 데이터 공유가 필요하면 원본을 읽어서 후보 스택의 버킷으로 복사한다. 활성 스택의 버킷 알림은 기존 대상에 유지한다.
+3. 후보 스택의 Loader에서 `refresh_dong_scores`를 실행한 뒤 후보 DB에 읽기 전용으로 연결해 `snapshot --root data verify`로 패키징할 파일 쌍을 검사한다. 해당 도보 파일 해시와 데이터 버전을 기록한다.
+4. 후보 스택의 `AllowRepPointChanges`를 기본값 `false`로 돌린다. 후보 API에서 고정 입력으로 지역 추천과 건물 추천을 호출해 두 경로가 성공하고 예상한 데이터 기준을 사용하는지 확인한다. `/health/db`는 DB 연결만 점검한다.
+5. 3장대로 후보 스택의 `ApiUrl`을 넣어 프런트를 빌드하고 후보 스택의 `SiteBucketName`에 배포한다. 후보 `SiteUrl`에서 브라우저로 지역·건물 추천을 호출해 CORS까지 확인한다. 이후 서비스 안내 주소를 후보 `SiteUrl`로 갱신한다. 문제가 생기면 안내 주소를 기존 `SiteUrl`로 되돌리고 기존 사이트·API·DB 조합을 사용한다.
+
+`refresh_dong_scores`로 대표점을 옮기면 이전 반경에 기반한 동별 안심 점수가 같은
+트랜잭션에서 지워진다. 방범시설과 승인 기록은 유지된다.
+
+### 안심 점수 발행 승인
+
+`ApprovedSafetyReleaseSha256`의 기본값은 빈 문자열이다. 이 설정에서는 원천과 승인
+manifest 이벤트를 받아도 점수를 발행하지 않는다. 팀이 독립 좌표 근거와 대리지표 사용을
+승인하면, 배포 담당이 승인한 최종 `manifest.json` 파일 자체의 소문자 SHA-256을 설정한다.
+manifest는 `approval.json`과 참조 파일의 해시를 포함한다. 적재기는 설정과 같은 해시의
+manifest만 처리한다. 출처 파일을 올린 뒤 일치하는 manifest 이벤트를 마지막에 보낸다.
+이전에 대기 상태로 반환된 manifest는 설정 적용 후 해당 이벤트를 다시 처리한다.
+
+이미 발행한 환경에서 대표점이 바뀌었거나 발행 이력이 이전 형식이라면, 현재 승인본을 다시
+검토한 뒤 같은 절차로 재처리해 개소 수와 발행 이력을 기록한다.
 
 API Lambda 환경변수:
 
@@ -339,7 +585,7 @@ API Lambda 환경변수:
 | SARI_COMMUTE_GRAPH | /var/task/data/derived/commute_graph_v1.json |
 | SARI_DONG_WALK | /var/task/data/derived/dong_station_walk_v1.json |
 
-기존 공통 CodeUri를 유지하므로 다른 Lambda 패키지에도 두 가공 파일이 포함될 수 있다.
+통근 가공 파일은 API·적재 Lambda 패키지에 포함한다. 마이그레이션과 수집 Lambda에는 공통 패키지를 사용한다.
 
 원천 API JSON, CSV, XLSX, 보완 스냅샷, 인증키 및 `.env`는 패키징하지 않는다. 기존 `data/` 전체 제외 방침에서 필요한 가공 JSON 두 개만 예외로 포함한다.
 
@@ -348,15 +594,35 @@ API Lambda 환경변수:
 backend 디렉터리에서 실행한다.
 
 ```powershell
-uv run --with openpyxl python -m sari.commute.build `
+uv run --locked python -m sari.commute.build `
     data/raw/seoul-station-master/2026-11-27 `
     data/raw/seoul-metro-coords/2026-11-27 `
     data/raw/seoul-metro-intervals/2026-11-27 `
     data/supplemented/raw/seoul-timetable/2026-11-27 `
-    --national-timetable data/raw/_incoming/national_rail_timetable.xlsx `
+    --national-timetable data/raw/national-rail-timetable/2026-11-27/national_rail_timetable.xlsx `
     --out data/derived/commute_graph_v1.json `
     --dong-walk
 ```
+
+전국도시철도운행정보표준데이터(15013206)의 XLSX 원본은
+223,425행이며, 데이터 기준일은 2022-04-27부터
+2026-06-25까지 총 19개로 구성되어 있다.
+2026-05-31 기준 자료는 184,385행이다.
+
+manifest의 base_date는 원본에 포함된 가장 최근 기준일인
+2026-06-25를 기록한다. 이는 모든 노선의 공통 기준일을
+의미하지 않는다.
+
+기존 XLSX 원본은 보존하며, 그래프 생성 시에는 manifest에
+기록된 SHA-256을 검증한 원천 스냅샷을 사용한다.
+
+실제 그래프 생성에 사용하는 대상 8개 노선의 평일 일반열차
+원본은 26,659행이며, 기준일은 2022-04-30부터
+2026-06-18까지 분포한다.
+
+특히 우이신설선(2022-05-30)과 7호선(2022-04-30)의
+전국 철도 원천 자료는 기준일이 오래되었으므로 통근시간
+추정 정확도의 한계로 기록한다.
 
 `DATABASE_URL`은 서비스 DB와 동일한 행정동 대표점을 가진 DB를 가리켜야 한다.
 
@@ -364,7 +630,9 @@ uv run --with openpyxl python -m sari.commute.build `
 
 - 그래프 생성 종료 코드 0, failures 및 gaps 없음.
 - 두 가공 파일의 그래프 SHA256 및 행정동 대표점 일치.
-- `.lambda-src` 및 SAM 빌드 결과물에 가공 JSON 두 개 포함.
+- ApiFunction·LoadFunction 빌드 결과에 통근 가공 JSON 두 개 포함.
+- 두 JSON 파일의 SHA-256이 로컬 원본과 일치.
+- MigrateFunction·CollectFunction 빌드 결과에는 통근 가공 JSON 미포함.
 - 원천 데이터 및 인증 정보 미포함.
 - 배포된 추천 API에서 COMMUTE_DATA_UNAVAILABLE 오류가 발생하지 않는지 확인.
 
@@ -402,6 +670,14 @@ Lambda 호출 권한이 있는 운영자가 사용하며, 임의 SQL을 전달�
 `content_sha256`은 재적재 전후 전체 행 내용의 동일성을 확인할
 때 사용한다. MD5와 SHA-256은 서로 다른 검사 목적이며,
 `matches_load_unit`만으로 SHA-256까지 일치했다고 판단하지 않는다.
+
+검증 결과의 `status`는 다음과 같이 구분한다.
+
+- `verified`: 실제 계약 데이터와 적재 기록의 행 수·체크섬이 일치한다.
+- `missing_load_unit`: 해당 계약월의 적재 기록이 없다.
+- `mismatch`: 실제 계약 데이터와 적재 기록이 일치하지 않는다.
+
+`matches_load_unit`은 기존과 동일하게 일치 여부를 반환한다.
 
 PowerShell에서 실행하는 예시:
 
@@ -502,6 +778,13 @@ Get-Content $resultFile -Raw -Encoding UTF8
 Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행이
 실패할 수 있으므로 호출 결과의 `FunctionError`와 실제 응답
 본문을 함께 확인한다.
+
+운영 통계가 이미 존재하면 요청한 통계 종료일이
+기존 통계 종료일보다 오래된 경우 갱신을 거부한다.
+동일 기간의 재계산과 최신 기간으로의 갱신은 허용한다.
+
+검사는 기존 advisory lock을 획득한 트랜잭션 안에서
+통계 재계산 전에 수행한다.
 
 ### 추천 API 확인
 

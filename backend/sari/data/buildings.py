@@ -39,7 +39,7 @@ from typing import Any, LiteralString
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from sari.commute.build import DEFAULT_OUT, file_sha256
+from sari.commute.build import commute_paths, file_sha256
 from sari.commute.calc import dong_station_walk, haversine_km
 from sari.commute.graph import Graph, load_graph
 from sari.data.adm_dong import LoadHeldError
@@ -804,7 +804,7 @@ def main(argv: list[str] | None = None) -> None:
     p_load = sub.add_parser("load")
     p_load.add_argument("--apt", type=Path, required=True, help="OA-15818 스냅샷 폴더")
     p_load.add_argument("--rent-raw", type=Path, required=True, help="raw/seoul-rent/가 있는 폴더")
-    p_load.add_argument("--graph", type=Path, default=DEFAULT_OUT)
+    p_load.add_argument("--graph", type=Path)
     p_load.add_argument("--min-contracts", type=int, default=MIN_CONTRACTS)
     p_load.add_argument("--max-drop-share", type=float, default=MAX_DROP_SHARE)
     p_load.add_argument("--max-bad-share", type=float, default=MAX_BAD_SHARE)
@@ -822,6 +822,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     sub.add_parser("report")
     args = parser.parse_args(argv)
+    if args.cmd == "load" and args.graph is None:
+        args.graph, _ = commute_paths()
     # 보류·오류는 잡지 않아 `python -m`이 종료 코드 1로 끝난다(rent.py와 같다).
     with psycopg.connect(database_url()) as conn:
         if args.cmd == "report":

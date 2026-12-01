@@ -150,7 +150,7 @@ S10(안심 점수)은 MVP(S0~S7) 뒤의 이번 학기 후속 단계다(PRD 6·9�
 - `infra/template.yaml`(SAM): HTTP API + API Lambda(이 단계에서는 VPC 밖), 프런트용 S3 버킷. 기본은 S3 정적 웹사이트 호스팅(HTTP)이고, CloudFront(OAC)는 S0 점검 ①이 통과하면 조건 파라미터(`EnableCloudFront=true`)로 켠다(D7). 출력값은 API URL, 사이트 URL, 버킷 이름이다. 모든 함수에 `Role`로 LabRole ARN을 지정한다(`Globals`에는 넣을 수 없다 [V]). 팀원마다 계정이 다르므로 계정 ID와 버킷 이름을 하드코딩하지 않는다.
 - `docs/env-check.md`: Learner Lab 환경 점검 기록. ① CloudFront 배포 생성, ② LabRole을 쓰는 임시 점검 Lambda에서 Bedrock Haiku 4.5 호출, ③ 같은 점검 Lambda(us-east-1)에서 유효 키로 apis.data.go.kr·openapi.seoul.go.kr·R-ONE 호출, ④ 랩 예산 한도와 잔액, ⑤ EventBridge Scheduler가 LabRole(`RoleArn`)로 hello Lambda를 부르는지, ⑥ S3 퍼블릭 웹사이트 허용(버킷의 퍼블릭 액세스 차단을 풀고 공개 읽기 버킷 정책을 붙여 http 웹사이트 엔드포인트가 열리는지). 점검 Lambda는 API 경로 없이 `EnableEnvCheck=true`로 배포했을 때만 생기며(기본 `false`), 수동 호출과 점검 ⑤의 Scheduler 대상으로만 쓴다. 기록을 남긴 뒤 `EnableEnvCheck=false`로 다시 배포해 지운다. 결과로 D7과 수집 경로(3장)를 확정한다.
 - `.github/workflows/ci.yml`: PR마다 백엔드(ruff check, ruff format --check, pytest), 프런트(npm ci, lint, test, build), 인프라(`sam validate --lint`).
-- `docs/deploy.md`: Learner Lab 자격 증명 설정 → `sam build`·`sam deploy` → 프런트 빌드·`aws s3 sync`·(CloudFront를 쓰면) 무효화 → 확인 순서. CI는 배포하지 않는다(Learner Lab 자격 증명은 세션마다 바뀐다).
+- `docs/deploy.md`: Learner Lab 자격 증명 설정 → `python infra/build_lambda.py`(저장소 루트)·`sam deploy`(infra 폴더) → 프런트 빌드·`aws s3 sync`·(CloudFront를 쓰면) 무효화 → 확인 순서. CI는 배포하지 않는다(Learner Lab 자격 증명은 세션마다 바뀐다).
 - CLAUDE.md "명령어" 섹션을 채운다.
 
 **수락 기준**

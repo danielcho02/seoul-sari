@@ -9,6 +9,7 @@ uv run python -m sari.data.rent load <스냅샷 폴더>   # rent_contract 적재
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import re
@@ -61,7 +62,7 @@ class RentLoadError(ValueError):
     """스냅샷이나 적재 결과를 믿을 수 없어 아무것도 바꾸지 않았다(트랜잭션 롤백).
 
     code: total_mismatch | invalid_share | empty_month | missing_months | unmapped_share
-          | stats_coverage
+          | stats_coverage | stale_stats_period | snapshot_conflict
     """
 
     def __init__(self, code: str, message: str, report: CleanReport | None = None) -> None:
@@ -229,26 +230,67 @@ SELECT count(*), md5(coalesce(string_agg(natural_key, ',' ORDER BY natural_key),
 FROM rent_contract WHERE contract_month = %s
 """
 # greatest는 NULL을 건너뛴다(high-water 열이 생기기 전 행).
-_HIGH_WATER = "SELECT unit, greatest(row_count, max_row_count) FROM load_unit WHERE source = %s"
+_LOADED_UNITS = """
+SELECT unit, greatest(row_count, max_row_count), snapshot, snapshot_collected, snapshot_sha256
+FROM load_unit WHERE source = %s
+"""
 _UPSERT_UNIT = """
-INSERT INTO load_unit (source, unit, row_count, max_row_count, checksum, snapshot)
-VALUES (%s, %s, %s, %s, %s, %s)
+INSERT INTO load_unit
+  (source, unit, row_count, max_row_count, checksum, snapshot, snapshot_collected, snapshot_sha256)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (source, unit) DO UPDATE SET
   row_count = EXCLUDED.row_count,
   max_row_count = greatest(load_unit.max_row_count, load_unit.row_count, EXCLUDED.row_count),
   checksum = EXCLUDED.checksum,
   snapshot = EXCLUDED.snapshot,
+  snapshot_collected = EXCLUDED.snapshot_collected,
+  snapshot_sha256 = EXCLUDED.snapshot_sha256,
   loaded_at = now()
 """
 
 
 def _replace_month(
-    conn: psycopg.Connection, month: str, rows: list[RentRow], snapshot: str
+    conn: psycopg.Connection,
+    month: str,
+    rows: list[RentRow],
+    snapshot: str,
+    *,
+    collected: date | None = None,
+    snapshot_sha256: str | None = None,
 ) -> None:
     conn.execute("DELETE FROM rent_contract WHERE contract_month = %s", (month,))
     _copy_rows(conn, rows)
     count, checksum = fetch_one(conn, _MONTH_CHECKSUM, (month,))
-    conn.execute(_UPSERT_UNIT, (SOURCE, month, count, count, checksum, snapshot))
+    conn.execute(
+        _UPSERT_UNIT, (SOURCE, month, count, count, checksum, snapshot, collected, snapshot_sha256)
+    )
+
+
+def _snapshot_date(snapshot: str) -> date | None:
+    """원본 버전을 기록하기 전에 적재한 단위는 스냅샷 경로에서 수집일을 읽는다."""
+    try:
+        return date.fromisoformat(snapshot.rsplit("/", 1)[-1])
+    except ValueError:
+        return None
+
+
+def _loaded_version(
+    snapshot: str, collected: date | None, digest: str | None
+) -> tuple[date | None, str | None]:
+    path_date = _snapshot_date(snapshot)
+    if path_date is not None and path_date != collected:
+        # 롤백 중 구 적재기가 경로만 갱신한 행은 실제 경로의 날짜를 사용하고 옛 지문을 버린다.
+        return path_date, None
+    return collected, digest
+
+
+def _month_sha256(rows: list[dict[str, Any]]) -> str:
+    """원본 파일 분할에 영향받지 않는 계약월 해시. 중복 정제에 쓰는 행 순서를 보존한다."""
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+        digest.update(b"\n")
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -267,17 +309,41 @@ def _load_months(
     """계약월마다 읽고 → 정제 → 최고 행 수 가드 → 교체한다. 호출하는 쪽 트랜잭션 안에서 부른다."""
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
     # 직전 값이 아니라 최고 값과 비교해 조금씩 줄어드는 적재가 기준을 끌어내리지 못하게 한다.
-    high_water = dict(conn.execute(_HIGH_WATER, (SOURCE,)).fetchall())
-    snapshot = "/".join(folder.resolve().parts[-3:])
+    units = conn.execute(_LOADED_UNITS, (SOURCE,)).fetchall()
+    high_water = {unit: count for unit, count, *_ in units}
+    versions = {
+        unit: _loaded_version(snapshot, collected, digest)
+        for unit, _, snapshot, collected, digest in units
+    }
+    collected = date.fromisoformat(manifest["collected"])
+    snapshot = f"raw/{manifest['source']}/{collected.isoformat()}"
     report, raw_total, loaded = CleanReport(), 0, 0
     replaced: list[str] = []
     held: list[str] = []
     empty: list[str] = []
     for month, raws in iter_month_pages(folder, manifest):
+        raw_total += len(raws)
+        previous_date, previous_sha256 = versions.get(month, (None, None))
+        if previous_date is not None and collected < previous_date:
+            logger.info("%s: 이전 수집본 %s 건너뜀 (현재 %s)", month, collected, previous_date)
+            del raws
+            continue
+
+        if collected == previous_date and previous_sha256 is None:
+            # 원본 해시 도입 전에 확정된 월은 같은 날 자료로 교체하지 않는다.
+            logger.info("%s: 같은 날의 기존 수집본 %s 유지", month, collected)
+            del raws
+            continue
+
+        snapshot_sha256 = _month_sha256(raws)
+        if collected == previous_date and snapshot_sha256 != previous_sha256:
+            raise RentLoadError(
+                "snapshot_conflict", f"{month}: 같은 수집일 {collected}의 원본 내용이 달라졌다"
+            )
+
         start = date.fromisoformat(f"{month}-01")
         end = _month_start(start, 1) - timedelta(days=1)
         rows, month_report = clean_rows(raws, start, end, include_blank_flag=include_blank_flag)
-        raw_total += len(raws)
         del raws  # 다음 달을 읽는 동안 이 달 원본을 붙잡지 않는다
         report += month_report
         if not rows:
@@ -285,7 +351,9 @@ def _load_months(
         elif plan_unit_replacements(high_water, {month: len(rows)}).held:
             held.append(month)
         else:
-            _replace_month(conn, month, rows, snapshot)
+            _replace_month(
+                conn, month, rows, snapshot, collected=collected, snapshot_sha256=snapshot_sha256
+            )
             replaced.append(month)
             loaded += len(rows)
     return _MonthsLoaded(report, raw_total, loaded, replaced, held, empty)
@@ -545,11 +613,19 @@ def refresh_rent_stats(
 ) -> StatsResult:
     """rent_stats를 통째로 다시 만든다. 호출하는 쪽 트랜잭션 안에서 부른다.
 
-    기간 안 계약월 중 적재(load_unit)하지 않은 달이 있거나, 매핑 누락이 상한을 넘거나,
-    행정동 × 구간 'all'(type_mask 15) 값이 하나라도 없으면 RentLoadError를 내서 호출하는 쪽
-    트랜잭션이 롤백되게 한다.
+    운영 기간 종료일이 뒤로 가거나, 기간 안에 적재하지 않은 달이 있거나, 매핑 누락이 상한을
+    넘거나, 행정동 × 구간 'all'(type_mask 15) 값이 없으면 RentLoadError를 내서 호출하는 쪽
+    트랜잭션을 롤백한다.
     """
     start, end = stats_period(as_of, exclude_recent_months, window_months)
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
+    (current_end,) = fetch_one(conn, "SELECT max(period_end) FROM rent_stats")
+    if current_end is not None and end < current_end:
+        raise RentLoadError(
+            "stale_stats_period",
+            f"운영 통계 기간을 과거로 변경할 수 없다: 현재 종료일 {current_end}, 요청 종료일 {end}",
+        )
+
     # 서울 대체값이 빈칸을 채우므로 커버리지 검사만으로는 몇 달만 적재된 것을 못 잡는다.
     months = [_month_start(start, i).strftime("%Y-%m") for i in range(window_months)]
     loaded = {unit for (unit,) in conn.execute(_LOADED_MONTHS, (SOURCE, months))}

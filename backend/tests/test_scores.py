@@ -128,7 +128,7 @@ def _insert_amenity(conn, rows, prefix="t"):
     for i, (category, lon, lat) in enumerate(rows):
         conn.execute(
             "INSERT INTO amenity (source, source_id, category, name, geom, base_date)"
-            " VALUES ('test', %s, %s, 'x', ST_SetSRID(ST_MakePoint(%s, %s), 4326),"
+            " VALUES ('sbiz_store', %s, %s, 'x', ST_SetSRID(ST_MakePoint(%s, %s), 4326),"
             " DATE '2026-06-30')",
             (f"{prefix}{i}", category, lon, lat),
         )
