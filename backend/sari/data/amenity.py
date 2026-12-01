@@ -694,6 +694,7 @@ def load_hira(
 
     pages: dict[int, str] = {}
     metadata = set()
+    facility_ids: set[str] = set()
     count = 0
 
     for name, raw in files.items():
@@ -703,6 +704,13 @@ def load_hira(
         pages[page] = name
         metadata.add((total, page_size))
         count += len(items)
+        for item in items:
+            identifier = (item.findtext("ykiho") or "").strip()
+            if not identifier:
+                continue
+            if identifier in facility_ids:
+                raise ValueError("심평원 스냅샷에 시설 ID 중복이 있다")
+            facility_ids.add(identifier)
 
     if len(metadata) != 1:
         raise ValueError("심평원 페이지의 totalCount 또는 numOfRows가 일치하지 않는다")

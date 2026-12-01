@@ -1947,7 +1947,7 @@ def test_hira_snapshot_loads_as_loader_role(
     "source",
     ["hira-hospital", "hira-pharmacy"],
 )
-@pytest.mark.parametrize("case", ["missing", "duplicate", "page_size"])
+@pytest.mark.parametrize("case", ["missing", "duplicate", "page_size", "repeated_facility"])
 def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, case):
     rows = [
         {
@@ -1959,12 +1959,23 @@ def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, c
         }
     ]
 
-    # 중복 페이지와 다른 페이지 크기는 총 행 수를 맞춰도 적재할 수 없다.
+    # 중복 페이지, 다른 페이지 크기, 페이지 사이 중복 시설은 총 행 수가 맞아도 거부한다.
     files = {"first.xml": _hira_xml(rows, total=2)}
+    row_count = 1
     message = "원본 행 수 불일치"
     if case == "duplicate":
         files["second.xml"] = _hira_xml([dict(rows[0], ykiho="hira-002")], total=2)
+        row_count = 2
         message = "pageNo 중복"
+    elif case == "repeated_facility":
+        # 40개 중 하나만 겹쳐 기존 5% 정제 합격선을 통과하던 입력이다.
+        facilities = [dict(rows[0], ykiho=f"hira-{i:03d}") for i in range(39)]
+        files = {
+            "first.xml": _hira_xml(facilities[:20], total=40, page_size=20),
+            "second.xml": _hira_xml(facilities[19:], total=40, page=2, page_size=20),
+        }
+        row_count = 40
+        message = "시설 ID 중복"
     elif case == "page_size":
         files = {
             "first.xml": _hira_xml(rows, total=3),
@@ -1973,6 +1984,7 @@ def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, c
             ),
             "third.xml": _hira_xml([dict(rows[0], ykiho="hira-003")], total=3, page=3),
         }
+        row_count = 3
         message = "numOfRows가 일치하지 않는다"
 
     folder = write_snapshot(
@@ -1982,7 +1994,7 @@ def test_hira_rejects_incomplete_snapshot(migrated_db, tmp_path, work, source, c
         files,
         source_url="https://example.test",
         base_date="2026-12-01",
-        row_count=len(files),
+        row_count=row_count,
     )
 
     with pytest.raises(ValueError, match=message):

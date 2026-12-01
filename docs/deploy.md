@@ -25,14 +25,14 @@ aws sts get-caller-identity
 
 ## 2. API·DB·버킷 배포
 
-기존 스택을 갱신할 때는 배포할 통근 스냅샷에 대해 6장의 `snapshot verify`를 먼저 실행한다. 대표점 불일치가 나오면 아래 명령으로 기존 API를 갱신하지 않고, 6장의 분리된 환경 전환 절차를 따른다.
+기존 스택을 갱신할 때는 배포할 통근 스냅샷에 대해 8장의 `snapshot verify`를 먼저 실행한다. 대표점 불일치가 나오면 8장의 분리된 환경 전환 절차를 따른다.
 
 `.env`에 `DB_MASTER_PASSWORD`, `SARI_API_DB_PASSWORD`, `SARI_LOADER_DB_PASSWORD`(영문·숫자 12자 이상)를 채운 뒤:
 
 ```bash
 cd infra
 env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
-python build_lambda.py
+python build_lambda.py &&
 sam deploy --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
 ```
 
@@ -149,7 +149,7 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 
 ## 4. 되돌리기
 
-- 코드: 먼저 이전 패키지의 통근 파일과 되돌릴 DB의 대표점이 일치하는지 확인한다. 같은 대표점이면 `git revert` 후 2·3단계를 다시 실행한다. 대표점이 바뀐 환경이라면 6장 절차대로 이전 API와 DB가 함께 있는 환경으로 연결을 되돌린다.
+- 코드: 먼저 이전 패키지의 통근 파일과 되돌릴 DB의 대표점이 일치하는지 확인한다. 같은 대표점이면 `git revert` 후 2·3단계를 다시 실행한다. 대표점이 바뀐 환경이라면 8장 절차대로 이전 사이트·API·DB가 함께 있는 환경으로 연결을 되돌린다.
 - DB 스키마: 마이그레이션은 **전진 전용**이다(되돌림 파일이 없고, 적용한 파일은 고치지 않는다 — 고치면 적용기가 sha256 불일치로 멈춘다). 되돌릴 때는 반대 작업을 하는 새 마이그레이션 파일을 추가하고 마이그레이션 Lambda를 다시 부른다.
 - DB 데이터: 적재는 멱등이고 원본은 S3 `raw/`에 남아 있으므로, 잘못 들어간 데이터는 해당 스냅샷을 다시 적재해 덮어쓴다(`docs/plan.md` 1장 규칙 7).
 - 최후 수단(스키마·데이터가 함께 망가진 경우): RDS 자동 백업(보존 1일)으로 시점 복원한다. 새 인스턴스로 복원되므로 `aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <DB 식별자> --target-db-instance-identifier <DB 식별자>-restore --restore-time <UTC 시각>` 뒤 스택을 지우고 새로 배포하는 편이 단순하다(새 배포는 아래 "남은 데이터 버킷으로 다시 배포"를 따른다). 복원은 수십 분 걸리고 그동안 과금된다.
@@ -453,7 +453,7 @@ CI 전용 합성 통근 데이터는 운영 스냅샷으로 저장하지 않는�
 2. 새 스택 이름으로 새 통근 파일을 패키징한다. 후보 스택에서만 `AllowRepPointChanges=true`를 설정한다. 별도 DB에 마이그레이션과 원본 적재를 완료한다. 데이터 공유가 필요하면 원본을 읽어서 후보 스택의 버킷으로 복사한다. 활성 스택의 버킷 알림은 기존 대상에 유지한다.
 3. 후보 스택의 Loader에서 `refresh_dong_scores`를 실행한 뒤 후보 DB에 읽기 전용으로 연결해 `snapshot verify`를 실행한다. 결과의 도보 파일 해시와 데이터 버전을 기록한다.
 4. 후보 스택의 `AllowRepPointChanges`를 기본값 `false`로 돌린다. 후보 API에서 고정 입력으로 지역 추천과 건물 추천을 호출해 두 경로가 성공하고 예상한 데이터 기준을 사용하는지 확인한다. `/health/db`는 DB 연결만 점검한다.
-5. 검증된 후보 API를 프런트의 연결 대상으로 바꾼다. 문제가 생기면 기존 API URL로 복구한다. 이전·후보 환경의 통근 패키지와 DB는 각자의 조합으로 유지한다.
+5. 3장대로 후보 스택의 `ApiUrl`을 넣어 프런트를 빌드하고 후보 스택의 `SiteBucketName`에 배포한다. 후보 `SiteUrl`에서 브라우저로 지역·건물 추천을 호출해 CORS까지 확인한다. 이후 서비스 안내 주소를 후보 `SiteUrl`로 갱신한다. 문제가 생기면 안내 주소를 기존 `SiteUrl`로 되돌리고 기존 사이트·API·DB 조합을 사용한다.
 
 `refresh_dong_scores`로 대표점을 옮기면 이전 반경에 기반한 동별 안심 점수가 같은
 트랜잭션에서 지워진다. 방범시설과 승인 기록은 유지된다.
