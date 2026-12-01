@@ -10,12 +10,12 @@ from sari.recommend import SIZE_BAND
 AREA_BANDS = tuple(SIZE_BAND)  # le33, 33to60, gt60 (rent_contract.area_band와 같다)
 
 # ── 고정값(추천 엔진 검증) ─────────────────────────────────────
-COMMUTE_DAYS = 22  # D6: 월 교통비 = 왕복 운임 × 22일
+COMMUTE_DAYS = 22  # 월 교통비 = 왕복 운임 × 22일
 N_PERSONAS = 100
 N_BOOT = 10_000  # 부트스트랩 재표본 수
 BOOT_SEED = 20261019  # 부트스트랩 시드(페르소나 시드와 따로 둔다)
 FARE = SEOUL_METRO_ADULT_CARD
-# 페르소나에는 선호 가중치를 주지 않는다(D6). 엔진은 모든 페르소나에 화면 기본 중요도 하나만 쓴다
+# 페르소나에는 선호 가중치를 주지 않는다. 엔진은 모든 페르소나에 화면 기본 중요도 하나만 쓴다
 # (S5a INITIAL_FORM과 같은 값). 화면 기본값이 바뀌어도 이 실험은 이 값으로 고정한다.
 ENGINE_WEIGHTS = {"cost": 40, "commute": 35, "station": 15, "amenity": 10}
 # 목적지: 서울 주요 대학 15곳·업무지구 15곳에서 가장 가까운 역. 역사마스터(OA-21232)로 만든
@@ -61,7 +61,7 @@ RONE_RATE_PCT: dict[str, float] | None = None  # TODO(팀): R-ONE 서울 전월�
 RONE_RATE_MONTH: str | None = None  # TODO(팀): 위 전환율의 기준월 YYYY-MM
 BOK_BASE_RATE_PCT: float | None = None  # TODO(팀): 실행 기준일의 한국은행 기준금리(%)
 MAX_COMMUTE_CHOICES: tuple[int, ...] | None = None  # TODO(팀): 페르소나 최대 통근(분) 후보
-HELDOUT_SEED_SHA256: str | None = None  # TODO(팀 밖 보관자): 검증용 시드의 sha256(시드는 비공개)
+HELDOUT_SEED_SHA256: str | None = None  # TODO: 검증용 시드의 SHA-256(시드는 비공개)
 KPI1_MARGIN_MAN: float | None = None  # TODO(팀): X1, KPI 1 허용 폭(만원/월)
 
 

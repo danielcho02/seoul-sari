@@ -266,7 +266,7 @@ def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
     assert {p.name for p in tmp_path.iterdir()} == {"personas.csv", "outcomes.csv", "summary.json"}
 
 
-def test_a_failed_export_leaves_no_partial_output(simulated, tmp_path, monkeypatch):
+def test_serialization_failure_leaves_no_output_directory(simulated, tmp_path, monkeypatch):
     # 반쯤 쓴 검증용 폴더가 남으면 "한 번만" 검사가 다시 돌리는 것을 막는다. 다 만든 뒤에 쓴다.
     personas, results = simulated
     monkeypatch.setattr(run, "_json_text", lambda *a: 1 / 0)

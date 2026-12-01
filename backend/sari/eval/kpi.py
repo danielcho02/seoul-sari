@@ -244,7 +244,7 @@ def _judge(stat: Mapping[str, Any], rule: Callable[[list[float]], bool]) -> bool
 def _decisions(
     rone: Mapping[str, Any], s: Settings, empty_share: float, baseline_empty: Mapping[str, int]
 ) -> dict[str, Any]:
-    """트레이드오프형 성공 기준(D6): KPI 1은 가장 싼 기준선 대비 +X1 이내, KPI 2·조건 충족률은
+    """비교 판정 기준: KPI 1은 가장 싼 기준선 대비 +X1 이내, KPI 2·조건 충족률은
     개선. 기준선 ①~④만 본다.
 
     KPI 1·2 판정은 추천이 나온 페르소나만 보므로 빈 추천 비율을 판정 옆에 항상 싣는다. 기준선이 비면
