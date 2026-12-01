@@ -222,19 +222,23 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 
 ### 기존 스택에서 코드 되돌리기
 
-현재 DB에 적용한 SQL 파일은 그 이름과 내용을 모두 보존한다. 이전 코드만
-체크아웃해 마이그레이션 Lambda를 빌드하면 이미 적용한 SQL이 패키지에서
-빠져 호출이 실패한다.
+현재 DB에 적용한 SQL과 현재 릴리스의 생활편의 점수 계산 모듈을 보존한다.
+마이그레이션은 적용했던 파일의 이름과 내용을 검사한다. 생활편의 점수
+모듈은 같은 DB에서 심평원 시설과 기존 상가 시설이 중복 집계되지 않게
+하며, 동과 건물 재계산에 같은 기준을 적용한다.
 
 ```bash
 rollback_commit='<이전코드커밋>'
-applied_commit='<현재DB에마지막으로적용한커밋>'
+deployed_commit='<현재DB에적용한활성릴리스커밋>'
 git worktree add --detach ../seoul-sari-rollback "$rollback_commit"
 cd ../seoul-sari-rollback
-git restore --source "$applied_commit" -- backend/sari/db/migrations
+git restore --source "$deployed_commit" -- backend/sari/db/migrations backend/sari/scores.py
 ```
 
-이 작업 트리의 이전 API·적재 코드에 복원한 SQL 디렉터리를 포함해 패키징한다.
+이 작업 트리의 이전 API·적재 코드에 복원한 SQL과 점수 계산 모듈을 포함해 패키징한다.
+배포 뒤 건물 재적재나 동 점수 갱신에도 이 작업 트리를 사용한다.
+통근 파일 검증에는 현재 릴리스 작업 트리의 `snapshot --root <데이터루트> verify`를
+사용한다. `<데이터루트>`는 롤백 패키지에 넣을 통근 파일 쌍의 `derived/` 상위 경로다.
 2장의 마이그레이션 선행 절차에서 현재 DB에 적용한 SQL 목록이 그대로
 포함된 마이그레이션 패키지를 사용한다. 이전 릴리스에 단독 빌드 도구가
 없으면 그 패키지는 현재 릴리스 작업 트리에서 만들고, 전체 API·적재
