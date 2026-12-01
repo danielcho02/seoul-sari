@@ -123,4 +123,11 @@ describe('overlayInsets for pins', () => {
     expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong', pins: true }).bottom).toBe(200)
     expect(overlayInsets({ wide: false, panelOpen: true, level: 'seoul', pins: true }).bottom).toBe(76)
   })
+
+  it('accounts for taller desktop results and keeps the mobile map margins', () => {
+    const footerHeight = 244
+    expect(overlayInsets({ wide: true, panelOpen: false, level: 'seoul', pins: true, footerHeight }).bottom).toBe(260)
+    expect(overlayInsets({ wide: true, panelOpen: true, level: 'dong', footerHeight }).bottom).toBeGreaterThan(260)
+    expect(overlayInsets({ wide: false, panelOpen: true, level: 'dong', footerHeight }).bottom).toBe(76)
+  })
 })
