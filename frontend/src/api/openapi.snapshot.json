@@ -1554,7 +1554,7 @@
                 "type": "null"
               }
             ],
-            "description": "이유 문장과 화면이 보이는 단계 하나(PRD 5.5). model·baseline은 min(보증금 상한, 건물 보증금 p75(표본 5건 미만이면 p50)) 이하 가장 높은 단계, 없으면 상한 이하 가장 낮은 단계. 상한이 모든 단계보다 낮으면 null. recent_median은 단계 하나라 상한 이하면 그 단계, 넘으면 null"
+            "description": "화면에 표시할 예상 월세 단계 하나(PRD 5.5). model·baseline은 이유 문장에도 이 단계를 사용한다. min(보증금 상한, 건물 보증금 p75(표본 5건 미만이면 p50)) 이하 가장 높은 단계, 없으면 상한 이하 가장 낮은 단계. 상한이 모든 단계보다 낮으면 null. recent_median은 단계 하나라 상한 이하면 화면에 표시하고, 넘으면 null"
           }
         },
         "type": "object",
