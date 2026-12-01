@@ -40,7 +40,10 @@ export interface MarkerLayout {
 // 동 핀·건물 핀·목적지를 놓는다. 건물 핀은 정확한 자리라 움직이지 않는다. 동 알약은 선택(pinned) > 1위 > 나머지 순서로
 // 자리를 잡고 건물 핀과 목적지 점을 덮지 않는다(덮으면 점으로 접힘). 점끼리 겹치면 순위가 낮은 점을 숨기고 먼저 자리 잡은 표지에 센다.
 // 목적지 이름은 역 이름표처럼 가장 낮은 순위다(브라우저 QA F1·F3: 목적지 알약이 1위를 접고 건물 핀에 깔렸다).
-export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[], dest: PinPoint | null, pinned: Set<string>): MarkerLayout {
+export function placeMarkers(
+  dongPins: DongPinSpot[], buildings: BuildingSpot[], dest: PinPoint | null, pinned: Set<string>,
+  fits?: (box: LabelBox) => boolean,
+): MarkerLayout {
   if (dongPins.some((p) => p.at.x === undefined)) return { pills: null, hidden: new Set(), extra: new Map(), covers: [], destLabel: true }
   const half = BUILDING_PIN_PX / 2
   const buildingBoxes = buildings.map(({ pin, at }) => ({ id: pin.id, x: (at.x ?? 0) - half, y: (at.y ?? 0) - half, w: BUILDING_PIN_PX, h: BUILDING_PIN_PX }))
@@ -53,12 +56,12 @@ export function placeMarkers(dongPins: DongPinSpot[], buildings: BuildingSpot[],
   // "+n"이 붙어 넓어질 자리까지 잰다(그려진 알약이 건물 핀을 덮지 않게). 덮으면 늘 알약인 맨 앞 핀이 없다(null).
   const top = roomy.find((p) => p.id === [...dongPins].sort((a, b) => a.area.rank - b.area.rank)[0]?.area.adm_cd10)
   const lead = top && !buildingBoxes.some((b) => overlaps(b, pillBox(top))) ? top.id : null
-  const pills = layoutPins(roomy, pinned, obstacles, lead)
+  const pills = layoutPins(roomy, pinned, obstacles, lead, fits)
   const { hidden, extra } = stackDots(roomy, pills, obstacles, dongIds)
   const drawn = points.map((p) => (pills.has(p.id) && extra.get(p.id) ? { ...p, label: `${p.label} +${extra.get(p.id)}` } : p))
   const markers = [...drawn.filter((p) => !hidden.has(p.id)).map((p) => (pills.has(p.id) ? pillBox(p) : spacedBox(p))), ...obstacles]
   const name = dest && pillBox(dest)
-  const destLabel = !!name && !markers.some((m) => overlaps(m, name))
+  const destLabel = !!name && (!fits || fits(name)) && !markers.some((m) => overlaps(m, name))
   // 목적지 점은 알약만 피하게 한다. 역 이름표까지 지우면 목적지 이름이 가려질 때 그 역 이름도 사라진다.
   const covers = markers.filter((m) => m.id !== dest?.id)
   return { pills, hidden, extra, covers: destLabel && name ? [...covers, name] : covers, destLabel }
