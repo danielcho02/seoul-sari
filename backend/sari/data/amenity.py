@@ -49,9 +49,9 @@ HIRA_CATEGORIES = {
     HIRA_PHARMACY_SOURCE: "pharmacy",
 }
 
-HIRA_HOSPITAL_TYPES = frozenset({"01", "11", "21", "29", "31", "41", "51", "92", "93"})
-
-HIRA_EXCLUDED_TYPES = frozenset({"28", "61", "71", "72"})
+HIRA_HOSPITAL_TYPES = frozenset({"01", "11", "21", "29", "31", "41", "51", "91", "92", "93"})
+# KR Core 종별 코드 중 병·의원 점수에서 제외하는 요양병원, 조산원, 보건기관, 약국과 한약방.
+HIRA_EXCLUDED_TYPES = frozenset({"28", "61", "71", "72", "73", "74", "75", "81", "94"})
 # 형식·좌표·중복·서울 밖으로 버린 행이 대상 행의 이 비율을 넘으면 원본이 이상하다고 보고 멈춘다.
 MAX_DROP_SHARE = 0.05
 

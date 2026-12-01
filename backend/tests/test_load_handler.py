@@ -1807,19 +1807,17 @@ def test_hira_snapshot_loads_as_loader_role(
             "yadmNm": "다른구시설",
             "XPos": "127.02",
             "YPos": "37.58",
-            "clCd": "31",
+            "clCd": "91" if category == "clinic" else "31",
         },
     ]
 
     if category == "clinic":
-        rows.append(
-            {
-                "ykiho": "excluded-001",
-                "yadmNm": "테스트요양병원",
-                "XPos": "126.98",
-                "YPos": "37.58",
-                "clCd": "28",
-            }
+        rows.extend(
+            dict(rows[0], ykiho=f"excluded-{kind}", clCd=kind) for kind in ("28", "74", "81", "94")
+        )
+        outside = next(row for row in rows if row["ykiho"] == "national-outside-001")
+        rows.extend(
+            dict(outside, ykiho=f"national-outside-{kind}", clCd=kind) for kind in ("73", "75")
         )
 
     collected = date(2026, 12, 1)
