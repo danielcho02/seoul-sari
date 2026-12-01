@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, type CSSProperties } from 'react'
+import { useId, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import type { Area } from '../api/types'
 import { dongName, isFarFromStation } from '../lib/format'
 import { MOTION, prefersReducedMotion } from '../lib/motion'
 import { Num } from './Icon'
 import RouteStrip from './RouteStrip'
+import SafetyInfo from './SafetyInfo'
 import Silhouette from './Silhouette'
 
 interface Props {
@@ -16,6 +17,7 @@ interface Props {
 // 순위 목록. 데스크톱은 지도 아래 가장자리에 붙은 가로 띠, 모바일은 세로 목록(CSS).
 // 순서가 바뀌면 FLIP으로 제자리까지 미끄러진다.
 export default function ResultRail({ areas, selectedId, onSelect, onHover }: Props) {
+  const safetyId = useId()
   const list = useRef<HTMLOListElement>(null)
   const before = useRef(new Map<string, [number, number]>())
   const order = areas.map((a) => a.adm_cd10).join()
@@ -47,6 +49,7 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
             className="rail-item"
             aria-pressed={a.adm_cd10 === selectedId}
             aria-label={railLabel(a)}
+            aria-describedby={`${safetyId}-${a.adm_cd10}`}
             onClick={() => onSelect(a.adm_cd10)}
             // 확대 미리보기는 포인터에만 붙인다. 키보드 초점은 순서대로 지나가며 지도를 흔들지 않는다.
             onPointerEnter={() => onHover(a.adm_cd10)}
@@ -71,6 +74,7 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
               </span>
             )}
           </button>
+          <SafetyInfo id={`${safetyId}-${a.adm_cd10}`} safety={a.safety} basis="dong" />
         </li>
       ))}
     </ol>

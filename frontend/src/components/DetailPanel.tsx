@@ -9,6 +9,7 @@ import { prefersReducedMotion } from '../lib/motion'
 import { FACTOR_LABELS, FACTORS } from '../lib/weights'
 import { hasDongPhoto } from '../media/media'
 import BuildingList from './BuildingList'
+import SafetyInfo from './SafetyInfo'
 import { Icon, Num } from './Icon'
 import { DongPhoto } from './Media'
 import RouteStrip from './RouteStrip'
@@ -179,6 +180,10 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
             .join(' · ')}
         </p>
       </details>
+
+      <div className="detail-safety">
+        <SafetyInfo safety={a.safety} basis="dong" />
+      </div>
 
       {/* S10c(B): 점수·순위와 무관한 참고 링크. 키 없이 공개 첫 화면으로만 연결한다(동 위치 딥링크 불가). */}
       <p className="quality">

@@ -1,6 +1,6 @@
 import type { AreaBand, AreaRequest, BuildingRequest, Weights } from '../api/types'
 import { inSeoul } from './seoul'
-import { normalizeWeights } from './weights'
+import { DEFAULT_WEIGHTS, normalizeWeights, WEIGHT_KEYS } from './weights'
 
 // 목적지는 화면 상태와 요청 본문에만 둔다(데이터 규칙 1). label은 화면 표시용이라 요청에 넣지 않는다.
 export interface Destination {
@@ -36,7 +36,7 @@ export const INITIAL_FORM: FormValues = {
   maxDeposit: '1000',
   maxRent: '60',
   maxCommute: '40',
-  weights: { cost: 40, commute: 35, station: 15, amenity: 10 },
+  weights: DEFAULT_WEIGHTS,
   areaBand: 'le33',
   minBuildYear: '',
 }
@@ -140,7 +140,7 @@ export function sameField(a: FormValues, b: FormValues, field: FieldName): boole
     case 'destination':
       return a.destination?.lat === b.destination?.lat && a.destination?.lng === b.destination?.lng
     case 'weights':
-      return (Object.keys(a.weights) as (keyof FormValues['weights'])[]).every((k) => a.weights[k] === b.weights[k])
+      return WEIGHT_KEYS.every((key) => (a.weights[key] ?? 0) === (b.weights[key] ?? 0))
     default:
       return a[field] === b[field]
   }

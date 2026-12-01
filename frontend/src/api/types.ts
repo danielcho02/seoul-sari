@@ -8,7 +8,7 @@ type Schemas = components['schemas']
 export type AreaRequest = Schemas['AreaRequest']
 export type LatLng = Schemas['Destination']
 export type Weights = Schemas['Weights']
-// 순위 계산에 쓰는 네 항목. safety(S10b)는 계약만 있고 화면·목업 순위에는 아직 없다(2f·3c).
+// 상세 점수와 기존 목업 순위에서 쓰는 네 항목. 안심 백분위는 화면에 표시하지 않는다.
 export type FactorKey = Exclude<keyof Weights, 'safety'>
 export type AreaBand = AreaRequest['area_band']
 export type HousingType = NonNullable<AreaRequest['housing_types']>[number]

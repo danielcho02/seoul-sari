@@ -12,6 +12,7 @@ import AreaMap from './AreaMap'
 import DetailPanel from './DetailPanel'
 import { Icon } from './Icon'
 import ResultRail from './ResultRail'
+import { SAFETY_RANKING_NOTES } from '../lib/safety'
 import type { MapDestination } from './SeoulMap'
 
 // S4 meta.empty_reason → 화면 문구.
@@ -77,6 +78,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { state, areas, sorted, selected } = p
   const success = state.status === 'success'
   const empty = success && !areas.length
+  const safetyStatus = success && state.meta.safety_ranking ? SAFETY_RANKING_NOTES[state.meta.safety_ranking] : ''
   // 고른 건물은 지도 핀과 상세 목록이 함께 쓴다. 다른 동을 열거나 새 결과가 오면(selected가 바뀌면) 잊는다.
   // 렌더 중에 이전 값과 비교해 바로 고친다(React 문서의 "props가 바뀌면 상태 조정" 방식, 효과 없이).
   const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null)
@@ -120,6 +122,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         {/* 상태(계산 중·결과 수·빈 결과 사유)는 정중히, 오류는 아래 경고 줄이 끼어들어 읽는다. */}
         <p role="status" aria-live="polite" className="stage-status">
           {statusText(state, areas.length)}
+          {safetyStatus && <span className="safety-ranking-note">{safetyStatus}</span>}
         </p>
         {areas.length > 1 && (
           <label className="sort">
