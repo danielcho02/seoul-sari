@@ -80,10 +80,7 @@ def main() -> None:
     if TARGET.exists():
         shutil.rmtree(TARGET)
 
-    prepare_package(
-        TARGET / "common",
-        include_commute=not args.common_only,
-    )
+    prepare_package(TARGET / "common", include_commute=False)
 
     if not args.common_only:
         prepare_package(TARGET / "api", include_commute=True)
