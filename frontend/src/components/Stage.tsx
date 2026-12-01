@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
+import { useState, type Ref } from 'react'
 import type { ApiError, Area, EmptyReason } from '../api/types'
 import { useBuildingPins } from '../hooks/useBuildingPins'
 import type { BuildingsState } from '../hooks/useBuildings'
@@ -82,21 +82,6 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const showRail = success && areas.length > 0
   const showSuggestions = success && !!p.suggestions?.length
   const showFooter = showRail || state.status === 'loading'
-  const footerRef = useRef<HTMLDivElement>(null)
-  const [measuredFooterHeight, setFooterHeight] = useState(0)
-  const footerHeight = showFooter ? measuredFooterHeight : 0
-
-  // 지도 범례와 핀을 카드·조건 넓히기 버튼이 차지하는 높이 위에 둔다.
-  useLayoutEffect(() => {
-    const footer = footerRef.current
-    if (!footer) return
-    const measure = () => setFooterHeight(footer.offsetHeight)
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(footer)
-    return () => observer.disconnect()
-  }, [showFooter, showRail, showSuggestions])
 
   // 고른 건물은 지도 핀과 상세 목록이 함께 쓴다. 다른 동을 열거나 새 결과가 오면(selected가 바뀌면) 잊는다.
   // 렌더 중에 이전 값과 비교해 바로 고친다(React 문서의 "props가 바뀌면 상태 조정" 방식, 효과 없이).
@@ -113,7 +98,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { pins: buildingPins, missing: missingPins } = useBuildingPins(dongBuildings)
 
   return (
-    <main id="main" tabIndex={-1} className={`stage is-${state.status} view-${p.view}`} aria-labelledby="results-title" style={{ '--stage-footer-height': `${footerHeight}px` } as CSSProperties}>
+    <main id="main" tabIndex={-1} className={`stage is-${state.status} view-${p.view}`} aria-labelledby="results-title">
       <div className="results-bar">
         <button type="button" className="icon-button back" aria-label="조건 입력으로" onClick={p.onBack}>
           <Icon name="chevron" />
@@ -167,7 +152,6 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         onSelect={p.onSelect}
         onHover={p.onMapHover}
         onClear={p.onClearZoom}
-        footerHeight={footerHeight}
         buildingPins={buildingPins}
         selectedBuildingId={selectedBuildingId}
         onSelectBuilding={selectBuilding}
@@ -176,7 +160,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
 
       {state.status === 'error' && <ErrorLine error={state.error} messageRef={errorRef} onRetry={p.onRetry} onEdit={p.onEditConditions} />}
       {showFooter && (
-        <div ref={footerRef} className="stage-footer">
+        <div className="stage-footer">
           {state.status === 'loading' && <RailSkeleton />}
           {showRail && <ResultRail areas={sorted} selectedId={selected?.adm_cd10 ?? null} onSelect={p.onSelect} onHover={p.onRailHover} />}
           {showSuggestions && <Suggestions title={null} suggestions={p.suggestions} onApply={p.onApply} onEdit={p.onEditConditions} />}
