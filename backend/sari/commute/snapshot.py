@@ -9,7 +9,7 @@ from pathlib import Path
 import psycopg
 
 from sari.api.areas import load_commute_data
-from sari.commute.build import rep_points
+from sari.commute.build import commute_paths, rep_points
 from sari.commute.graph import parse_graph
 from sari.data.snapshot import read_snapshot, write_snapshot
 from sari.db.env import database_url
@@ -102,15 +102,16 @@ def restore_snapshot(
                 file.write(data)
 
 
-def verify_representative_points(conn: psycopg.Connection, derived: Path) -> int:
-    """API와 같은 검사로 복구한 파일을 배포 대상 DB의 대표점과 대조한다."""
-    data = load_commute_data(derived / GRAPH, derived / WALK, rep_points(conn))
+def verify_representative_points(conn: psycopg.Connection, derived: Path | None = None) -> int:
+    """명시한 디렉터리 또는 API가 읽는 파일을 DB 대표점과 대조한다."""
+    graph, walk = commute_paths() if derived is None else (derived / GRAPH, derived / WALK)
+    data = load_commute_data(graph, walk, rep_points(conn))
     return len(data.dongs)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    parser.add_argument("--root", type=Path)
 
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -123,24 +124,25 @@ def main() -> None:
     commands.add_parser("verify")
 
     args = parser.parse_args()
+    root = args.root if args.root is not None else DEFAULT_ROOT
 
     if args.command == "create":
         folder = create_snapshot(
-            args.root,
+            root,
             args.date,
             args.base_date,
         )
         print(f"Commute snapshot created: {folder}")
 
     elif args.command == "restore":
-        destination = args.root / "derived"
+        destination = root / "derived"
         restore_snapshot(args.folder, destination)
         print(f"Commute snapshot restored: {destination}")
 
     elif args.command == "verify":
         with psycopg.connect(database_url()) as conn:
             conn.read_only = True
-            count = verify_representative_points(conn, args.root / "derived")
+            count = verify_representative_points(conn, root / "derived" if args.root else None)
         print(f"Commute representative points verified: {count}")
 
 

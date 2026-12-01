@@ -484,8 +484,11 @@ def _load(
         if outside:
             dropped["outside_seoul"] += outside
 
-        # 6개 카테고리 밖 업종(unknown_category)은 일부러 거르는 행이라 비율에 넣지 않는다.
-        lost = sum(n for reason, n in dropped.items() if reason != "unknown_category")
+        # 의도한 범위 제외를 오류율에서 뺀다. 심평원 원천은 전국 응답도 허용한다.
+        scope_exclusions = {"unknown_category"}
+        if source in HIRA_CATEGORIES:
+            scope_exclusions.add("outside_seoul")
+        lost = sum(n for reason, n in dropped.items() if reason not in scope_exclusions)
         in_scope = len(rows) - outside + lost
         if in_scope and lost / in_scope > max_drop_share:
             raise ValueError(
@@ -735,7 +738,7 @@ def load_hira(
         for item in items:
             identifier = (item.findtext("ykiho") or "").strip()
             if not identifier:
-                continue
+                raise ValueError("심평원 스냅샷에 시설 ID가 없는 행이 있다")
             if identifier in facility_ids:
                 raise ValueError("심평원 스냅샷에 시설 ID 중복이 있다")
             facility_ids.add(identifier)
