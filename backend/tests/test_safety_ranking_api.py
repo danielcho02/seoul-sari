@@ -1,15 +1,17 @@
 """S10b 순위 규칙(#93)을 두 API 응답으로 본다: 안심 값이 있을 때의 상태·점수·정렬·표시 값.
 
-S10a 자료가 아직 없어 실제 값은 모두 NULL이다. 값은 주입 지점(SafetySource)을 가짜로 바꿔 끼워
-만든다. 서버·DB 픽스처는 test_safety_contract.py와 같은 것을 쓴다. 순수 규칙은 test_safety_rank.py.
+서버·DB 픽스처는 test_safety_contract.py와 같은 것을 쓴다. 저장된 동 값은 실제 PostGIS로,
+건물 좌표별 값과 나머지 순위 조합은 주입한 가짜 자료로 검증한다.
 """
 
 import copy
 
+import psycopg
 import pytest
 import s4_fixtures as fx
 import s6b_fixtures as bx
 import test_safety_contract as base
+from psycopg.types.json import Jsonb
 from s10b_cases import AREAS_URL, BUILDINGS_URL, DONGS
 from test_safety_contract import ZERO, dumps, strip_new_keys
 
@@ -28,7 +30,7 @@ class FakeSafety(SafetySource):
     def __init__(self, dongs=None, buildings=None):
         self.by_dong, self.by_building = dongs or {}, buildings or {}
 
-    def dongs(self, codes):
+    def dongs(self, conn, codes):
         return {c: self.by_dong.get(c, UNKNOWN) for c in codes}
 
     def buildings(self, keys):
@@ -64,6 +66,46 @@ def _codes(api) -> list[str]:
 
 def _by_code(res) -> dict[str, dict]:
     return {a["adm_cd10"]: a for a in res["data"]["areas"]}
+
+
+@pytest.fixture
+def stored_dong_safety(seeded_dsn):
+    scores = [
+        (bx.CHEONGRYONG, 0.0, Jsonb({"cctv": 0, "bell": None})),
+        (bx.NAKSEONGDAE, None, Jsonb({"cctv": None, "bell": 0})),
+    ]
+    with psycopg.connect(seeded_dsn) as conn, conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO dong_safety_score (adm_cd10, safety_score, facility_counts, inputs_version)
+            VALUES (%s, %s, %s, 'test/safety')
+            """,
+            scores,
+        )
+    yield
+    with psycopg.connect(seeded_dsn) as conn:
+        conn.execute("DELETE FROM dong_safety_score WHERE inputs_version = 'test/safety'")
+
+
+def test_areas_reads_stored_safety_and_keeps_zero_distinct_from_missing(api, stored_dong_safety):
+    old_weights = _areas(api, fx.P1["weights"])
+    explicit_zero = _areas(api, {**fx.P1["weights"], "safety": 0})
+    mixed = _areas(api, MIXED)
+    by_code = _by_code(mixed)
+
+    assert explicit_zero == old_weights
+    assert mixed["meta"]["safety_ranking"] == "partial"
+    assert mixed["meta"]["scores_missing"] == old_weights["meta"]["scores_missing"]
+    zero = by_code[bx.CHEONGRYONG]
+    assert zero["breakdown"]["safety"] == 50.0
+    assert zero["safety"] == {"band": "low", "cctv_count": 0, "bell_count": None}
+    null = by_code[bx.NAKSEONGDAE]
+    assert null["breakdown"]["safety"] is None
+    assert null["safety"] == {"band": None, "cctv_count": None, "bell_count": 0}
+    assert null["score"] == _by_code(old_weights)[bx.NAKSEONGDAE]["score"]
+    missing = by_code[bx.DAEHAK]
+    assert missing["breakdown"]["safety"] is None
+    assert missing["safety"] == {"band": None, "cctv_count": None, "bell_count": None}
 
 
 def test_areas_safety_only_sorts_by_safety_and_counts_zero(api):
@@ -162,6 +204,49 @@ def _building_fake(null_dong=None) -> FakeSafety:
         if b.point is not None
     }
     return FakeSafety(dongs, buildings)
+
+
+def test_buildings_uses_stored_dong_safety_for_rows_without_coordinates(api, stored_dong_safety):
+    old_weights = _buildings(api, fx.P1["weights"])
+    explicit_zero = _buildings(api, {**fx.P1["weights"], "safety": 0})
+    mixed = _buildings(api, MIXED)
+    default = _buildings(api, DEFAULT_WEIGHTS)
+    safety_only = _buildings(api, {**ZERO, "safety": 100})
+    buildings = {
+        d["adm_cd10"]: [b for b in d["buildings"] if b["location"] is None]
+        for d in mixed["data"]["dongs"]
+    }
+
+    assert explicit_zero == old_weights
+    assert mixed["meta"]["safety_ranking"] == "partial"
+    assert safety_only["meta"]["safety_ranking"] == "fallback_partial"
+    assert dumps(strip_new_keys(safety_only)) == dumps(strip_new_keys(default))
+    assert all(buildings[code] for code in DONGS_P1)
+    expected = {
+        bx.CHEONGRYONG: {"band": "low", "cctv_count": 0, "bell_count": None},
+        bx.NAKSEONGDAE: {"band": None, "cctv_count": None, "bell_count": 0},
+        bx.DAEHAK: {"band": None, "cctv_count": None, "bell_count": None},
+    }
+    for code, candidates in buildings.items():
+        for b in candidates:
+            assert b["safety"] == {**expected[code], "basis": "dong"}
+            assert (b["breakdown"]["safety"] is not None) == (code == bx.CHEONGRYONG)
+    coordinate_buildings = [
+        b
+        for dong in mixed["data"]["dongs"]
+        if dong["adm_cd10"] == bx.CHEONGRYONG
+        for b in dong["buildings"]
+        if b["location"] is not None
+    ]
+    assert coordinate_buildings
+    for b in coordinate_buildings:
+        assert b["safety"] == {
+            "band": None,
+            "cctv_count": None,
+            "bell_count": None,
+            "basis": "building",
+        }
+        assert b["breakdown"]["safety"] is None
 
 
 def test_buildings_safety_only_sorts_each_dong_by_its_raw_value_and_shows_basis(api):
