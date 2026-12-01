@@ -144,6 +144,11 @@ def test_commute_paths_reuse_an_existing_pair_until_the_new_pair_is_complete(
     new_walk.write_bytes((old_dir / WALK).read_bytes())
     assert build.commute_paths() == (new_graph, new_walk)
 
+    monkeypatch.setenv("SARI_DONG_WALK", str(old_dir / WALK))
+    assert build.commute_paths() == (old_dir / GRAPH, old_dir / WALK)
+    monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(new_graph))
+    assert build.commute_paths() == (new_graph, old_dir / WALK)
+
 
 def test_verify_rejects_valid_hash_pair_with_old_representative_points(migrated_db, data_root):
     derived = data_root / "derived"

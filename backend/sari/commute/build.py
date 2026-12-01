@@ -120,20 +120,23 @@ def commute_paths() -> tuple[Path, Path]:
     """환경변수를 우선하고, 기존 로컬 파일 쌍도 읽는다."""
     graph_override = os.environ.get("SARI_COMMUTE_GRAPH")
     walk_override = os.environ.get("SARI_DONG_WALK")
+    walk = None if walk_override is None else Path(walk_override)
     if graph_override is not None:
         graph = Path(graph_override)
     else:
         graph = default_graph_path()
         old_walk = LEGACY_OUT.with_name(DONG_WALK_FILE)
-        if (
-            walk_override is None
-            and not (DEFAULT_OUT.is_file() and DEFAULT_OUT.with_name(DONG_WALK_FILE).is_file())
+        if walk is not None:
+            # 기존 도보 파일을 지정한 환경에서는 새 그래프가 생겨도 파일 쌍을 유지한다.
+            if LEGACY_OUT.is_file() and walk.resolve() == old_walk.resolve():
+                graph = LEGACY_OUT
+        elif (
+            not DEFAULT_OUT.with_name(DONG_WALK_FILE).is_file()
             and LEGACY_OUT.is_file()
             and old_walk.is_file()
         ):
-            return LEGACY_OUT, old_walk
-    walk = graph.parent / DONG_WALK_FILE if walk_override is None else Path(walk_override)
-    return graph, walk
+            graph = LEGACY_OUT
+    return graph, graph.parent / DONG_WALK_FILE if walk is None else walk
 
 
 SOURCES: dict[str, Callable[[bytes], list[Any]]] = {

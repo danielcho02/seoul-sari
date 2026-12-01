@@ -79,9 +79,13 @@ DB 비밀번호, 서울 열린데이터 API 키, CloudFront 사용 여부, 수�
 기존 파라미터가 의도하지 않게 바뀌지 않도록 한다.
 
 - 배포할 통근 스냅샷에 대해 8장의 `snapshot verify`를 실행한다.
-- 스키마가 바뀐 릴리스는 아래 절차로 **마이그레이션을 먼저 적용한 뒤**
+- 기존 스택의 선행 릴리스까지 마이그레이션을 적용한 상태에서 진행한다.
+  이번 릴리스의 테이블과 열 추가는 아래 절차로 **마이그레이션을 먼저 적용한 뒤**
   API·적재 Lambda가 포함된 변경 세트를 실행한다. 기존 전월세·생활시설
   적재기는 추가 열을 무시하고 계속 실행된다. 새 적재기는 이 열을 사용한다.
+- 수집 일정 실행과 겹치지 않는 시간을 잡고 그동안 수동 수집과 manifest
+  업로드, 적재 Lambda 직접 호출을 멈춘다. 이미 받은 적재는 완료 로그나
+  DLQ를 확인한 뒤 전환한다. 배포 검증 후 업로드를 재개한다.
 
 #### 기존 DB에 마이그레이션 먼저 적용
 
@@ -110,6 +114,8 @@ DB 비밀번호, 서울 열린데이터 API 키, CloudFront 사용 여부, 수�
   code_sha=$(aws lambda update-function-code --region "$region" \
     --function-name "$fn" --revision-id "$revision" \
     --zip-file "fileb://$partial/migration.zip" --query CodeSha256 --output text)
+  test -n "$code_sha"
+  test "$code_sha" != None
   aws lambda wait function-updated --region "$region" --function-name "$fn"
   test "$code_sha" = "$(aws lambda get-function-configuration --region "$region" \
     --function-name "$fn" --query CodeSha256 --output text)"
