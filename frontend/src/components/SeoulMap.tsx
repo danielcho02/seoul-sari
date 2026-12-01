@@ -31,6 +31,7 @@ export interface MapProps {
   focus?: MapFocus
   destination?: MapDestination | null
   dimmed?: boolean
+  footerHeight?: number
   onSelect: (admCd10: string) => void
   onHover: (admCd10: string | null) => void
   onClear: () => void
@@ -93,18 +94,18 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
   // 크기를 알면 지도 위에 뜬 것들이 덮는 가장자리를 빼고 맞춘다(테스트 환경처럼 크기를 모르면 그대로).
   // 선택한 동을 볼 때는 경로 전체(목적지 포함)가 들어오게 넓힌다. 맞춤 여백은 단계마다 다르고(서울 단계는 넓게),
   // 핀 숨김에는 단계별 핀 여백(insets, pins: true)을, 이동 한계에는 단계와 상관없는 전체 여백을 쓴다.
-  const wide = isWide()
-  const insets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level, pins: true }) : null
-  const fitInsets = sized ? overlayInsets({ wide, panelOpen: !!selectedId, level: target.level }) : null
+  const insetOptions = { wide: isWide(), panelOpen: !!selectedId, footerHeight: b.footerHeight }
+  const insets = sized ? overlayInsets({ ...insetOptions, level: target.level, pins: true }) : null
+  const fitInsets = sized ? overlayInsets({ ...insetOptions, level: target.level }) : null
   const box = route && target.level === 'dong' && target.code === selectedId ? routeFocusBox(map, target.code, route.box) : focusBox(map, target)
   const whole: Box = [0, 0, map.width, map.height]
-  const overview = sized ? fitToSafeArea(whole, size, overlayInsets({ wide, panelOpen: !!selectedId, level: 'seoul' })) : whole
+  const overview = sized ? fitToSafeArea(whole, size, overlayInsets({ ...insetOptions, level: 'seoul' })) : whole
   const { vb, moved, zoomBy, zoomAtPoint } = useMapCamera({
     frame,
     target: fitInsets ? fitToSafeArea(box, size, fitInsets) : box,
     size,
     // 이동 한계는 단계와 상관없는 전체 여백으로 잰다(핀 숨김 여백과 따로).
-    limits: { bounds: whole, minW: MIN_VIEW_W, maxW: overview[2] * MAX_ZOOM_OUT, insets: sized ? overlayInsets({ wide, panelOpen: !!selectedId }) : { top: 0, right: 0, bottom: 0, left: 0 } },
+    limits: { bounds: whole, minW: MIN_VIEW_W, maxW: overview[2] * MAX_ZOOM_OUT, insets: sized ? overlayInsets(insetOptions) : { top: 0, right: 0, bottom: 0, left: 0 } },
     refocusKey: b.refocusKey ?? 0,
   })
   // 지도 좌표 1px의 크기(선 굵기·글자 크기를 화면 px로 맞출 때). 크기를 모르면 1.

@@ -100,16 +100,18 @@ const OVERVIEW_INSETS = { top: 56, bottom: 64 } as const
 const ZOOM_BUTTONS_PX = 40
 const NARROW_INSETS: Insets = { top: 64, right: 16 + ZOOM_BUTTONS_PX, bottom: 76, left: 16 }
 const PANEL_PX = 420
-// 서울 단계의 핀 숨김 아래 여백: 실제로 덮는 순위 띠(약 106px)만큼. 범례(오른쪽 아래)는 핀이 그 위에 떠도 된다.
+// 서울 단계 핀은 순위 띠와 조건 넓히기 버튼 영역 밖에 둔다. 범례 위에는 핀이 떠도 된다.
 const RAIL_PX = 112
+const FOOTER_BOTTOM_PX = 16
+const LEGEND_ALLOWANCE_PX = 88
 const EDGE_PX = 24
 
 // pins: 핀을 숨길 가장자리(맞춤용이 아니라). 서울 단계는 맞춤이 위아래 막대 밑까지 쓰므로 핀도 순위 띠 밑에서만 숨긴다.
-export function overlayInsets({ wide, panelOpen, level, pins }: { wide: boolean; panelOpen: boolean; level?: MapFocus['level']; pins?: boolean }): Insets {
+export function overlayInsets({ wide, panelOpen, level, pins, footerHeight = 0 }: { wide: boolean; panelOpen: boolean; level?: MapFocus['level']; pins?: boolean; footerHeight?: number }): Insets {
   if (!wide) return NARROW_INSETS
   const right = (panelOpen ? PANEL_PX : EDGE_PX) + ZOOM_BUTTONS_PX
-  if (level !== 'seoul') return { ...WIDE_INSETS, right }
-  return pins ? { ...WIDE_INSETS, bottom: RAIL_PX, right } : { ...WIDE_INSETS, ...OVERVIEW_INSETS, right }
+  if (level !== 'seoul') return { ...WIDE_INSETS, bottom: Math.max(WIDE_INSETS.bottom, footerHeight + LEGEND_ALLOWANCE_PX), right }
+  return pins ? { ...WIDE_INSETS, bottom: Math.max(RAIL_PX, footerHeight + FOOTER_BOTTOM_PX), right } : { ...WIDE_INSETS, ...OVERVIEW_INSETS, right }
 }
 
 // 초점 단계에서 진하게 남길 동. 나머지는 흐려진다(서울·역 단계는 흐리지 않는다).
