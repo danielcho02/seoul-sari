@@ -31,7 +31,7 @@ import psycopg
 
 from sari.api.areas import CommuteData, load_commute_data
 from sari.api.schemas import MAX_DEPOSIT_MAN, MAX_RENT_MAN
-from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, file_sha256, rep_points
+from sari.commute.build import commute_paths, file_sha256, rep_points
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.commute.graph import Graph, Station
 from sari.eval import protocol
@@ -512,8 +512,7 @@ def _participant_inputs(
             "참가자 통근 모델 값·K2 판정 스크립트에 DB가 필요하다: DATABASE_URL"
             "(·SARI_COMMUTE_GRAPH·SARI_DONG_WALK)을 API와 같게 둔다"
         )
-    graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
-    walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
+    graph_path, walk_path = commute_paths()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
         data = load_commute_data(graph_path, walk_path, rep_points(conn))
@@ -634,8 +633,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sha = git_sha()  # 표식을 만들기 전에 읽어 요약과 실행 기록에 같은 값을 쓴다
     if args.split == "heldout" and digest == protocol.HELDOUT_SEED_SHA256:
         _claim_heldout(digest)  # 틀린 시드는 표식을 남기지 않고 generate가 거부한다
-    graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
-    walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
+    graph_path, walk_path = commute_paths()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
         world = load_world(conn, load_commute_data(graph_path, walk_path, rep_points(conn)))

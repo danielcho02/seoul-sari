@@ -127,7 +127,14 @@ def test_commute_paths_reuse_an_existing_pair_until_the_new_pair_is_complete(
     monkeypatch.delenv("SARI_COMMUTE_GRAPH", raising=False)
     monkeypatch.delenv("SARI_DONG_WALK", raising=False)
 
+    assert build.default_graph_path() == old_dir / GRAPH
+    assert build.commute_paths() == (old_dir / GRAPH, old_dir / WALK)
+    monkeypatch.setenv("SARI_DONG_WALK", str(old_dir / WALK))
+    assert build.commute_paths() == (old_dir / GRAPH, old_dir / WALK)
+    monkeypatch.delenv("SARI_DONG_WALK")
+
     new_graph.write_bytes((old_dir / GRAPH).read_bytes())
+    assert build.default_graph_path() == new_graph
     assert build.commute_paths() == (old_dir / GRAPH, old_dir / WALK)
 
     monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(new_graph))
