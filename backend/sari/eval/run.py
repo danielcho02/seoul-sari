@@ -12,12 +12,15 @@ uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
@@ -29,7 +32,7 @@ import psycopg
 
 from sari.api.areas import CommuteData, load_commute_data
 from sari.api.schemas import MAX_DEPOSIT_MAN, MAX_RENT_MAN
-from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, file_sha256, rep_points
+from sari.commute.build import DEFAULT_OUT, DONG_WALK_FILE, rep_points
 from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.commute.graph import Graph
 from sari.eval import protocol
@@ -363,13 +366,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"검증용 결과가 이미 있다({args.out} 또는 {HELDOUT_LOG}). 검증용은 한 번만 돌린다"
         )
     sha = git_sha()  # 표식을 만들기 전에 읽어 요약과 실행 기록에 같은 값을 쓴다
+    if args.split == "heldout" and not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise SystemExit("기준 검증에는 변경 사항이 없는 Git 작업 트리와 실행 커밋이 필요하다")
     if args.split == "heldout" and digest == protocol.HELDOUT_SEED_SHA256:
         _claim_heldout(digest)  # 틀린 시드는 표식을 남기지 않고 generate가 거부한다
     graph_path = Path(os.environ.get("SARI_COMMUTE_GRAPH", DEFAULT_OUT))
     walk_path = Path(os.environ.get("SARI_DONG_WALK", graph_path.parent / DONG_WALK_FILE))
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
-        world = load_world(conn, load_commute_data(graph_path, walk_path, rep_points(conn)))
+        # 실행 중 원본 경로가 바뀌어도 계산과 해시가 같은 바이트를 사용한다.
+        graph_bytes = graph_path.read_bytes()
+        walk_bytes = walk_path.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="sari-eval-commute-") as tmp:
+            saved_graph = Path(tmp) / "graph.json"
+            saved_walk = Path(tmp) / "walk.json"
+            saved_graph.write_bytes(graph_bytes)
+            saved_walk.write_bytes(walk_bytes)
+            commute = load_commute_data(saved_graph, saved_walk, rep_points(conn))
+        world = load_world(conn, commute)
         lonely = sorted(gu for gu, near in world.gu_neighbors.items() if near == {gu})
         if lonely:  # 실데이터에서는 0개여야 한다. 있으면 기준선 ②가 목적지 구만 본다
             print(f"경고: 맞닿은 구가 없는 구 {lonely} (GU_TOUCH_DEG 확인)", file=sys.stderr)
@@ -386,8 +400,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         results = evaluate(conn, world, personas, s)
         data = data_vintage(conn) | {
             "budget_pool": len(budgets),
-            "graph_sha256": file_sha256(graph_path),
-            "dong_walk_sha256": file_sha256(walk_path),
+            "graph_sha256": hashlib.sha256(graph_bytes).hexdigest(),
+            "dong_walk_sha256": hashlib.sha256(walk_bytes).hexdigest(),
         }
     summary = summarize(results, s) | {"data": data}
     summary["settings"] |= {"split": args.split, "seed": args.seed, "git_sha": sha}

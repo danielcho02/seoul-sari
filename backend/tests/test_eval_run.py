@@ -322,6 +322,7 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     for name, value in filled.items():
         monkeypatch.setattr(protocol, name, value)
     monkeypatch.setattr(run, "HELDOUT_LOG", tmp_path / "heldout-runs.tsv")
+    monkeypatch.setattr(run, "git_sha", lambda: "a" * 40)
     return tmp_path
 
 
@@ -352,6 +353,36 @@ def test_cli_runs_a_tuning_split_and_records_the_data_vintage(cli, capsys):
 def test_cli_refuses_the_heldout_seed_on_the_tuning_split(cli):
     with pytest.raises(ValueError, match="검증용 시드"):
         run.main(["--split", "tuning", "--seed", str(HELD), "--out", str(cli / "peek")])
+
+
+def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
+    graph = cli / "commute_graph_v1.json"
+    walk = cli / "dong_station_walk_v1.json"
+    graph_hash, walk_hash = file_sha256(graph), file_sha256(walk)
+    evaluate = run.evaluate
+
+    def replace_inputs(*args, **kwargs):
+        graph.write_bytes(b"new graph")
+        walk.write_bytes(b"new walk")
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(run, "evaluate", replace_inputs)
+    out = cli / "tuning-1"
+    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(out)]) == 0
+    data = json.loads((out / "summary.json").read_text(encoding="utf-8"))["data"]
+    assert data["graph_sha256"] == graph_hash != file_sha256(graph)
+    assert data["dong_walk_sha256"] == walk_hash != file_sha256(walk)
+
+
+@pytest.mark.parametrize("sha", ["unknown", "a" * 40 + "-dirty"])
+def test_unreproducible_heldout_run_does_not_claim_the_seed(cli, monkeypatch, sha):
+    monkeypatch.setattr(run, "git_sha", lambda: sha)
+    out = cli / "heldout"
+    with pytest.raises(SystemExit, match="변경 사항이 없는 Git 작업 트리"):
+        run.main(["--split", "heldout", "--seed", str(HELD), "--out", str(out)])
+    assert not out.exists()
+    assert not (cli / "heldout-runs.tsv").exists()
+    assert not list(cli.glob("heldout-*.started"))
 
 
 def test_cli_runs_the_heldout_split_only_once(cli):
