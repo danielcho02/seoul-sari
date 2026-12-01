@@ -17,6 +17,7 @@ describe('placeMarkers', () => {
     const layout = placeMarkers([spot(1, 48, 150, 26)], [], null, new Set(['d1']), fit)
     expect(layout.pills?.has('d1')).toBe(false)
     expect(layout.hidden.has('d1')).toBe(false)
+    expect(layout.cannotExpand.has('d1')).toBe(true)
   })
 
   it('keeps pills apart after a stack widens one with "+n" (리뷰: 넓어진 알약이 이웃 알약을 덮었다)', () => {

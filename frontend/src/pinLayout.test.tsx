@@ -6,6 +6,10 @@ import guRaw from '../public/data/gu_20260701.geojson?raw'
 import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
 import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
+import type { Area } from './api/types'
+import { DongPins } from './components/MapPins'
+import { markerFits } from './lib/mapFocus'
+import { placeMarkers } from './lib/markers'
 
 // PR B(QA Q3·Q4): 멀리 본 지도에서 접힌 점끼리 겹치지 않고(겹치면 묶음 "외 n곳"), 건물 핀은 동·역 단계에서
 // 가까이 볼 때만 보인다(결정 3). 지도 칸 크기만 1000×900으로 주고(테스트마다 바꿀 수 있다), 데스크톱 폭·움직임 줄이기로 본다.
@@ -60,6 +64,24 @@ function dotCenters(): [number, number][] {
 }
 
 describe('pin layout at a distance', () => {
+  it('opens a single edge dot by click or Enter when there is no room to expand it', async () => {
+    const user = userEvent.setup()
+    const area = { adm_cd10: '1', rank: 1, name: '낙성대동', rent: { median_rent: 48 } } as Area
+    const pins = [{ area, at: { x: 150, y: 26, style: {} }, label: '1 · 48만' }]
+    const layout = placeMarkers(pins, [], null, new Set(), (box) => markerFits(box, { w: 578, h: 280 }, true, true))
+    const onSelect = vi.fn()
+    const onReveal = vi.fn()
+    render(<DongPins pins={pins} layout={layout} selectedId={null} hoveredId={null}
+      onSelect={onSelect} onReveal={onReveal} onHover={vi.fn()} onZoomAt={vi.fn()} />)
+
+    const dot = screen.getByRole('button', { name: /1위 낙성대동/ })
+    expect(dot).toHaveClass('is-dot')
+    await user.click(dot)
+    await user.keyboard('{Enter}')
+    expect(onSelect.mock.calls).toEqual([['1'], ['1']])
+    expect(onReveal).not.toHaveBeenCalled()
+  })
+
   it('never lets two collapsed dots sit on each other at the 서울 level, and names the merged ones', async () => {
     const user = userEvent.setup()
     const rail = await searchWide(user)
