@@ -22,7 +22,13 @@ import psycopg
 
 from sari.commute.params import DETOUR_FACTOR, WALK_SPEED_KMH
 from sari.data.adm_dong import EXPECTED_DONGS
-from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, SBIZ_SOURCE
+from sari.data.amenity import (
+    BUS_FILE_SOURCE,
+    CATEGORIES,
+    HIRA_HOSPITAL_SOURCE,
+    HIRA_PHARMACY_SOURCE,
+    SBIZ_SOURCE,
+)
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -182,7 +188,17 @@ def transit_score(t: TransitInputs) -> float | None:
 STATION_GRID_M = 2 * STATION_RADIUS_M
 
 _MEASURE = """
-WITH t AS MATERIALIZED (
+WITH preferred AS MATERIALIZED (
+  SELECT
+    EXISTS (
+      SELECT 1 FROM amenity
+      WHERE source = 'hira-hospital' AND category = 'clinic'
+    ) AS clinic,
+    EXISTS (
+      SELECT 1 FROM amenity
+      WHERE source = 'hira-pharmacy' AND category = 'pharmacy'
+    ) AS pharmacy
+), t AS MATERIALIZED (
   SELECT k AS key, p AS geom, p::geography AS geog, g,
          floor(ST_X(g) / %(cell)s)::int AS cx, floor(ST_Y(g) / %(cell)s)::int AS cy
   FROM unnest(%(keys)s::text[], %(xs)s::float8[], %(ys)s::float8[]) AS u(k, x, y)
@@ -211,7 +227,16 @@ WITH t AS MATERIALIZED (
 SELECT t.key,
   coalesce((SELECT jsonb_object_agg(c.category, c.n) FROM (
       SELECT a.category, count(*) AS n FROM amenity a
-      WHERE ST_DWithin(a.geom::geography, t.geog, %(amenity_m)s) GROUP BY a.category) c),
+      WHERE ST_DWithin(a.geom::geography, t.geog, %(amenity_m)s)
+        AND NOT (
+          a.source = 'sbiz_store'
+          AND (
+            (a.category = 'clinic' AND (SELECT clinic FROM preferred))
+            OR
+            (a.category = 'pharmacy' AND (SELECT pharmacy FROM preferred))
+          )
+        )
+      GROUP BY a.category) c),
     '{}'::jsonb),
   CASE WHEN best.d <= %(cell)s THEN ST_Distance(best.geom::geography, t.geog)
        ELSE (SELECT ST_Distance(n.geom::geography, t.geog) FROM (
@@ -326,7 +351,14 @@ def compute_dong_scores(
         snapshots = conn.execute(
             "SELECT source, string_agg(DISTINCT snapshot, ',') FROM load_unit"
             " WHERE source = ANY(%s) GROUP BY source ORDER BY source",
-            ([SBIZ_SOURCE, BUS_FILE_SOURCE],),
+            (
+                [
+                    SBIZ_SOURCE,
+                    BUS_FILE_SOURCE,
+                    HIRA_HOSPITAL_SOURCE,
+                    HIRA_PHARMACY_SOURCE,
+                ],
+            ),
         ).fetchall()
         version = ";".join(
             [f"stations={station_version}"]
@@ -432,22 +464,30 @@ WITH m AS (
       percentile_cont(0.5) WITHIN GROUP (ORDER BY ST_Y(a.geom))), 4326) AS med
   FROM adm_dong d JOIN amenity a ON ST_Intersects(d.geom, a.geom)
   WHERE d.adm_cd10 = ANY(%(codes)s)
+    AND a.source = 'sbiz_store'
   GROUP BY d.adm_cd10
 ), p AS (
-  -- 중앙점이 폴리곤 밖(오목한 동)이거나 600m 안에 상가가 없으면(가운데 공원·하천) 쓸 수 없다.
   SELECT m.adm_cd10, m.n, m.med, d.geom AS poly,
-    ST_Intersects(d.geom, m.med) AND EXISTS (SELECT 1 FROM amenity a
-      WHERE ST_DWithin(a.geom::geography, m.med::geography, %(radius)s)) AS ok
+    ST_Intersects(d.geom, m.med) AND EXISTS (
+      SELECT 1 FROM amenity a
+      WHERE a.source = 'sbiz_store'
+        AND ST_DWithin(a.geom::geography, m.med::geography, %(radius)s)
+    ) AS ok
   FROM m JOIN adm_dong d USING (adm_cd10)
 ), q AS (
-  -- 대신 동 안 상가 중 600m 안 상가가 가장 많은 곳. 같으면 중앙점에 가까운 곳, 그다음 ID 순.
   SELECT p.adm_cd10, p.n, p.ok,
     CASE WHEN p.ok THEN p.med ELSE (
-      SELECT a.geom FROM amenity a WHERE ST_Intersects(p.poly, a.geom)
-      ORDER BY (SELECT count(*) FROM amenity b
-                WHERE ST_DWithin(b.geom::geography, a.geom::geography, %(radius)s)) DESC,
-               a.geom <-> p.med, a.source, a.source_id
-      LIMIT 1) END AS pt
+      SELECT a.geom FROM amenity a
+      WHERE a.source = 'sbiz_store'
+        AND ST_Intersects(p.poly, a.geom)
+      ORDER BY (
+        SELECT count(*) FROM amenity b
+        WHERE b.source = 'sbiz_store'
+          AND ST_DWithin(b.geom::geography, a.geom::geography, %(radius)s)
+      ) DESC,
+      a.geom <-> p.med, a.source, a.source_id
+      LIMIT 1
+    ) END AS pt
   FROM p
 )
 SELECT adm_cd10, ST_X(pt), ST_Y(pt), n, ok FROM q ORDER BY adm_cd10

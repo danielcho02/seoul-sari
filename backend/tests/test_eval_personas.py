@@ -201,3 +201,52 @@ def test_unknown_ambiguous_or_outside_seoul_names_fail_loudly():
 def test_protocol_lists_30_distinct_destination_names():
     assert len(protocol.DESTINATIONS) == 30
     assert len({normalize_name(n) for n in protocol.DESTINATIONS}) == 30
+
+
+def test_seoul_station_uses_registered_evaluation_node():
+    graph = _graph(
+        [
+            {
+                "id": "0426",
+                "name": "서울역",
+                "lat": 37.5530285,
+                "lng": 126.9711625,
+                "lines": ["2"],
+            },
+            {
+                "id": "0150",
+                "name": "서울역",
+                "lat": 37.5567295,
+                "lng": 126.9715825,
+                "lines": ["경의중앙"],
+            },
+        ]
+    )
+
+    [station] = resolve_destinations(graph, ["서울역"])
+
+    assert station.id == "0150"
+
+
+def test_unregistered_seoul_station_duplicates_are_rejected():
+    graph = _graph(
+        [
+            {
+                "id": "0150",
+                "name": "서울역",
+                "lat": 37.5567295,
+                "lng": 126.9715825,
+                "lines": ["2"],
+            },
+            {
+                "id": "UNKNOWN",
+                "name": "서울역",
+                "lat": 37.5530285,
+                "lng": 126.9711625,
+                "lines": ["경의중앙"],
+            },
+        ]
+    )
+
+    with pytest.raises(ValueError, match="역 2개"):
+        resolve_destinations(graph, ["서울역"])

@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from xml.etree import ElementTree as ET  # noqa: S405
 
 import psycopg
 
@@ -36,6 +37,17 @@ logger = logging.getLogger(__name__)
 
 SBIZ_SOURCE = "sbiz_store"  # 소상공인시장진흥공단 상가(상권)정보 파일(15083033)
 BUS_FILE_SOURCE = "seoul_bus_stop"  # 서울시 버스정류소 위치정보(OA-15067)
+HIRA_HOSPITAL_SOURCE = "hira-hospital"
+HIRA_PHARMACY_SOURCE = "hira-pharmacy"
+
+HIRA_CATEGORIES = {
+    HIRA_HOSPITAL_SOURCE: "clinic",
+    HIRA_PHARMACY_SOURCE: "pharmacy",
+}
+
+HIRA_HOSPITAL_TYPES = frozenset({"01", "11", "21", "29", "31", "41", "51", "92", "93"})
+
+HIRA_EXCLUDED_TYPES = frozenset({"28", "61", "71", "72"})
 # 형식·좌표·중복·서울 밖으로 버린 행이 대상 행의 이 비율을 넘으면 원본이 이상하다고 보고 멈춘다.
 MAX_DROP_SHARE = 0.05
 
@@ -383,6 +395,8 @@ def _load(
     parse: Callable[[bytes], tuple[list[PointRow], dict[str, int]]],
     max_drop_share: float,
     allow_empty_category: bool = False,
+    *,
+    units: tuple[str, ...] | None = None,
 ) -> PointLoadResult:
     """한 트랜잭션으로 교체 단위를 쓴다. 열린 트랜잭션 없이 부르면(CLI·Lambda) 보류가 있어도
     교체 단위는 커밋된 뒤 LoadHeldError가 난다. 호출자 트랜잭션 안이면 커밋은 호출자 몫이다."""
@@ -445,7 +459,10 @@ def _load(
                 f" {max_drop_share:.0%}를 넘어 아무것도 쓰지 않았다 — {dict(dropped)}"
             )
 
-        incoming = dict.fromkeys(target["units"], 0)
+        incoming = dict.fromkeys(
+            target["units"] if units is None else units,
+            0,
+        )
         incoming |= dict(conn.execute("SELECT unit, count(*) FROM s3_stage GROUP BY unit"))
         # 직전 값이 아니라 최고 값과 비교한다(1000 → 501 → 251처럼 조금씩 줄어드는 적재를 막는다).
         # greatest는 NULL을 건너뛴다(high-water 열이 생기기 전 행). rent.py와 같다.
@@ -455,8 +472,15 @@ def _load(
                 (source,),
             ).fetchall()
         )
-        if table == "amenity":
+
+        if units is not None:
+            previous = {unit: count for unit, count in previous.items() if unit in units}
+
+        if source == SBIZ_SOURCE:
             _check_first_amenity_load(previous, incoming, dropped, parsed, allow_empty_category)
+        elif source in HIRA_CATEGORIES and not sum(incoming.values()):
+            raise ValueError(f"{source}: 유효한 시설이 없다")
+
         plan = plan_unit_replacements(previous, incoming)
         params = {"source": source, "units": plan.replace, "base_date": base_date}
         # 보류 단위의 행은 쓰지 않는다. 지우기·넣기 모두 남은 s3_stage만 본다.
@@ -512,6 +536,105 @@ def load_bus_stops(
     conn: psycopg.Connection, snapshot_dir: Path, *, max_drop_share: float = MAX_DROP_SHARE
 ) -> PointLoadResult:
     return _load(conn, snapshot_dir, BUS_FILE_SOURCE, "bus_stop", parse_bus_stops, max_drop_share)
+
+
+def _hira_page(raw: bytes) -> tuple[int, list[ET.Element]]:
+    text = raw.decode("utf-8-sig")
+
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+        raise ValueError("허용되지 않은 XML 선언")
+
+    root = ET.fromstring(text)  # noqa: S314
+
+    if root.findtext("header/resultCode") not in {"00", "0"}:
+        raise ValueError("심평원 API 오류")
+
+    total = int(root.findtext("body/totalCount", "0"))
+    items = root.findall("body/items/item")
+
+    if total <= 0 or not items:
+        raise ValueError("심평원 원본 데이터 없음")
+
+    return total, items
+
+
+def parse_hira(raw: bytes, category: str) -> tuple[list[PointRow], dict[str, int]]:
+    _, items = _hira_page(raw)
+
+    rows = []
+    dropped = Counter()
+
+    for item in items:
+        if category == "clinic":
+            kind = item.findtext("clCd", "").strip()
+
+            if kind in HIRA_EXCLUDED_TYPES:
+                dropped["unknown_category"] += 1
+                continue
+
+            if kind not in HIRA_HOSPITAL_TYPES:
+                raise ValueError(f"알 수 없는 병원 유형: {kind}")
+
+        identifier = item.findtext("ykiho", "").strip()
+        name = item.findtext("yadmNm", "").strip()
+
+        if not identifier or not name:
+            dropped["bad_row"] += 1
+            continue
+
+        point = _point(
+            {
+                "id": identifier,
+                "name": name,
+                "lon": item.findtext("XPos", ""),
+                "lat": item.findtext("YPos", ""),
+            },
+            category,
+        )
+
+        if point is None:
+            dropped["bad_coord"] += 1
+            continue
+
+        rows.append(point)
+
+    return rows, dict(dropped)
+
+
+def load_hira(
+    conn: psycopg.Connection,
+    snapshot_dir: Path,
+    *,
+    max_drop_share: float = MAX_DROP_SHARE,
+) -> PointLoadResult:
+    manifest, files = read_snapshot(snapshot_dir)
+    source = manifest["source"]
+
+    if source not in HIRA_CATEGORIES:
+        raise ValueError("지원하지 않는 심평원 출처")
+
+    category = HIRA_CATEGORIES[source]
+
+    totals = set()
+    count = 0
+
+    for raw in files.values():
+        total, items = _hira_page(raw)
+        totals.add(total)
+        count += len(items)
+
+    if totals != {count} or count != manifest["row_count"]:
+        raise ValueError("심평원 원본 행 수 불일치")
+
+    return _load(
+        conn,
+        snapshot_dir,
+        source,
+        "amenity",
+        lambda raw: parse_hira(raw, category),
+        max_drop_share,
+        units=(category,),
+    )
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -729,10 +729,12 @@ def test_request_makes_no_outbound_network_call(api, monkeypatch):
     def blocked(*a, **k):
         raise AssertionError("요청 처리 중 외부 연결")
 
-    monkeypatch.setattr(socket.socket, "connect", blocked)
-    monkeypatch.setattr(socket, "create_connection", blocked)
+    with api:
+        with monkeypatch.context() as patch:
+            patch.setattr(socket.socket, "connect", blocked)
+            patch.setattr(socket, "create_connection", blocked)
 
-    assert _post(api, body(dongs=[bx.CHEONGRYONG, bx.DAEHAK])).status_code == 200
+            assert _post(api, body(dongs=[bx.CHEONGRYONG, bx.DAEHAK])).status_code == 200
 
 
 # ── 로그: 지연시간과 결과 수만 ──────────────────────────────────
