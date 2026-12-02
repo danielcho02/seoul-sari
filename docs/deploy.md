@@ -410,18 +410,34 @@ S0 스택은 요청이 없으면 거의 0원이다(Lambda·HTTP API·S3·CloudFr
 
 ## 7. Windows PowerShell에서 SAM 빌드
 
-프로젝트 루트에서 실행한다.
+프로젝트 루트에서 Python 3.12 가상환경을 만든다.
 
 ```powershell
 uv venv --python 3.12 --seed .\infra\.venv
+```
 
+아래 블록으로 빌드한다. 기존 `.aws-sam/build.toml`을 읽는 중
+`UnicodeDecodeError`가 발생하면 `$retryUnicodeDecodeError`를 `$true`로
+바꾸고 같은 블록을 다시 실행한다. 재시도에서는 파일을 백업한 뒤 가상환경
+경로를 적용한 상태로 빌드한다.
+
+```powershell
+$retryUnicodeDecodeError = $false
 $originalPath = $env:Path
-$venvScripts = (Resolve-Path .\infra\.venv\Scripts).Path
+$venvScripts = (Resolve-Path .\infra\.venv\Scripts -ErrorAction Stop).Path
 
 try {
     $env:Path = "$venvScripts;$originalPath"
     $env:PYTHONUTF8 = "1"
     $env:PYTHONIOENCODING = "utf-8"
+
+    if ($retryUnicodeDecodeError) {
+        $buildMetadata = '.\infra\.aws-sam\build.toml'
+        if (Test-Path -LiteralPath $buildMetadata -PathType Leaf) {
+            $backupName = "build.toml.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')"
+            Rename-Item -LiteralPath $buildMetadata -NewName $backupName -ErrorAction Stop
+        }
+    }
 
     python --version
     python .\infra\build_lambda.py
@@ -432,17 +448,6 @@ try {
 } finally {
     $env:Path = $originalPath
 }
-```
-
-기존 `.aws-sam/build.toml`을 읽는 중 UnicodeDecodeError가
-발생하면, 해당 파일을 백업한 뒤 다시 빌드한다.
-
-```powershell
-# infra 폴더에서 실행
-Rename-Item .\.aws-sam\build.toml `
-    "build.toml.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-
-python .\build_lambda.py
 ```
 
 SAM 빌드에는 원본 데이터, 인증 정보 및 로컬 검증 산출물이
