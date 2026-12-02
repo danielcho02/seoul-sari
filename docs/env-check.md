@@ -4,14 +4,29 @@
 
 | # | 점검 | 방법 | 결과(성공/실패) | 날짜 | 오류 메시지·메모 | 점검자 |
 |---|---|---|---|---|---|---|
-| ① | CloudFront 배포 생성 | `sam deploy --parameter-overrides EnableCloudFront=true`(아래 "①") | | | | |
-| ② | Bedrock Haiku 4.5 호출 | 점검 Lambda `{"check":"bedrock"}`(아래 "②③") | | | | |
-| ③-a | apis.data.go.kr 호출 | 점검 Lambda `{"check":"http"}`, 유효 키 | | | | |
-| ③-b | openapi.seoul.go.kr 호출 | 점검 Lambda `{"check":"http"}`, 유효 키 | | | | |
-| ③-c | R-ONE 호출 | 점검 Lambda `{"check":"http"}`, 유효 키 | | | | |
-| ④ | 랩 예산 한도와 잔액 | Learner Lab 화면의 Budget | | | 한도 $ · 잔액 $ | |
-| ⑤ | EventBridge Scheduler → LabRole로 hello Lambda 호출 | `at()` 1회 일정, `RoleArn`=LabRole(아래 "⑤") | | | | |
-| ⑥ | S3 퍼블릭 웹사이트 허용 | 기본 배포(`EnableCloudFront=false`)가 성공하고 `SiteUrl`이 열리는지(아래 "⑥") | | | | |
+| ① | CloudFront 배포 생성 | EnableCloudFront=true 변경 세트 실행 | 실패 | 2026-12-02 | cloudfront:CreateOriginAccessControl 권한 부족. UPDATE_ROLLBACK_COMPLETE 확인. S3 웹사이트 대안 유지 | PR3 작업자 |
+| ② | Bedrock Haiku 4.5 호출 | 점검 Lambda bedrock 호출 | 실패 | 2026-12-02 | LabRole의 bedrock:InvokeModel 권한 부족 | PR3 작업자 |
+| ③-a | apis.data.go.kr 호출 | 심평원 병원정보서비스, 유효 키 | 성공 | 2026-12-02 | HTTP 200, resultCode=00, NORMAL SERVICE | PR3 작업자 |
+| ③-b | openapi.seoul.go.kr 호출 | 전월세가 API, 유효 키 및 공개 sample 키 | 실패 | 2026-12-02 | 두 요청 모두 TimeoutError. 정확한 네트워크 장애 원인은 미확인 | PR3 작업자 |
+| ③-c | R-ONE 호출 | SttsApiTbl.do, 유효 키 | 성공 응답 확인 | 2026-12-02 | HTTP 200, INFO-000 확인. PowerShell 응답 JSON 변환 실패로 전체 응답 파싱은 미검증 | PR3 작업자 |
+| ④ | 랩 예산 한도와 잔액 | Learner Lab 화면의 Budget | 성공 | 2026-12-02 | 한도 $50, 표시 사용액 $0.8, 잔액 $49.2. 과금 반영 지연 가능 | PR3 작업자 |
+| ⑤ | EventBridge Scheduler → LabRole로 hello Lambda 호출 | at() 1회 일정, RoleArn=LabRole | 성공 | 2026-12-02 | 14:09:43 KST hello 호출 로그 확인. 일정 자동 삭제 확인 | PR3 작업자 |
+| ⑥ | S3 퍼블릭 웹사이트 허용 | EnableCloudFront=false, 실제 프런트 배포 | 성공 | 2026-12-02 | 웹사이트 HTTP 200, 추천 API HTTP 200 및 CORS 확인 | PR3 작업자 |
+
+점검은 기존 운영 스택과 분리된 `seoul-sari-m1-verify`에서 수행했다.
+기존 운영 RDS는 중지 상태로 유지했다.
+
+CloudFront 활성화 실패 후 롤백된 S3 웹사이트와 `/health/db`가
+모두 HTTP 200을 반환하는 것을 확인했다.
+
+서울시 API는 공식 HTTP 경로를 사용하므로 인증키와 응답이 전송 중
+암호화되지 않는 보안상 제약이 있다. 실제 키를 사용한 점검은
+위험을 인지하고 수행했다. 프로젝트 종료 후 사용한 서울시 인증키를
+폐기하거나 재발급하여 기존 키를 무효화한다.
+
+점검 종료 후 검증용 스택, RDS 최종 스냅샷, S3 데이터 버킷,
+CloudWatch 로그 그룹을 삭제했다. Scheduler 일정도 남아 있지 않음을
+확인했다. 기존 운영 스택과 데이터는 보존했다.
 
 명령은 `docs/deploy.md` 1단계 자격 증명을 마친 bash(Git Bash) 기준이다. `<...>`는 배포 출력값이나 본인 값으로 바꾼다.
 
@@ -89,4 +104,8 @@ sam deploy --parameter-overrides EnableEnvCheck=false
 - ⑥이 실패하면 S3 웹사이트도 막힌 것이다. 강사에게 계정 퍼블릭 액세스 차단 해제를 요청한다(D7-A).
 - ②가 실패하면 D7-A: 설명 기능 플래그 꺼짐(템플릿 문장).
 - ③-a가 실패하면 data.go.kr 자료는 국내 PC에서 수집한다(CLAUDE.md 확정 스택의 예외를 확정으로 바꾼다).
+- 2026-12-02 점검 결과 ①·②는 IAM 권한 제한으로 실패했다. S3 웹사이트와 설명 템플릿 대안을 유지한다.
+- ③-a와 ③-c는 AWS 점검 Lambda에서 정상 응답 코드를 확인했다. 다만 이는 실제 CollectFunction(VPC 밖)의 전체 수집·적재 자동화가 검증됐다는 의미는 아니다.
+- ③-b는 유효 키와 공개 sample 키 모두 타임아웃이 발생했다. 서울시 자료는 국내 PC 수집 후 S3 업로드 경로를 유지한다.
+- ⑤는 성공했지만 현재 EventBridge 규칙 기반 설계는 변경하지 않는다.
 - 수집 스케줄은 ⑤ 결과와 상관없이 처음부터 EventBridge 규칙(`Schedule`, IAM 역할 불필요)이다(D7). ⑤는 나중에 Scheduler(`ScheduleV2`)로 바꿀 수 있는지만 가리고, 바꾸려면 D7을 다시 연다.
