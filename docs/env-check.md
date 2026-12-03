@@ -109,14 +109,16 @@ aws scheduler create-schedule --region us-east-1 --name seoul-sari-m1-verify-env
 )
 ```
 
-예정한 시각이 지난 뒤 로그를 확인한다.
+예정한 시각이 지난 뒤 방금 등록한 일정과 같은 UTC 시각을 입력해 그 시각부터의 로그를 확인한다.
 
 ```bash
 (
 set -euo pipefail
 FN=$(aws cloudformation describe-stacks --stack-name seoul-sari-m1-verify --region us-east-1 --query "Stacks[0].Outputs[?OutputKey=='EnvCheckFunctionName'].OutputValue" --output text)
 if [[ -z "$FN" || "$FN" == None ]]; then exit 1; fi
-aws logs tail "/aws/lambda/$FN" --region us-east-1 --since 30m | grep "env-check hello"
+read -r -p '등록한 시각 (UTC, YYYY-MM-DDTHH:MM:SS): ' schedule_utc
+MSYS2_ARG_CONV_EXCL='/aws/lambda/' aws logs tail "/aws/lambda/$FN" --region us-east-1 \
+  --since "${schedule_utc}Z" | grep "env-check hello"
 )
 ```
 
