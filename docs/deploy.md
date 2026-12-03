@@ -286,12 +286,26 @@ data.go.kr 자료와 손으로 받은 파일은 국내 PC에서 스냅샷(`data/
 
 **`manifest.json`은 마지막에 올린다.** 먼저 올라가면 아직 없는 파일을 받으려다 실패한다.
 
+Git Bash에서 `STACK`과 `REGION`에 적재 대상 스택 이름과 리전을 설정한다. 10장의 검증 환경이면 `STACK=seoul-sari-m1-verify`, `REGION=us-east-1`이다. 아래 명령은 같은 스택에서 데이터 버킷과 적재 Lambda 이름을 조회한다.
+
 ```bash
-SNAP=raw/seoul-rent/2026-10-19      # data/ 아래 스냅샷 폴더
-BUCKET=<DataBucketName>
-aws s3 cp --recursive "data/$SNAP" "s3://$BUCKET/$SNAP" --exclude manifest.json
-aws s3 cp "data/$SNAP/manifest.json" "s3://$BUCKET/$SNAP/manifest.json"
-MSYS2_ARG_CONV_EXCL='/aws/lambda/' aws logs tail "/aws/lambda/<LoadFunctionName>" --follow
+(
+  set -euo pipefail
+  : "${STACK:?적재 대상 스택 이름을 설정하세요}" "${REGION:?리전을 설정하세요}"
+  SNAP=raw/seoul-rent/2026-10-19      # data/ 아래 실제 스냅샷 경로로 변경
+  stack_output() {
+    aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
+      --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+  }
+  BUCKET=$(stack_output DataBucketName)
+  LOAD_FN=$(stack_output LoadFunctionName)
+  if [[ -z "$BUCKET" || "$BUCKET" == None || -z "$LOAD_FN" || "$LOAD_FN" == None ]]; then
+    exit 1
+  fi
+  aws s3 cp --region "$REGION" --recursive "data/$SNAP" "s3://$BUCKET/$SNAP" --exclude manifest.json
+  aws s3 cp --region "$REGION" "data/$SNAP/manifest.json" "s3://$BUCKET/$SNAP/manifest.json"
+  MSYS2_ARG_CONV_EXCL='/aws/lambda/' aws logs tail "/aws/lambda/$LOAD_FN" --region "$REGION" --follow
+)
 ```
 
 - 로그에 `받음: 파일 N개, …바이트, manifest 행 N` → 적재기 결과(행 수·교체·보류 단위) → `적재 끝`이 차례로 남는다.
