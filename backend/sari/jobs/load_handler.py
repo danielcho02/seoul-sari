@@ -32,6 +32,7 @@ from sari.commute.graph import load_graph
 from sari.commute.national_snapshot import SOURCE as NATIONAL_TIMETABLE_SOURCE
 from sari.commute.snapshot import GRAPH, WALK
 from sari.data import adm_dong, amenity, kikmix, rent, rone, safety
+from sari.data.rent_source import RAW_BACKFILL_RE
 from sari.data.snapshot import (
     FILE_RE,
     MANIFEST,
@@ -465,7 +466,7 @@ def load_monthly_rent(
     if manifest.get("collection_mode") != "monthly_refresh":
         raise ValueError("월간 갱신 스냅샷이 아니다")
 
-    if not rent._RAW_BACKFILL_RE.fullmatch(manifest["source"]):
+    if not RAW_BACKFILL_RE.fullmatch(manifest["source"]):
         raise ValueError("월간 갱신 스냅샷의 출처가 올바르지 않다")
 
     as_of = date.fromisoformat(manifest["collected"])
@@ -556,7 +557,7 @@ def load_object(
         return {"status": "skipped", "source": source, "collected": collected}
     loader = LOADERS.get(source)
     # 전월세 백필 원본은 시세 통계 계산 없이 계약만 먼저 적재한다.
-    if loader is None and rent._RAW_BACKFILL_RE.fullmatch(source):
+    if loader is None and RAW_BACKFILL_RE.fullmatch(source):
         loader = rent.stage_rent_contracts
 
     if loader is None:
@@ -577,7 +578,7 @@ def load_object(
         )
         with (connect or _connect)() as conn:
             if (
-                rent._RAW_BACKFILL_RE.fullmatch(source)
+                RAW_BACKFILL_RE.fullmatch(source)
                 and manifest.get("collection_mode") == "monthly_refresh"
             ):
                 result = load_monthly_rent(conn, folder)

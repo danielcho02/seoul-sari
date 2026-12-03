@@ -84,6 +84,26 @@ def test_inspect_monthly_snapshot_requires_and_reports_all_requested_months(
     assert "완료된 계약월: 3" in output
 
 
+def test_inspect_monthly_snapshot_rejects_source_months_that_disagree_with_collection_date(
+    tmp_path, capsys
+):
+    days = ["20261120", "20261015", "20260915", "20260831"]
+    folder = make_snapshot(
+        tmp_path,
+        {"page_000001.json": make_page(days, len(days))},
+        len(days),
+        source="seoul-rent-backfill-2026-08-2026-10",
+        collected=date(2026, 12, 1),
+    )
+    path = folder / "manifest.json"
+    manifest = read_manifest(folder) | {"collection_mode": "monthly_refresh"}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="월간 갱신의 계약월 범위"):
+        inspect_snapshot(folder)
+    assert not capsys.readouterr().out
+
+
 def test_request_only_old_month(tmp_path):
     """11·10·9·8월에서 요청한 9월만 반환."""
 
