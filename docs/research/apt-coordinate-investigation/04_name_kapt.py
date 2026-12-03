@@ -3,7 +3,7 @@ from collections import defaultdict, Counter
 from pathlib import Path
 
 from openpyxl import load_workbook
-from investigation_inputs import read_address_inputs
+from investigation_inputs import OA_FOLDER, read_address_inputs
 
 
 def norm(value):
@@ -32,7 +32,7 @@ def oa_road(row):
     ])
 
 
-inputs = read_address_inputs(Path("data/raw/seoul-apt/2026-12-01"))
+inputs = read_address_inputs(OA_FOLDER)
 apt = inputs["apartments"]
 buildings = inputs["buildings"]
 oa = inputs["oa"]

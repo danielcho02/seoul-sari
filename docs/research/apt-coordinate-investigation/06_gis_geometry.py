@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 from collections import Counter, defaultdict
 
-from investigation_inputs import LOAD_UNITS_SQL
+from investigation_inputs import LOAD_UNITS_SQL, gis_zip_sha256, metadata_sha256
 
 folder = Path('data/derived/apt-match-investigation')
 if len(sys.argv) != 2:
@@ -27,6 +27,9 @@ if input_metadata["candidate_sha256"] != candidate_sha256:
 candidates = list(csv.DictReader(io.StringIO(candidate_bytes.decode('utf-8-sig'), newline='')))
 if not candidates or len({r['building_key'] for r in candidates}) != len(candidates):
     raise ValueError('Empty candidates or duplicate building keys')
+inputs = input_metadata["inputs"]
+if {row["inputs_sha256"] for row in candidates} != {metadata_sha256(inputs)}:
+    raise ValueError("Candidate inputs do not match the provenance JSON")
 targets = {r['building_key'][:19]: r for r in candidates if int(r['gis_all_count'])>0}
 paths = list((Path.home()/'Downloads').rglob('AL_D010_11_20261109.zip'))
 assert len(paths)==1
@@ -56,56 +59,59 @@ def polygon_linework(data):
         rings.append(struct.pack('<BII',1,2,end-start)+raw)
     return (struct.pack('<BII',1,5,len(rings))+b''.join(rings)).hex()
 
-with zipfile.ZipFile(paths[0]) as archive:
-    def member(suffix):
-        names=[n for n in archive.namelist() if n.lower().endswith(suffix)]
-        assert len(names)==1
-        return names[0]
-    assert 'AUTHORITY["EPSG","5186"]' in archive.read(member('.prj')).decode('ascii')
-    with archive.open(member('.dbf')) as dbf, archive.open(member('.shp')) as shp:
-        count,hsize,rsize=struct.unpack_from('<IHH',dbf.read(32),4)
-        descriptors=dbf.read(hsize-32)
-        fields,offset={},1
-        for i in range(0,len(descriptors),32):
-            d=descriptors[i:i+32]
-            if d[0]==13:
-                break
-            name=d[:11].split(b'\0')[0].decode('ascii')
-            fields[name]=(offset,offset+d[16]); offset+=d[16]
-        assert offset==rsize
-        def value(record,field):
-            s,e=fields[field]
-            return record[s:e].decode('cp949').strip('\x00 \t\r\n')
-        assert struct.unpack_from('<i',shp.read(100),32)[0]==5
-        for start in range(0,count,4096):
-            size=min(4096,count-start)
-            batch=dbf.read(size*rsize)
-            assert len(batch)==size*rsize
-            for i in range(size):
-                record=batch[i*rsize:(i+1)*rsize]
-                shape_id,words=struct.unpack('>ii',shp.read(8))
-                assert shape_id==start+i+1 and words>0
-                shape=shp.read(words*2)
-                assert len(shape)==words*2
-                diagnostics['read']+=1
-                if record[0]==42:
-                    continue
-                pnu=value(record,'A2')
-                if pnu not in targets or value(record,'A3')!=pnu[:10]:
-                    continue
-                target=targets[pnu]
-                if int(target['gis_residential_count'])>0 and value(record,'A8')!='02000':
-                    continue
-                selected[pnu]+=1
-                wkb=polygon_linework(shape)
-                if wkb is None:
-                    diagnostics['unparsed_shape']+=1
-                    continue
-                parsed[pnu]+=1
-                # Values consist only of a validated numeric PNU, integer ID and hex WKB.
-                assert len(pnu)==19 and pnu.isascii() and pnu.isdigit()
-                values.append(f"('{pnu}',{shape_id},'{wkb}')")
-        assert not shp.read(1), 'Extra SHP records'
+with paths[0].open("rb") as gis_file:
+    if gis_zip_sha256(gis_file) != inputs["gis_archive_sha256"]:
+        raise ValueError("GIS archive changed since the candidate CSV was generated")
+    with zipfile.ZipFile(gis_file) as archive:
+        def member(suffix):
+            names=[n for n in archive.namelist() if n.lower().endswith(suffix)]
+            assert len(names)==1
+            return names[0]
+        assert 'AUTHORITY["EPSG","5186"]' in archive.read(member('.prj')).decode('ascii')
+        with archive.open(member('.dbf')) as dbf, archive.open(member('.shp')) as shp:
+            count,hsize,rsize=struct.unpack_from('<IHH',dbf.read(32),4)
+            descriptors=dbf.read(hsize-32)
+            fields,offset={},1
+            for i in range(0,len(descriptors),32):
+                d=descriptors[i:i+32]
+                if d[0]==13:
+                    break
+                name=d[:11].split(b'\0')[0].decode('ascii')
+                fields[name]=(offset,offset+d[16]); offset+=d[16]
+            assert offset==rsize
+            def value(record,field):
+                s,e=fields[field]
+                return record[s:e].decode('cp949').strip('\x00 \t\r\n')
+            assert struct.unpack_from('<i',shp.read(100),32)[0]==5
+            for start in range(0,count,4096):
+                size=min(4096,count-start)
+                batch=dbf.read(size*rsize)
+                assert len(batch)==size*rsize
+                for i in range(size):
+                    record=batch[i*rsize:(i+1)*rsize]
+                    shape_id,words=struct.unpack('>ii',shp.read(8))
+                    assert shape_id==start+i+1 and words>0
+                    shape=shp.read(words*2)
+                    assert len(shape)==words*2
+                    diagnostics['read']+=1
+                    if record[0]==42:
+                        continue
+                    pnu=value(record,'A2')
+                    if pnu not in targets or value(record,'A3')!=pnu[:10]:
+                        continue
+                    target=targets[pnu]
+                    if int(target['gis_residential_count'])>0 and value(record,'A8')!='02000':
+                        continue
+                    selected[pnu]+=1
+                    wkb=polygon_linework(shape)
+                    if wkb is None:
+                        diagnostics['unparsed_shape']+=1
+                        continue
+                    parsed[pnu]+=1
+                    # Values consist only of a validated numeric PNU, integer ID and hex WKB.
+                    assert len(pnu)==19 and pnu.isascii() and pnu.isdigit()
+                    values.append(f"('{pnu}',{shape_id},'{wkb}')")
+            assert not shp.read(1), 'Extra SHP records'
 for pnu,target in targets.items():
     assert selected[pnu]==(int(target['gis_residential_count']) or int(target['gis_all_count'])),pnu
 print('GIS target PNUs:',len(targets))
@@ -160,7 +166,7 @@ if result.returncode:
     print(result.stderr.decode('utf-8',errors='replace'))
     raise RuntimeError('PostGIS geometry analysis failed')
 load_metadata, _, geometry_csv = result.stdout.decode("utf-8").partition("\n")
-if not load_metadata or json.loads(load_metadata) != input_metadata["load_units"]:
+if not load_metadata or json.loads(load_metadata) != inputs["load_units"]:
     raise ValueError("DB load metadata changed since the candidate CSV was generated")
 reader = csv.DictReader(io.StringIO(geometry_csv, newline=""))
 geometry_fields=reader.fieldnames
@@ -169,13 +175,25 @@ measured={r['pnu']:r for r in reader}
 groups=defaultdict(list)
 output=folder/f"gis-geometry-quality-{datetime.now():%Y%m%d-%H%M%S}.csv"
 with output.open('x',encoding='utf-8-sig',newline='') as f:
-    writer=csv.DictWriter(f,fieldnames=['building_key','display_name','group','selected_records','parsed_records','candidate_sha256',*geometry_fields])
+    writer=csv.DictWriter(f,fieldnames=['building_key','display_name','group','selected_records','parsed_records',*geometry_fields])
     writer.writeheader()
     for pnu,target in targets.items():
         residential=int(target['gis_residential_count'])>0
         group='existing_oa' if target['existing_match']=='1' else 'new_residential' if residential else 'new_other_usage'
-        row={'building_key':target['building_key'],'display_name':target['display_name'],'group':group,'selected_records':selected[pnu],'parsed_records':parsed[pnu],'candidate_sha256':candidate_sha256,'pnu':pnu,**measured.get(pnu,{})}
+        row={'building_key':target['building_key'],'display_name':target['display_name'],'group':group,'selected_records':selected[pnu],'parsed_records':parsed[pnu],'pnu':pnu,**measured.get(pnu,{})}
         groups[group].append(row); writer.writerow(row)
+
+with output.with_suffix(".inputs.json").open("x", encoding="utf-8") as stream:
+    json.dump(
+        {
+            "candidate_sha256": candidate_sha256,
+            "geometry_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+        },
+        stream,
+        indent=2,
+    )
+    stream.write("\n")
+
 
 def distribution(rows,field):
     vals=sorted(float(r[field]) for r in rows if r.get(field) not in ('',None))

@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import io
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -19,18 +20,19 @@ def one_apt(value):
 
 def summarize(candidate_path, geometry_path, legacy_unverified):
     candidate_bytes = candidate_path.read_bytes()
-    _, candidates = read_csv(candidate_bytes)
-    fields, geometry_rows = read_csv(geometry_path.read_bytes())
-    candidate_hash = hashlib.sha256(candidate_bytes).hexdigest()
-    linked = "candidate_sha256" in fields
-    if not linked and not legacy_unverified:
-        raise ValueError(
-            "Geometry CSV has no candidate SHA-256; regenerate it or use --legacy-unverified"
-        )
-    if linked and any(
-        row["candidate_sha256"] != candidate_hash for row in geometry_rows
-    ):
-        raise ValueError("Candidate CSV SHA-256 mismatch")
+    candidate_fields, candidates = read_csv(candidate_bytes)
+    geometry_bytes = geometry_path.read_bytes()
+    _, geometry_rows = read_csv(geometry_bytes)
+    metadata_path = geometry_path.with_suffix(".inputs.json")
+    linked = metadata_path.exists()
+    if linked:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata["candidate_sha256"] != hashlib.sha256(candidate_bytes).hexdigest():
+            raise ValueError("Candidate CSV SHA-256 mismatch")
+        if metadata["geometry_sha256"] != hashlib.sha256(geometry_bytes).hexdigest():
+            raise ValueError("Geometry CSV SHA-256 mismatch")
+    elif not legacy_unverified or "inputs_sha256" in candidate_fields:
+        raise ValueError("Geometry input metadata is missing")
 
     candidate_keys = {row["building_key"] for row in candidates}
     geometry = {row["building_key"]: row for row in geometry_rows}
