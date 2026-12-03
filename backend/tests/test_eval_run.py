@@ -401,7 +401,10 @@ def test_cli_refuses_the_heldout_seed_on_the_tuning_split(cli):
         run.main(["--split", "tuning", "--seed", str(HELD), "--out", str(cli / "peek")])
 
 
-def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
+@pytest.mark.parametrize("split", ["tuning", "heldout"])
+def test_cli_records_matching_csv_metadata_and_hashes_the_commute_files_it_loaded(
+    cli, monkeypatch, split
+):
     graph = cli / "commute_graph_v1.json"
     walk = cli / "dong_station_walk_v1.json"
     graph_hash, walk_hash = file_sha256(graph), file_sha256(walk)
@@ -413,13 +416,24 @@ def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
         return evaluate(*args, **kwargs)
 
     monkeypatch.setattr(run, "evaluate", replace_inputs)
-    out = cli / "tuning-1"
+    out = cli / split
     db_hash = "3" * 64
+    seed = 1 if split == "tuning" else HELD
     args = [
-        "--split", "tuning", "--seed", "1", "--out", str(out), "--db-snapshot-sha256", db_hash,
-    ]  # fmt: skip
+        "--split",
+        split,
+        "--seed",
+        str(seed),
+        "--out",
+        str(out),
+        "--db-snapshot-sha256",
+        db_hash,
+    ]
+    if split == "heldout":
+        args += ["--commit", run.git_sha()]
     assert run.main(args) == 0
-    data = json.loads((out / "summary.json").read_text(encoding="utf-8"))["data"]
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    data = summary["data"]
     assert data["graph_sha256"] == graph_hash != file_sha256(graph)
     assert data["dong_walk_sha256"] == walk_hash != file_sha256(walk)
     assert data["db_snapshot_sha256"] == db_hash
@@ -428,9 +442,12 @@ def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
         "graph_sha256": graph_hash,
         "dong_walk_sha256": walk_hash,
         "db_snapshot_sha256": db_hash,
-        "split": "tuning",
+        "split": split,
         "git_sha": run.git_sha(),
-        "seed": "1",
+        "seed": str(seed),
+    }
+    assert {key: str(summary["settings"][key]) for key in ("split", "git_sha", "seed")} == {
+        key: expected[key] for key in ("split", "git_sha", "seed")
     }
     for filename in ("personas.csv", "outcomes.csv"):
         with (out / filename).open(encoding="utf-8-sig", newline="") as f:
