@@ -28,11 +28,11 @@ CloudFront 활성화 실패 후 롤백된 S3 웹사이트와 `/health/db`가
 CloudWatch 로그 그룹을 삭제했다. Scheduler 일정도 남아 있지 않음을
 확인했다. 기존 운영 스택과 데이터는 보존했다.
 
-명령은 `docs/deploy.md` 1단계 자격 증명을 마친 bash(Git Bash) 기준이다. `<...>`는 배포 출력값이나 본인 값으로 바꾼다.
+명령은 `docs/deploy.md` 1단계 자격 증명을 마친 Bash(Git Bash) 기준이다. 각 코드 블록은 저장소 루트에서 실행한다. `<...>`는 배포 출력값이나 본인 값으로 바꾼다.
 
 ## ⑥ S3 퍼블릭 웹사이트 (먼저)
 
-기본 배포(`docs/deploy.md` 2~3단계)가 곧 점검이다. 실패하면 계정 단위 퍼블릭 액세스 차단을 확인한다.
+[배포 문서 10장](deploy.md#10-신규-환경-배포-재현성-검증)에 따라 `us-east-1`의 `seoul-sari-m1-verify`를 만들고, 그 스택 출력으로 프런트를 배포한다. 아래 명령은 이 검증용 스택을 대상으로 한다. 실패하면 계정 단위 퍼블릭 액세스 차단을 확인한다.
 
 ```bash
 aws s3control get-public-access-block --account-id $(aws sts get-caller-identity --query Account --output text)
@@ -43,29 +43,48 @@ aws s3control get-public-access-block --account-id $(aws sts get-caller-identity
 ## ① CloudFront
 
 ```bash
-cd infra
-sam deploy --parameter-overrides EnableCloudFront=true
+(
+  set -euo pipefail
+  cd infra
+  sam_cli=$(command -v sam || command -v sam.cmd)
+  "$sam_cli" deploy --stack-name seoul-sari-m1-verify --region us-east-1 \
+    --confirm-changeset --parameter-overrides EnableCloudFront=true
+)
 ```
 
-성공하면 `SiteUrl`이 `https://….cloudfront.net`으로 바뀐다. 실패하면 `describe-stack-events`의 오류를 적고 `EnableCloudFront=false`로 다시 배포한다.
+성공하면 `SiteUrl`이 `https://….cloudfront.net`으로 바뀐다. 실패하면 `aws cloudformation describe-stack-events --stack-name seoul-sari-m1-verify --region us-east-1`의 오류를 적고, 같은 검증용 스택에 `EnableCloudFront=false`를 적용한다.
 
 ## ②③ 점검 Lambda
 
 점검 Lambda(`EnvCheckFunction`)는 템플릿에 들어 있고 `EnableEnvCheck=true`일 때만 생긴다. API 경로가 없어 `aws lambda invoke`로만 부른다. 키는 invoke 페이로드로만 넘기므로 템플릿·환경변수·스택 파라미터에 남지 않는다. 다른 파라미터를 바꿔 배포했다면 같은 값을 함께 준다.
 
 ```bash
-cd infra
-sam deploy --parameter-overrides EnableEnvCheck=true
-FN=$(aws cloudformation describe-stacks --stack-name seoul-sari --query "Stacks[0].Outputs[?OutputKey=='EnvCheckFunctionName'].OutputValue" --output text)
+(
+  set -euo pipefail
+  cd infra
+  sam_cli=$(command -v sam || command -v sam.cmd)
+  "$sam_cli" deploy --stack-name seoul-sari-m1-verify --region us-east-1 \
+    --confirm-changeset --parameter-overrides EnableEnvCheck=true
+)
+```
+
+변경 세트를 적용해 검증용 스택 갱신에 성공한 뒤 아래 호출을 실행한다.
+
+```bash
+(
+set -euo pipefail
+FN=$(aws cloudformation describe-stacks --stack-name seoul-sari-m1-verify --region us-east-1 --query "Stacks[0].Outputs[?OutputKey=='EnvCheckFunctionName'].OutputValue" --output text)
+if [[ -z "$FN" || "$FN" == None ]]; then exit 1; fi
 
 # ② Bedrock (기본 모델 global.anthropic.claude-haiku-4-5-20251001-v1:0, "model"로 바꿀 수 있다)
-aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"bedrock"}' out.json && cat out.json
+aws lambda invoke --region us-east-1 --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"bedrock"}' out.json && cat out.json
 
 # ③ 외부 API. 함수는 apis.data.go.kr, openapi.seoul.go.kr, www.reb.or.kr만 부른다. 키는 각 포털의 인코딩된 키를 그대로 넣는다.
-aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"http","url":"https://apis.data.go.kr/1613000/RTMSDataSvcRHRent/getRTMSDataSvcRHRent?serviceKey=<DATA_GO_KR_KEY>&LAWD_CD=11620&DEAL_YMD=202609&numOfRows=1&pageNo=1"}' out.json && cat out.json
-aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"http","url":"http://openapi.seoul.go.kr:8088/<SEOUL_KEY>/json/tbLnOpendataRentV/1/1/"}' out.json && cat out.json
-aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"http","url":"https://www.reb.or.kr/r-one/openapi/SttsApiTbl.do?KEY=<RONE_KEY>&Type=json&pIndex=1&pSize=1"}' out.json && cat out.json
+aws lambda invoke --region us-east-1 --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"http","url":"https://apis.data.go.kr/1613000/RTMSDataSvcRHRent/getRTMSDataSvcRHRent?serviceKey=<DATA_GO_KR_KEY>&LAWD_CD=11620&DEAL_YMD=202609&numOfRows=1&pageNo=1"}' out.json && cat out.json
+aws lambda invoke --region us-east-1 --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"http","url":"http://openapi.seoul.go.kr:8088/<SEOUL_KEY>/json/tbLnOpendataRentV/1/1/"}' out.json && cat out.json
+aws lambda invoke --region us-east-1 --function-name "$FN" --cli-binary-format raw-in-base64-out --payload '{"check":"http","url":"https://www.reb.or.kr/r-one/openapi/SttsApiTbl.do?KEY=<RONE_KEY>&Type=json&pIndex=1&pSize=1"}' out.json && cat out.json
 rm out.json
+)
 ```
 
 - 결과는 `{"ok": ..., "status": ..., "head": 본문 앞 300자}` 또는 `{"ok": false, "error": "오류 종류: 메시지"}`다. 함수는 리다이렉트를 따라가지 않는다. 3xx면 `{"ok": false, "status": 3xx, "location_host": ...}`로 끝나므로 실패로 적고 이동할 호스트를 메모한다. data.go.kr은 키 오류도 HTTP 200으로 주므로 `head`에 `SERVICE_KEY_IS_NOT_REGISTERED_ERROR` 같은 코드가 있는지 본다. 위 data.go.kr 주소는 예시다. 키에 승인된 다른 API로 바꿔도 된다.
@@ -74,26 +93,45 @@ rm out.json
 
 ## ⑤ Scheduler → LabRole
 
-점검 Lambda가 있는 상태(`EnableEnvCheck=true`)에서 한다. `at()` 시각은 UTC이고, 몇 분 뒤로 잡는다.
+점검 Lambda가 있는 상태(`EnableEnvCheck=true`)에서 한다. 프롬프트에 몇 분 뒤의 UTC 시각을 `YYYY-MM-DDTHH:MM:SS` 형식으로 입력한다.
 
 ```bash
-ARN=$(aws cloudformation describe-stacks --stack-name seoul-sari --query "Stacks[0].Outputs[?OutputKey=='EnvCheckFunctionArn'].OutputValue" --output text)
+(
+set -euo pipefail
+ARN=$(aws cloudformation describe-stacks --stack-name seoul-sari-m1-verify --region us-east-1 --query "Stacks[0].Outputs[?OutputKey=='EnvCheckFunctionArn'].OutputValue" --output text)
+if [[ -z "$ARN" || "$ARN" == None ]]; then exit 1; fi
+read -r -p '실행 시각 (UTC, YYYY-MM-DDTHH:MM:SS): ' schedule_utc
 ROLE=arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/LabRole
-aws scheduler create-schedule --name sari-envcheck-hello \
-  --schedule-expression "at(2026-10-29T12:00:00)" --flexible-time-window Mode=OFF \
+aws scheduler create-schedule --region us-east-1 --name seoul-sari-m1-verify-envcheck-hello \
+  --schedule-expression "at($schedule_utc)" --flexible-time-window Mode=OFF \
   --action-after-completion DELETE \
   --target "{\"Arn\":\"$ARN\",\"RoleArn\":\"$ROLE\",\"Input\":\"{\\\"check\\\":\\\"hello\\\"}\"}"
-# 시각이 지난 뒤
-aws logs tail "/aws/lambda/$FN" --since 30m | grep "env-check hello"
+)
 ```
 
-`create-schedule`이 거부되거나, 시각이 지나도 로그가 없으면 실패다. 로그가 없으면 `aws scheduler get-schedule --name sari-envcheck-hello`로 상태를 본다.
+예정한 시각이 지난 뒤 로그를 확인한다.
+
+```bash
+(
+set -euo pipefail
+FN=$(aws cloudformation describe-stacks --stack-name seoul-sari-m1-verify --region us-east-1 --query "Stacks[0].Outputs[?OutputKey=='EnvCheckFunctionName'].OutputValue" --output text)
+if [[ -z "$FN" || "$FN" == None ]]; then exit 1; fi
+aws logs tail "/aws/lambda/$FN" --region us-east-1 --since 30m | grep "env-check hello"
+)
+```
+
+`create-schedule`이 거부되거나, 시각이 지나도 로그가 없으면 실패다. 로그가 없으면 `aws scheduler get-schedule --region us-east-1 --name seoul-sari-m1-verify-envcheck-hello`로 상태를 본다.
 
 ## 점검 끝나면
 
 ```bash
-cd infra
-sam deploy --parameter-overrides EnableEnvCheck=false
+(
+  set -euo pipefail
+  cd infra
+  sam_cli=$(command -v sam || command -v sam.cmd)
+  "$sam_cli" deploy --stack-name seoul-sari-m1-verify --region us-east-1 \
+    --confirm-changeset --parameter-overrides EnableEnvCheck=false
+)
 ```
 
 점검 Lambda가 지워진다(①이 통과했다면 `EnableCloudFront=true`도 함께 준다).
