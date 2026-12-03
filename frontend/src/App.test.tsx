@@ -160,6 +160,7 @@ describe('shell and input screen', () => {
     expect(guide).not.toHaveTextContent('실거래')
     expect(guide).not.toHaveTextContent('열린데이터광장')
     expect(guide).not.toHaveTextContent('국토교통부')
+    expect(guide).not.toHaveTextContent('전월세전환율')
     expect(guide).toHaveTextContent('예시 데이터')
     // 지도·글꼴·사진 저작권 고지는 그대로 둔다.
     expect(guide).toHaveTextContent(GEO.attribution)
@@ -435,6 +436,39 @@ describe('results interaction', () => {
     await search(user, P1)
     await user.click((await railItems())[0])
     expect(within(screen.getByRole('region', { name: /상세$/ })).queryByText('예시 데이터')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { as_of: '2026-09', rate_pct: 4.63, stale: false },
+    { as_of: '2026-09', rate_pct: 4.63, stale: true },
+      { as_of: '2026-08', rate_pct: 5.5, stale: true },
+    { as_of: null, rate_pct: null, stale: true },
+  ])('describes the live conversion rate from API metadata (%j)', async (rate) => {
+    const recommend: RecommendAreas = async (req) => {
+      const res = recommendNow(req)
+      if (!res.success) return fromEnvelope(422, res)
+      return fromEnvelope(200, {
+        ...res,
+        meta: { ...res.meta, sources: { ...res.meta.sources, conversion_rate: rate } },
+      })
+    }
+    const { user } = setup(recommend, { isSample: false })
+    await search(user, P1)
+    await railItems()
+    await user.click(within(stage()).getByRole('button', { name: '데이터 안내' }))
+    const guide = screen.getByRole('dialog', { name: '데이터 안내' })
+
+    if (rate.as_of === null) {
+      expect(guide).toHaveTextContent('전월세전환율 자료가 없습니다.')
+      expect(guide).not.toHaveTextContent('A_2024_00160')
+    } else {
+        expect(guide).toHaveTextContent(`현재 응답: ${rate.as_of} 기준 ${rate.rate_pct}%`)
+        expect(guide).toHaveTextContent('적용 기준은')
+      expect(guide).toHaveTextContent('연립·다세대(A_2024_00160)')
+      expect(guide).toHaveTextContent('모든 주거유형의 공통 대리값')
+      expect(guide).toHaveTextContent('33㎡ 이하에는 원천 통계의 30㎡ 이하 요율')
+      expect(guide.textContent?.includes('이전 기준월 값 사용')).toBe(rate.stale)
+    }
   })
 
   it('says when the destination has no station nearby and every route is on foot', async () => {
@@ -794,6 +828,7 @@ describe('keyboard flow', () => {
 // S5b: 실제 API 클라이언트(createHttpClient)로 화면 전체를 돌린다. API 응답은 fetch 스텁이 계약 모양으로 돌려준다.
 describe('live API client', () => {
   const AREAS = '/v1/recommendations/areas'
+  const TEST_TIMEOUT_MS = 50
   type ApiFetch = (url: string, init: RequestInit) => Promise<Response>
 
   // 페르소나 응답은 목업 계산(계약 검사를 통과한 본문)을 그대로 JSON으로 돌려준다.
@@ -811,7 +846,7 @@ describe('live API client', () => {
     const apiFetch = vi.fn<ApiFetch>((url, init) => (impls.shift() ?? answer)(url, init))
     const user = userEvent.setup()
     // 시간 초과를 보는 경우(hanging)만 짧게 둔다. 나머지는 실제 제한 시간이라 느린 CI에서도 정상 응답이 시간 초과로 바뀌지 않는다.
-    const timeoutMs = impls.includes(hanging) ? 50 : undefined
+    const timeoutMs = impls.includes(hanging) ? TEST_TIMEOUT_MS : undefined
     render(<App client={createHttpClient({ fetch: apiFetch, timeoutMs })} />)
     const bodies = () => apiFetch.mock.calls.filter(([url]) => url === AREAS).map(([, init]) => JSON.parse(init.body as string) as AreaRequest)
     return { user, apiFetch, bodies }
@@ -866,18 +901,27 @@ describe('live API client', () => {
 
   it('announces loading politely, moves focus to the results, then to the error message', async () => {
     const { user } = live(hanging)
-    await search(user, P1)
-    expect(status()).toHaveTextContent('계산 중…')
-    expect(status()).toHaveAttribute('aria-live', 'polite')
-    // 입력 화면의 제출 버튼이 사라지므로 결과 제목으로 초점을 옮긴다.
-    expect(screen.getByRole('heading', { name: /^추천 동네/ })).toHaveFocus()
-    const alert = await within(stage()).findByRole('alert')
-    // 경고는 문장만 담고(버튼 이름이 섞이지 않게), 초점이 그 문장으로 가서 제목 읽기가 경고를 끊지 않는다.
-    expect(alert).toHaveTextContent(/^응답 지연 /)
-    expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
-    await waitFor(() => expect(alert).toHaveFocus())
-    // 오류가 뜨면 상태 줄은 비워 같은 문장을 두 번 읽지 않는다.
-    expect(status()).toHaveTextContent('')
+    await fill(user, P1)
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '동네 찾기' }))
+      expect(status()).toHaveTextContent('계산 중…')
+      expect(status()).toHaveAttribute('aria-live', 'polite')
+      // 입력 화면의 제출 버튼이 사라지므로 결과 제목으로 초점을 옮긴다.
+      expect(screen.getByRole('heading', { name: /^추천 동네/ })).toHaveFocus()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TEST_TIMEOUT_MS)
+      })
+      const alert = within(stage()).getByRole('alert')
+      // 경고는 문장만 담고, 초점이 그 문장으로 가서 제목 읽기가 경고를 끊지 않는다.
+      expect(alert).toHaveTextContent(/^응답 지연 /)
+      expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
+      expect(alert).toHaveFocus()
+      expect(status()).toBeEmptyDOMElement()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('puts a 422 field error on the field it names, in the condition sheet and back on the input screen', async () => {

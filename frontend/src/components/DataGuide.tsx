@@ -13,6 +13,7 @@ export const SUBWAY_ATTRIBUTION =
 // 데이터 안내 모달의 내용. 결과 머리줄과 바닥글에서 연다.
 // 예시 데이터(isSample)일 때는 시세·통근 원자료 출처를 들지 않는다. 지어낸 숫자에 실제 출처를 붙이지 않기 위해서다.
 export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; isSample: boolean }) {
+  const rate = isSample ? undefined : meta?.sources.conversion_rate
   return (
     <dl className="guide">
       <div>
@@ -26,6 +27,20 @@ export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; i
           </dd>
         )}
       </div>
+      {rate && (
+        <div>
+          <dt>전월세전환율</dt>
+          {rate.as_of !== null && rate.rate_pct !== null ? (
+            <dd>
+              현재 응답: {rate.as_of} 기준 {rate.rate_pct}%{rate.stale && ' · 이전 기준월 값 사용'}. 적용 기준은
+              한국부동산원 R-ONE 서울 연립·다세대(A_2024_00160)의 규모별 전환율을 모든 주거유형의 공통 대리값으로 쓰는 것입니다.
+              33㎡ 이하에는 원천 통계의 30㎡ 이하 요율을 적용합니다.
+            </dd>
+          ) : (
+            <dd>전월세전환율 자료가 없습니다.</dd>
+          )}
+        </div>
+      )}
       <div>
         <dt>표본 부족</dt>
         <dd>동 표본이 30건보다 적으면 구 값, 구도 적으면 서울 값으로 대신합니다. 목록과 상세에 표시합니다.</dd>
