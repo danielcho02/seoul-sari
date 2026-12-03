@@ -828,6 +828,7 @@ describe('keyboard flow', () => {
 // S5b: 실제 API 클라이언트(createHttpClient)로 화면 전체를 돌린다. API 응답은 fetch 스텁이 계약 모양으로 돌려준다.
 describe('live API client', () => {
   const AREAS = '/v1/recommendations/areas'
+  const TEST_TIMEOUT_MS = 50
   type ApiFetch = (url: string, init: RequestInit) => Promise<Response>
 
   // 페르소나 응답은 목업 계산(계약 검사를 통과한 본문)을 그대로 JSON으로 돌려준다.
@@ -845,7 +846,7 @@ describe('live API client', () => {
     const apiFetch = vi.fn<ApiFetch>((url, init) => (impls.shift() ?? answer)(url, init))
     const user = userEvent.setup()
     // 시간 초과를 보는 경우(hanging)만 짧게 둔다. 나머지는 실제 제한 시간이라 느린 CI에서도 정상 응답이 시간 초과로 바뀌지 않는다.
-    const timeoutMs = impls.includes(hanging) ? 50 : undefined
+    const timeoutMs = impls.includes(hanging) ? TEST_TIMEOUT_MS : undefined
     render(<App client={createHttpClient({ fetch: apiFetch, timeoutMs })} />)
     const bodies = () => apiFetch.mock.calls.filter(([url]) => url === AREAS).map(([, init]) => JSON.parse(init.body as string) as AreaRequest)
     return { user, apiFetch, bodies }
@@ -900,18 +901,27 @@ describe('live API client', () => {
 
   it('announces loading politely, moves focus to the results, then to the error message', async () => {
     const { user } = live(hanging)
-    await search(user, P1)
-    expect(status()).toHaveTextContent('계산 중…')
-    expect(status()).toHaveAttribute('aria-live', 'polite')
-    // 입력 화면의 제출 버튼이 사라지므로 결과 제목으로 초점을 옮긴다.
-    expect(screen.getByRole('heading', { name: /^추천 동네/ })).toHaveFocus()
-    const alert = await within(stage()).findByRole('alert')
-    // 경고는 문장만 담고(버튼 이름이 섞이지 않게), 초점이 그 문장으로 가서 제목 읽기가 경고를 끊지 않는다.
-    expect(alert).toHaveTextContent(/^응답 지연 /)
-    expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
-    await waitFor(() => expect(alert).toHaveFocus())
-    // 오류가 뜨면 상태 줄은 비워 같은 문장을 두 번 읽지 않는다.
-    expect(status()).toHaveTextContent('')
+    await fill(user, P1)
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '동네 찾기' }))
+      expect(status()).toHaveTextContent('계산 중…')
+      expect(status()).toHaveAttribute('aria-live', 'polite')
+      // 입력 화면의 제출 버튼이 사라지므로 결과 제목으로 초점을 옮긴다.
+      expect(screen.getByRole('heading', { name: /^추천 동네/ })).toHaveFocus()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TEST_TIMEOUT_MS)
+      })
+      const alert = within(stage()).getByRole('alert')
+      // 경고는 문장만 담고, 초점이 그 문장으로 가서 제목 읽기가 경고를 끊지 않는다.
+      expect(alert).toHaveTextContent(/^응답 지연 /)
+      expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
+      expect(alert).toHaveFocus()
+      expect(status()).toBeEmptyDOMElement()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('puts a 422 field error on the field it names, in the condition sheet and back on the input screen', async () => {
