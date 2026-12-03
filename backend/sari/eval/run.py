@@ -473,8 +473,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "엔진 전환율이 사전 등록 값과 일치하지 않는다. "
                 f"사전 등록 {expected_rates}, DB {data['engine_rate']}"
             )
-        if first_heldout:
-            _claim_heldout(_heldout_marker(digest), args.out, sha)
         # 실행 중 원본 경로가 바뀌어도 계산과 해시가 같은 바이트를 사용한다.
         graph_bytes = graph_path.read_bytes()
         walk_bytes = walk_path.read_bytes()
@@ -498,6 +496,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             s.max_commute_choices,
             heldout_sha256=protocol.HELDOUT_SEED_SHA256,
         )
+        if first_heldout:
+            _claim_heldout(_heldout_marker(digest), args.out, sha)
         results = evaluate(conn, world, personas, s)
         data.update(
             budget_pool=len(budgets),

@@ -32,8 +32,8 @@ export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; i
           <dt>전월세전환율</dt>
           {rate.as_of !== null && rate.rate_pct !== null ? (
             <dd>
-              {rate.as_of} 기준 {rate.rate_pct}%{rate.stale && ' · 이전 기준월 값 사용'}. 한국부동산원 R-ONE 서울
-              연립·다세대(A_2024_00160)의 규모별 전환율을 모든 주거유형의 공통 대리값으로 사용합니다.
+              현재 응답: {rate.as_of} 기준 {rate.rate_pct}%{rate.stale && ' · 이전 기준월 값 사용'}. 적용 기준은
+              한국부동산원 R-ONE 서울 연립·다세대(A_2024_00160)의 규모별 전환율을 모든 주거유형의 공통 대리값으로 쓰는 것입니다.
               33㎡ 이하에는 원천 통계의 30㎡ 이하 요율을 적용합니다.
             </dd>
           ) : (

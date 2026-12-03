@@ -505,6 +505,17 @@ def test_engine_rate_mismatch_does_not_consume_the_heldout_seed(cli, seeded_dsn,
             conn.execute("INSERT INTO conversion_rate VALUES (%s, %s, %s, %s, %s)", saved)
 
 
+def test_missing_commute_graph_does_not_claim_the_heldout_seed(cli, monkeypatch):
+    monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(cli / "missing.json"))
+    out = cli / "heldout"
+
+    with pytest.raises(FileNotFoundError):
+        run.main(_heldout_args(out))
+
+    assert not out.exists()
+    assert not list(cli.glob("heldout-*.started"))
+
+
 def test_cli_runs_the_heldout_split_only_once(cli):
     out = cli / "heldout"
     args = _heldout_args(out)
