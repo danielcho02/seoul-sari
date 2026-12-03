@@ -26,6 +26,7 @@ from sari.data.adm_dong import EXPECTED_DONGS, LoadHeldError
 from sari.data.guard import plan_unit_replacements
 from sari.data.rent_clean import API_KEY, CleanReport, RentRow, clean_rows
 from sari.data.rent_source import (
+    RAW_BACKFILL_RE,
     MissingContractMonthsError,
     iter_requested_months,
     parse_api_total,
@@ -51,7 +52,6 @@ TYPE_BITS = {"아파트": 1, "오피스텔": 2, "연립다세대": 4, "단독다
 ALL_TYPES = 15
 _OK_CODES = {"INFO-000", "INFO-200"}  # 정상, 해당 데이터 없음
 _PAGE_FILE = re.compile(r"^(\d{4}-\d{2})_\d+\.json$")
-_RAW_BACKFILL_RE = re.compile(r"^seoul-rent-backfill-(\d{4}-\d{2})-(\d{4}-\d{2})$")
 _COLUMNS = (
     "natural_key, contract_month, beop_cd10, housing_type, jibun_main, jibun_sub, floor,"
     " building_name, build_year, area_m2, deposit_man, rent_man, contract_date, new_renewal"
@@ -157,7 +157,7 @@ def iter_month_pages(
 
     # 새 백필 수집기의 원본 스냅샷 처리
     source = str(manifest.get("source", ""))
-    match = _RAW_BACKFILL_RE.fullmatch(source)
+    match = RAW_BACKFILL_RE.fullmatch(source)
 
     if match:
         start_month, end_month = match.groups()
@@ -177,6 +177,9 @@ def iter_month_pages(
             ) from error
 
         return
+
+    if manifest.get("collection_mode") == "monthly_refresh":
+        raise ValueError("월간 갱신 스냅샷의 출처가 올바르지 않다")
 
     # 이 아래부터 기존 월별 파일 처리 코드를 유지한다.
 
@@ -363,7 +366,7 @@ def _check_snapshot(
     manifest: Mapping[str, Any], months: _MonthsLoaded, max_invalid_share: float
 ) -> None:
     """스냅샷 전체 검사. 실패하면 예외를 내서 호출하는 쪽 트랜잭션이 롤백되게 한다."""
-    is_raw_backfill = bool(_RAW_BACKFILL_RE.fullmatch(str(manifest.get("source", ""))))
+    is_raw_backfill = bool(RAW_BACKFILL_RE.fullmatch(str(manifest.get("source", ""))))
 
     if not is_raw_backfill and months.raw_total != manifest["row_count"]:
         raise ValueError(
@@ -433,7 +436,7 @@ def stage_rent_contracts(
     manifest = read_manifest(snapshot_dir)
     source = str(manifest.get("source", ""))
 
-    if source != SOURCE and not _RAW_BACKFILL_RE.fullmatch(source):
+    if source != SOURCE and not RAW_BACKFILL_RE.fullmatch(source):
         raise RentLoadError(
             "unexpected_source",
             f"전월세 수집 스냅샷이 아니다: {source}",
@@ -493,7 +496,7 @@ def load_rent(
     """
     manifest = read_manifest(snapshot_dir)
     source = str(manifest.get("source", ""))
-    if _RAW_BACKFILL_RE.fullmatch(source):
+    if RAW_BACKFILL_RE.fullmatch(source):
         _check_snapshot_path(snapshot_dir, source, manifest)
     with conn.transaction():
         months = _load_months(conn, snapshot_dir, manifest, include_blank_flag)
@@ -610,21 +613,26 @@ def refresh_rent_stats(
     window_months: int = WINDOW_MONTHS,
     max_unmapped_share: float = MAX_UNMAPPED_SHARE,
     expected_dongs: int = EXPECTED_DONGS,
+    preserve_current_period: bool = False,
 ) -> StatsResult:
     """rent_stats를 통째로 다시 만든다. 호출하는 쪽 트랜잭션 안에서 부른다.
 
-    운영 기간 종료일이 뒤로 가거나, 기간 안에 적재하지 않은 달이 있거나, 매핑 누락이 상한을
-    넘거나, 행정동 × 구간 'all'(type_mask 15) 값이 없으면 RentLoadError를 내서 호출하는 쪽
-    트랜잭션을 롤백한다.
+    월간 재처리는 현재 운영 종료일을 하한으로 삼을 수 있다. 그 외에 운영 기간 종료일이
+    뒤로 가거나, 기간 안에 적재하지 않은 달이 있거나, 매핑 누락 또는 커버리지 검사를
+    통과하지 못하면 RentLoadError를 내서 호출하는 쪽 트랜잭션을 롤백한다.
     """
     start, end = stats_period(as_of, exclude_recent_months, window_months)
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
     (current_end,) = fetch_one(conn, "SELECT max(period_end) FROM rent_stats")
     if current_end is not None and end < current_end:
-        raise RentLoadError(
-            "stale_stats_period",
-            f"운영 통계 기간을 과거로 변경할 수 없다: 현재 종료일 {current_end}, 요청 종료일 {end}",
-        )
+        if not preserve_current_period:
+            raise RentLoadError(
+                "stale_stats_period",
+                "운영 통계 기간을 과거로 변경할 수 없다: "
+                f"현재 종료일 {current_end}, 요청 종료일 {end}",
+            )
+        end = current_end
+        start = _month_start(end, 1 - window_months)
 
     # 서울 대체값이 빈칸을 채우므로 커버리지 검사만으로는 몇 달만 적재된 것을 못 잡는다.
     months = [_month_start(start, i).strftime("%Y-%m") for i in range(window_months)]

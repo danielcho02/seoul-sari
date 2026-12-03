@@ -10,7 +10,7 @@ import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +20,7 @@ from sari.data.rent_source import (
     iter_requested_months,
     month_range,
     parse_api_page,
+    recent_closed_months,
 )
 from sari.data.snapshot import read_manifest
 
@@ -28,10 +29,16 @@ class IncompleteBackfillError(RuntimeError):
     """수집이 미완료되어 재개가 필요한 상태."""
 
 
-def months_between(start: str, end: str) -> list[str]:
+def months_between(
+    start: str,
+    end: str,
+    *,
+    as_of: date | None = None,
+) -> list[str]:
     months = month_range(start, end)
+    today = as_of or date.today()
 
-    if date.fromisoformat(f"{end}-01") >= date.today().replace(day=1):
+    if date.fromisoformat(f"{end}-01") >= today.replace(day=1):
         raise ValueError("종료 월은 이번 달보다 이전이어야 한다")
 
     return months
@@ -72,8 +79,19 @@ def collect(
     *,
     restart: bool = False,
     workers: int = 1,
-) -> None:
-    required = months_between(start_month, end_month)
+    as_of: date | None = None,
+    monthly_refresh: bool = False,
+) -> Path:
+    today = as_of or date.today()
+    required = months_between(
+        start_month,
+        end_month,
+        as_of=today,
+    )
+
+    if monthly_refresh:
+        if (start_month, end_month) != recent_closed_months(today):
+            raise ValueError("월간 갱신은 직전 3개 계약월만 허용한다")
 
     if not 1 <= max_pages <= 3500:
         raise ValueError("max_pages는 1~3500 범위여야 한다")
@@ -82,7 +100,7 @@ def collect(
         raise ValueError("workers는 1~4 범위여야 한다")
 
     key = os.environ["SEOUL_OPEN_API_KEY"]
-    collected = date.today().isoformat()
+    collected = today.isoformat()
 
     source = f"seoul-rent-backfill-{start_month}-{end_month}"
 
@@ -107,7 +125,10 @@ def collect(
             work,
             final,
             workers=workers,
+            monthly_refresh=monthly_refresh,
         )
+
+    return final
 
 
 def _page_requests(
@@ -147,6 +168,7 @@ def _collect_pages(
     final: Path,
     *,
     workers: int = 1,
+    monthly_refresh: bool = False,
 ) -> None:
     # 이전 실행에서 남은 미완성 임시 파일 제거
     for part in work.glob("*.part"):
@@ -254,7 +276,15 @@ def _collect_pages(
         )
 
     # 종료 월의 최신 방향 경계 확인
-    if newest is None or newest.strftime("%Y-%m") <= required[-1]:
+    if newest is None:
+        raise ValueError("최신 계약일을 확인하지 못했다")
+
+    newest_month = newest.strftime("%Y-%m")
+
+    if newest_month < required[-1]:
+        raise ValueError("요청한 종료 월의 계약이 없다")
+
+    if newest_month == required[-1] and not monthly_refresh:
         raise ValueError("종료 월보다 최신 계약월이 없어 상한 경계를 확인하지 못했다")
 
     # 모든 페이지를 다시 조회해 처음 수집한 원본과 비교한다.
@@ -285,6 +315,9 @@ def _collect_pages(
         "files": checksums,
         "source_consistency": "two_pass_checked_not_atomic",
     }
+
+    if monthly_refresh:
+        manifest["collection_mode"] = "monthly_refresh"
 
     (work / "manifest.json").write_text(
         json.dumps(
@@ -343,18 +376,43 @@ def _collect_pages(
     print("DB 적재: 미실행")
 
 
+def collect_monthly(
+    root: Path,
+    *,
+    as_of: date | None = None,
+    max_pages: int = 350,
+    workers: int = 4,
+    restart: bool = False,
+) -> Path:
+    """한국 기준 직전 3개월의 전월세 원본을 다시 수집한다."""
+    today = as_of or datetime.now(timezone(timedelta(hours=9))).date()
+
+    start_month, end_month = recent_closed_months(today)
+
+    return collect(
+        start_month,
+        end_month,
+        max_pages,
+        root,
+        restart=restart,
+        workers=workers,
+        as_of=today,
+        monthly_refresh=True,
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
 
-    parser.add_argument("--start-month", required=True)
-    parser.add_argument("--end-month", required=True)
-    parser.add_argument("--max-pages", type=int, default=150)
+    parser.add_argument("--monthly", action="store_true", help="한국 기준 직전 3개 계약월 갱신")
+    parser.add_argument("--start-month")
+    parser.add_argument("--end-month")
+    parser.add_argument("--max-pages", type=int)
     parser.add_argument(
         "--workers",
         type=int,
         choices=range(1, 5),
-        default=1,
-        help="동시 API 요청 수(기본값: 1)",
+        help="동시 API 요청 수(기본값: 일반 백필 1, 월간 갱신 4)",
     )
     parser.add_argument("--root", type=Path, default=Path("data"))
     parser.add_argument(
@@ -363,13 +421,26 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
 
+    if args.monthly:
+        if args.start_month is not None or args.end_month is not None:
+            parser.error("--monthly에는 --start-month와 --end-month를 지정할 수 없다")
+        collect_monthly(
+            args.root,
+            max_pages=350 if args.max_pages is None else args.max_pages,
+            workers=4 if args.workers is None else args.workers,
+            restart=args.restart,
+        )
+        return
+
+    if args.start_month is None or args.end_month is None:
+        parser.error("일반 백필에는 --start-month와 --end-month가 필요하다")
     collect(
         args.start_month,
         args.end_month,
-        args.max_pages,
+        150 if args.max_pages is None else args.max_pages,
         args.root,
         restart=args.restart,
-        workers=args.workers,
+        workers=1 if args.workers is None else args.workers,
     )
 
 

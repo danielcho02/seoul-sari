@@ -347,8 +347,23 @@ Git Bash에서 `STACK`과 `REGION`에 적재 대상 스택 이름과 리전을 �
 그대로 보관한다. API 페이지 경계에서 계약월의 완전성을 판별하므로
 대상 계약월의 행만 임의로 추출하여 원본 페이지를 재구성하지 않는다.
 
-백필 스냅샷이 S3 이벤트로 적재되면 계약 데이터(`rent_contract`)를
+일반 백필 스냅샷이 S3 이벤트로 적재되면 계약 데이터(`rent_contract`)를
 교체하지만 시세 통계(`rent_stats`)는 갱신하지 않는다.
+
+`collection_mode=monthly_refresh`인 스냅샷은 월간 갱신용이다.
+수집일 기준 직전 3개 계약월을 다시 수집하고, 계약 데이터 교체와
+시세 통계 갱신을 하나의 트랜잭션에서 수행한다.
+
+계약월 검증, 행 수 급감 검사 또는 시세 통계 갱신에 실패하면
+월간 갱신 트랜잭션 전체를 롤백한다.
+
+일반 백필의 수집 경계 및 두 번째 조회 검사는 유지한다.
+월간 갱신은 API 첫 페이지부터 확인한 종료된 최신 계약월을 허용하지만,
+과거 방향의 계약월 경계와 전체 페이지 재조회 검사는 유지한다.
+
+월간 스냅샷을 늦게 재처리하면 더 최근 수집본이 있는 계약월을 건너뛴다.
+유효한 계약월 보정은 같은 트랜잭션의 통계에 반영하며, 기존 운영 통계 종료일을
+하한으로 삼는다.
 
 백필 적재 및 검증 순서:
 
@@ -381,11 +396,39 @@ RDS의 정제된 계약 행 수와 반드시 같아야 하는 값은 아니다.
 manifest를 재처리해 범위 검증 결과를 기록한다. 범위가 확인될 때까지
 생활편의 점수는 기존 상가 원천을 사용한다.
 
-### R-ONE 전월세전환율 후보 적재
+### R-ONE 전월세전환율 적재 및 운영 반영
 
-`rone-a_2024_00160`과 `rone-a_2024_00161`은 `rone_conversion_rate`에 통계표별로 저장한다.
-같은 통계표·계약월·면적 구간에는 더 최근 수집일의 값만 반영한다. 추천·평가·학습이 읽는
-`conversion_rate`의 운영 원천과 반영 절차는 팀 합의 후 확정한다.
+`rone-a_2024_00160`과 `rone-a_2024_00161`은
+`rone_conversion_rate`에 통계표별 후보로 저장한다.
+
+같은 통계표·계약월·면적 구간에는 더 최근 수집일의 값만 반영한다.
+
+추천·평가·학습은 `conversion_rate`를 읽는다.
+운영 원천은 팀 합의 후 `ApprovedRoneSource` 배포 파라미터로 지정한다.
+기본값은 빈 문자열이며, 승인 전에는 후보 테이블에만 적재한다.
+
+운영 반영 시 다음을 검사한다.
+
+- 서울의 규모별 전환율 3개 구간이 모두 존재한다.
+- 동일 기준월의 규모별 값은 같은 수집일의 자료다.
+- 다른 통계표의 운영 값과 혼합하지 않는다.
+- 기존 운영 값보다 오래된 수집본으로 교체하지 않는다.
+- 신규 수집본에 포함되지 않은 기존 기준월은 유지한다.
+- 동일한 값을 다시 반영해도 운영 결과가 변경되지 않는다.
+
+이미 적재된 후보 전환율은 LoadFunction의 내부 명령
+`publish_rone_rates`로 운영에 반영할 수 있다.
+승인된 원천과 요청 원천이 일치해야 실행된다.
+9장의 LoadFunction 호출 예시에서 페이로드를
+`{"action":"publish_rone_rates","source":"rone-a_2024_00160"}`으로 바꾼다.
+대상 스택의 `ApprovedRoneSource`와 일치하는지 먼저 확인한다.
+호출 응답에 `FunctionError`가 없고 본문의 `status`가 `published`인지 확인한다.
+
+수집 실패 시 기존 운영 전환율을 유지한다.
+전환율의 기준월 및 오래된 값 사용 여부는 기존 API meta 정책을 따른다.
+
+서로 다른 통계표로 운영 원천을 변경하는 절차는 별도 검토한다.
+현재는 기존 운영 값을 자동으로 삭제하거나 다른 원천으로 덮어쓰지 않는다.
 
 ### 실패했을 때: DLQ와 알람
 
@@ -406,16 +449,145 @@ aws cloudwatch describe-alarms --alarm-name-prefix seoul-sari --query "MetricAla
 
 ## 6. 수집 스케줄 (D7)
 
-- D7(A)에 따라 EventBridge Scheduler(`ScheduleV2`) 대신 **EventBridge 규칙**(SAM `Type: Schedule`)을 쓴다. 규칙은 Lambda 리소스 정책으로 함수를 부르므로 역할이 필요 없다. Scheduler는 `scheduler.amazonaws.com`이 맡을 역할이 필요한데, Learner Lab은 역할을 만들 수 없고 LabRole의 신뢰 정책은 확인되지 않았다.
-- 기본값은 꺼짐(`EnableSchedules=false`)이다. 일정은 UTC `cron(0 21 L * ? *)`, 곧 KST 매월 1일 06:00이다.
-- 지금 수집 Lambda(VPC 밖)는 뼈대다. 키가 없으면 아무것도 부르지 않고 `{"status": "skipped"}`로 끝난다. 키만 넣으면 수집 코드가 없다는 오류로 끝난다(알람).
-- 켜는 조건: S1b 수집 코드 병합, `.env`의 `SEOUL_OPEN_API_KEY`, 수동 호출 1회 성공. 키와 스케줄 값은 배포할 때마다 함께 준다. 키 없이 `EnableSchedules=true`를 주면 템플릿 규칙(`SchedulesNeedApiKey`)이 배포를 막는다.
-- 수집이 실패해도 Lambda가 다시 부르지 않는다(재시도 0, 외부 API 호출 한도 보호). `CollectErrorsAlarm`을 보고 위 `invoke`로 다시 돌린다.
+D7(A)에 따라 EventBridge Scheduler(ScheduleV2) 대신
+EventBridge 규칙(SAM Type: Schedule)을 사용한다.
+
+수집 Lambda는 VPC 밖에서 실행하며 기존 데이터 버킷에 원본을 저장한다.
+별도의 IAM Role이나 NAT Gateway를 추가하지 않는다.
+
+### 수집 일정
+
+| 출처 | 한국 기준 실행 시각 | UTC cron | 활성화 파라미터 |
+|---|---|---|---|
+| 서울 전월세 | 매월 1일 06:00 | `cron(0 21 L * ? *)` | EnableSchedules |
+| R-ONE | 매월 1일 06:30 | `cron(30 21 L * ? *)` | EnableRoneSchedule |
+
+두 일정 모두 기본 비활성화 상태다.
+
+### 수동 수집
+
+일정을 활성화하기 전에 대상 스택 출력의 `CollectFunctionName`과 리전을
+`COLLECT_FN`, `REGION`에 설정한다. Git Bash에서 아래 명령으로 수집 Lambda를
+직접 호출한다. R-ONE을 수집하려면 페이로드의 `source`를 `rone`으로 바꾼다.
 
 ```bash
-sam deploy --parameter-overrides <2장의 비밀번호 세 개> "SeoulOpenApiKey=$(env_get SEOUL_OPEN_API_KEY)" EnableSchedules=true
-aws lambda invoke --function-name <CollectFunctionName> --cli-binary-format raw-in-base64-out --payload '{"source":"seoul-rent"}' out.json && cat out.json
+aws lambda invoke --region "${REGION:?리전을 설정하세요}" \
+  --function-name "${COLLECT_FN:?대상 스택의 CollectFunctionName을 설정하세요}" \
+  --cli-read-timeout 930 --cli-binary-format raw-in-base64-out \
+  --payload '{"source":"seoul-rent"}' collect-result.json
 ```
+
+호출 응답에 `FunctionError`가 없고 결과 파일의 `status`가 `collected`인지
+확인한다. `manifest_key`의 적재 완료를 5장의 CloudWatch 로그에서 확인한다.
+
+### 서울 전월세 수집
+
+- 수집일 기준 직전 3개 종료된 계약월을 다시 수집한다.
+- 기존 백필 수집기의 페이지 순서, 경계 및 원문 재조회 검사를 사용한다.
+- 수집된 원본은 기존 백필 스냅샷 경로에 보관한다.
+- manifest에 collection_mode=monthly_refresh를 기록한다.
+- 적재 Lambda는 계약 데이터와 시세 통계를 함께 갱신한다.
+
+자동 수집 활성화 전 확인 조건:
+
+1. 수집 코드 및 관련 테스트 통과.
+2. 서울시 API의 HTTPS 요청 성공 확인.
+3. 수집 Lambda에 인증키 주입.
+4. 수동 호출로 수집부터 적재까지 정상 실행 확인.
+5. 실행시간, 메모리, 임시 저장공간 및 호출 한도 확인.
+
+HTTPS를 쓸 수 없으면 5장의 HTTP 예외 조건을 충족하는 국내 관리 PC에서
+월간 스냅샷을 만든다. 저장소의 `backend/`에서 아래 Git Bash 명령을 실행한다.
+`SEOUL_OPEN_API_KEY`를 먼저 설정하고, `BUCKET`과 `REGION`에는 적재 대상
+스택의 `DataBucketName` 출력과 리전을 지정한다.
+
+```bash
+(
+  set -euo pipefail
+  : "${BUCKET:?대상 스택의 DataBucketName을 설정하세요}" "${REGION:?리전을 설정하세요}"
+  SARI_ALLOW_INSECURE_SEOUL_API=1 uv run --locked python -m sari.data.rent_backfill --monthly --root data
+  read -r -p '수집 결과에 표시된 스냅샷 경로: ' SNAPSHOT
+  AWS_DEFAULT_REGION="$REGION" uv run --locked python -m sari.jobs.collect_handler --bucket "$BUCKET" "$SNAPSHOT"
+)
+```
+
+발행 명령은 원본을 먼저 올리고 월간 모드가 기록된 manifest를 마지막에
+올린다. 5장의 적재 로그와 9장의 계약월 검증·추천 API에서 계약 및 시세
+통계 갱신을 확인한다. 업로드 중 끊겼다면 수집부터 다시 시작할 필요 없이
+같은 로컬 스냅샷으로 발행 명령만 다시 실행한다.
+`EnableSchedules`는 비활성으로 유지하고, HTTP 허용값은 위 로컬 수집 명령에만 준다.
+
+### R-ONE 전월세전환율 수집
+
+- 승인된 단일 통계표의 월별 전환율을 수집한다.
+- 최근 종료월을 포함해 총 27개 계약월 범위를 조회한다.
+- 공표되지 않은 최근 월이 있다면 실제 반환된 마지막 기준월을 기록한다.
+- 원본 행 수, 응답 상태 및 서울 규모별 전환율을 검증한다.
+- 후보 적재 후 승인된 원천만 운영 테이블에 반영한다.
+
+자동 수집 활성화 조건:
+
+1. R-ONE 운영 원천 및 적용 범위에 대한 팀 합의.
+2. ApprovedRoneSource 및 RoneApiKey 설정.
+3. 수동 수집과 적재 성공 확인.
+4. 기존 전환율 대체 및 API meta 동작 확인.
+
+### S3 스냅샷 발행 및 실패 처리
+
+원본의 SHA-256을 검증한 뒤 원본 파일을 먼저 올리고
+manifest.json을 마지막에 발행한다.
+
+이 발행 경로의 manifest에는 `s3_file_layout=sha256`이 기록된다. S3 원본은
+같은 날짜 폴더의 `<SHA-256>-<원래 파일명>` 객체다. 적재기는 manifest에서
+이 키를 찾고 원래 파일명으로 읽는다. 일반 백필과 기존 스냅샷의 원본 키도 읽을 수 있다.
+
+manifest가 발행되기 전에 일부 PUT이 실패하면 같은 날 다시 수집해도 된다.
+같은 원본 객체는 재사용하고 바뀐 원본은 다른 객체 키에 쓴다.
+재시도 중에는 어느 실행의 기존 객체도 삭제하거나 덮어쓰지 않는다.
+같은 날짜에 다른 manifest가 먼저 발행됐으면 조건부 PUT이 실패한다.
+이때 이미 발행된 스냅샷이 그 날짜의 적재 대상이다.
+
+수집 Lambda의 함수 오류 재시도 횟수는 0이다.
+CollectErrorsAlarm, LoadErrorsAlarm 및 LoadDlq를 확인한다.
+
+manifest가 이미 존재하면 재수집으로는 적재 이벤트가 다시 발생하지 않는다.
+적재 실패 원인을 해결한 뒤 대상 스택의 `BUCKET`, `REGION`을 설정하고,
+반환된 `manifest_key`를 입력해 S3에 게시된 manifest의 동일한 바이트를
+다시 올린다. 로컬 manifest로 대체하면 원본 키가 달라질 수 있다.
+
+```bash
+(
+  set -euo pipefail
+  : "${BUCKET:?대상 스택의 DataBucketName을 설정하세요}" "${REGION:?리전을 설정하세요}"
+  read -r -p '게시된 manifest_key: ' MANIFEST_KEY
+  [[ "$MANIFEST_KEY" == raw/*/manifest.json ]] || exit 1
+  tmp_manifest=$(mktemp)
+  trap 'rm -f -- "$tmp_manifest"' EXIT
+  aws s3 cp --region "$REGION" "s3://$BUCKET/$MANIFEST_KEY" "$tmp_manifest"
+  aws s3 cp --region "$REGION" "$tmp_manifest" "s3://$BUCKET/$MANIFEST_KEY"
+)
+```
+
+### 초기 실행 설정
+
+- 수집 Lambda 메모리: 1024MB
+- 임시 저장공간: 2048MB
+- 최대 실행시간: 900초
+- 전월세 페이지 동시 수집: 최대 4개
+- 전월세 월간 수집 페이지 상한: 350개
+
+위 값은 초기 설정이다.
+실환경 수집 결과를 확인한 뒤 필요한 경우 조정한다.
+
+### 실환경 검증 상태
+
+- 서울시 API HTTPS 연결: 미검증
+- 서울 전월세 Lambda 자동 수집: 미검증
+- R-ONE Lambda 자동 수집: 미검증
+- AWS S3 조건부 쓰기 및 권한: 미검증
+- 월간 자동 수집 전체 실행시간: 미측정
+
+검증 및 승인 전까지 두 자동 수집 스케줄을 비활성화한다.
 
 ## 비용 메모
 

@@ -1,4 +1,4 @@
-"""R-ONE 서울 규모별 전월세전환율을 통계표별 후보로 적재한다."""
+"""R-ONE 서울 규모별 전월세전환율의 후보 적재와 운영 반영."""
 
 import argparse
 import json
@@ -6,6 +6,7 @@ import re
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import psycopg
 
@@ -24,17 +25,18 @@ SIZE_BANDS = {
 }
 
 
-def load_rates(conn: psycopg.Connection, folder: Path) -> int:
-    """운영 전환율은 건드리지 않고 신규 또는 갱신된 후보 건수를 반환한다."""
-    manifest, files = read_snapshot(folder)
+def parse_rates(
+    manifest: dict[str, Any],
+    files: dict[str, bytes],
+) -> dict[tuple[date, str], Decimal]:
+    """원본 응답의 형식과 완전성을 검증하고 서울 전환율을 반환한다."""
     source = manifest["source"]
 
     if source not in TABLES:
         raise ValueError("지원하지 않는 R-ONE 통계표")
 
     table = TABLES[source]
-    collected = date.fromisoformat(manifest["collected"])
-    rates = {}
+    rates: dict[tuple[date, str], Decimal] = {}
     total = 0
     totals = set()
 
@@ -98,6 +100,16 @@ def load_rates(conn: psycopg.Connection, folder: Path) -> int:
         if any((month, band) not in rates for band in SIZE_BANDS.values()):
             raise ValueError(f"규모별 전환율 누락: {month}")
 
+    return rates
+
+
+def load_rates(conn: psycopg.Connection, folder: Path) -> int:
+    """운영 전환율은 건드리지 않고 신규 또는 갱신된 후보 건수를 반환한다."""
+    manifest, files = read_snapshot(folder)
+    rates = parse_rates(manifest, files)
+    source = manifest["source"]
+    collected = date.fromisoformat(manifest["collected"])
+
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(
             """
@@ -115,6 +127,93 @@ def load_rates(conn: psycopg.Connection, folder: Path) -> int:
                 for (month, band), rate in sorted(rates.items())
             ],
         )
+        return cur.rowcount
+
+
+def publish_rates(conn: psycopg.Connection, source: str) -> int:
+    """검증된 단일 원천의 후보 전환율을 운영 테이블에 반영한다."""
+    if source not in TABLES:
+        raise ValueError("지원하지 않는 R-ONE 통계표")
+
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("LOCK TABLE conversion_rate IN SHARE ROW EXCLUSIVE MODE")
+
+        rows = cur.execute(
+            """
+            SELECT month, size_band, rate_pct, collected
+            FROM rone_conversion_rate
+            WHERE source = %s
+            ORDER BY month, size_band
+            """,
+            (source,),
+        ).fetchall()
+
+        if not rows:
+            raise ValueError("운영에 반영할 전환율 후보가 없다")
+
+        bands_by_month: dict[date, set[str]] = {}
+        collected_by_month: dict[date, set[date]] = {}
+
+        for month, band, _, collected in rows:
+            bands_by_month.setdefault(month, set()).add(band)
+            collected_by_month.setdefault(month, set()).add(collected)
+
+        for month, bands in bands_by_month.items():
+            if bands != set(SIZE_BANDS.values()):
+                raise ValueError(f"규모별 전환율 누락: {month}")
+
+            if len(collected_by_month[month]) != 1:
+                raise ValueError(f"동일 기준월의 수집일 불일치: {month}")
+
+        prefix = f"raw/{source}/"
+
+        current = cur.execute(
+            """
+            SELECT month, size_band, snapshot
+            FROM conversion_rate
+            WHERE region = '서울'
+            """
+        ).fetchall()
+
+        published = {}
+
+        for month, band, snapshot in current:
+            if not snapshot.startswith(prefix):
+                raise ValueError("다른 원천 또는 출처가 불명확한 운영 전환율이 존재한다")
+
+            published[(month, band)] = date.fromisoformat(snapshot.removeprefix(prefix))
+
+        for month, band, _, collected in rows:
+            previous = published.get((month, band))
+
+            if previous is not None and collected < previous:
+                raise ValueError(f"이전 수집본으로 운영 전환율 변경 금지: {month}")
+
+        cur.executemany(
+            """
+            INSERT INTO conversion_rate
+                (region, month, size_band, rate_pct, snapshot)
+            VALUES ('서울', %s, %s, %s, %s)
+            ON CONFLICT (region, month, size_band)
+            DO UPDATE SET
+                rate_pct = EXCLUDED.rate_pct,
+                snapshot = EXCLUDED.snapshot
+            WHERE
+                (conversion_rate.rate_pct, conversion_rate.snapshot)
+                IS DISTINCT FROM
+                (EXCLUDED.rate_pct, EXCLUDED.snapshot)
+            """,
+            [
+                (
+                    month,
+                    band,
+                    rate,
+                    f"{prefix}{collected.isoformat()}",
+                )
+                for month, band, rate, collected in rows
+            ],
+        )
+
         return cur.rowcount
 
 
