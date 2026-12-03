@@ -5,7 +5,7 @@
 ## 환경과 입력
 
 - Windows PowerShell, 프로젝트 `backend`의 기존 uv 환경, `sari.data.snapshot.read_snapshot`, openpyxl(E 조사만).
-- 로컬 PostGIS `sari-postgis-local`, DB `sari_dev`, 사용자 `postgres`. 기존 `building`, `apt_complex`, `adm_beop_map`, `adm_dong` 실데이터 필요. SQL은 기본 읽기 전용 트랜잭션으로 실행한다. 이전 조사 기준 아파트 3,130개/기존 좌표 873개. 최신 main으로 바꾸더라도 DB 스냅샷이 달라지면 결과가 달라진다.
+- 로컬 PostGIS `sari-postgis-local`, DB `sari_dev`, 사용자 `postgres`. 기존 `building`, `apt_complex`, `adm_beop_map`, `adm_dong` 실데이터 필요. SQL은 기본 읽기 전용 트랜잭션으로 실행한다. 이전 조사 기준 아파트 3,130개/기존 좌표 873개. 재실행 시 `load_unit`의 OA·아파트 건물·행정동·법정동 매핑 스냅샷과 체크섬을 확인한다. 아파트 건물의 적재 스냅샷에 포함된 계약 기간과 OA 체크섬을 기록하며, 원본 OA 경로와 적재 기록 또는 OA·건물 체크섬이 다르면 중단한다.
 - OA-15818: `backend/data/raw/seoul-apt/2026-12-01/` (manifest 포함).
 - D: `$HOME/Downloads/한국부동산원_공동주택 단지 식별정보_기본정보_20260831.csv` (패턴 `*20260831.csv`, 하나만).
 - E: `$HOME/Downloads/20261127_단지_기본정보.xlsx` (패턴 `20261127*.xlsx`, 하나만).
@@ -28,30 +28,31 @@
 
 초기 잘못된 D 집계는 보고서에서 과거 결과로만 기록했다. 오피스텔·연립다세대 GIS 초기 참고 수치는 이 아파트 전용 재현 스크립트에서 집계하지 않는다.
 
-## 빠른 검증: 이미 저장된 CSV 사용
+## 빠른 검증: 같은 실행의 후보·도형 CSV 사용
 
-프로젝트 루트에서 실행한다. 기존 CSV는 Git 제외된 로컬 `backend/data/derived/apt-match-investigation/`에 있어야 한다. 요약은 대용량 원본·DB·AWS에 접근하지 않는다.
+프로젝트 루트에서 실행한다. CSV는 Git 제외된 로컬 `backend/data/derived/apt-match-investigation/`에 있어야 한다. 요약은 대용량 원본·DB·AWS에 접근하지 않는다. 도형 CSV에 기록된 후보 CSV SHA-256과 건물별 도형 분류·선택 건수를 확인한다. 아래 파일명은 실행에서 출력한 이름으로 바꾼다.
 
 ```powershell
 cd backend
 $script = '../docs/research/apt-coordinate-investigation'
 $folder = 'data/derived/apt-match-investigation'
-uv run --locked --no-sync python "$script/07_summary.py" "$folder/gis-c-d-candidates-20261203-030648.csv" "$folder/gis-geometry-quality-20261203-031651.csv"
+uv run --locked --no-sync python "$script/07_summary.py" "$folder/<후보 CSV 파일명>" "$folder/<도형 CSV 파일명>"
 cd ..
 ```
 
-기존 파일을 사용하는 경우 기대 출력: existing 873, gis_residential 1323, cd_fallback 405, gis_other_pending 288, unmatched 241, 83.10% / 92.30%; 대표점 차이 >50m 311, 분포 >200m 202. 용도 누락 처리 결과(도형 전 기타 용도 291): 50 / 55 / 186.
+SHA-256이 없는 최초 조사 CSV는 결과 확인용으로만 `--legacy-unverified` 옵션을 붙여 읽는다. 도형 분류와 선택 건수가 일치하더라도 두 파일이 같은 실행에서 생성됐는지 확인할 수 없다. 최초 집계는 보고서 6장에 기록돼 있다.
 
 ## 원천부터 재현(필요한 경우만)
 
-기존 DB에서 읽기 전용 쿼리로 실행한다. 새 스냅샷 적재는 하지 않는다. 스크립트를 직접 경로로 실행할 때 backend의 모듈 탐색을 위해 `$env:PYTHONPATH = '.'`를 현재 작업 환경에 설정한다. 이전 환경 변수를 복원한다. 생성되는 CSV 파일명은 timestamp 기반이므로 서로 같은 실행의 두 파일을 명시적으로 지정한다. SHP 검사에서는 PNU별 WKB를 SQL 입력으로 전달하므로 대량의 메모리 사용 가능성이 있다.
+기존 DB에서 읽기 전용 쿼리로 실행한다. 새 스냅샷 적재는 하지 않는다. 스크립트를 직접 경로로 실행할 때 backend의 모듈 탐색을 위해 `$env:PYTHONPATH = '.'`를 현재 작업 환경에 설정한다. 이전 환경 변수를 복원한다. 05가 후보 CSV와 같은 이름의 `.inputs.json`을 생성한다. 입력 메타데이터는 CSV와 같은 폴더에 둔다. 06은 후보 해시를 확인하고 도형을 계산할 때 사용한 DB 적재 기록이 05와 같은지 검사한다. SHP 검사에서는 PNU별 WKB를 SQL 입력으로 전달하므로 대량의 메모리 사용 가능성이 있다.
 
 ```powershell
 # 프로젝트 루트
 $script = (Resolve-Path 'docs/research/apt-coordinate-investigation').Path
 foreach ($name in @('01_missing_jibun.sql','02_name_matching.sql')) {
     Get-Content "$script/$name" -Raw -Encoding UTF8 |
-        docker exec -i -e PGCLIENTENCODING=UTF8 -e 'PGOPTIONS=-c default_transaction_read_only=on' sari-postgis-local psql -U postgres -d sari_dev -v ON_ERROR_STOP=1
+        docker exec -i -e PGCLIENTENCODING=UTF8 -e 'PGOPTIONS=-c default_transaction_read_only=on' sari-postgis-local psql -X -U postgres -d sari_dev -v ON_ERROR_STOP=1
+    if ($LASTEXITCODE -ne 0) { throw "SQL failed: $name ($LASTEXITCODE)" }
 }
 & "$script/03_oa_road_fields.ps1"
 cd backend
@@ -59,22 +60,29 @@ $oldPythonPath = $env:PYTHONPATH
 try {
     $env:PYTHONPATH = '.'
     uv run --locked --no-sync python "$script/04_name_kapt.py"
+    if ($LASTEXITCODE -ne 0) { throw "04 failed ($LASTEXITCODE)" }
     uv run --locked --no-sync python "$script/05_gis_c_d_candidates.py"
+    if ($LASTEXITCODE -ne 0) { throw "05 failed ($LASTEXITCODE)" }
     # 위 출력의 Candidate CSV 경로를 정확히 지정한다.
     $candidate = Read-Host 'Candidate CSV path'
     uv run --locked --no-sync python "$script/06_gis_geometry.py" $candidate
+    if ($LASTEXITCODE -ne 0) { throw "06 failed ($LASTEXITCODE)" }
     # 위 출력의 Geometry quality CSV 경로를 정확히 지정한다.
     $geometry = Read-Host 'Geometry quality CSV path'
     uv run --locked --no-sync python "$script/07_summary.py" $candidate $geometry
+    if ($LASTEXITCODE -ne 0) { throw "07 failed ($LASTEXITCODE)" }
     uv run --locked --no-sync python "$script/08_juso_evidence.py" $candidate
+    if ($LASTEXITCODE -ne 0) { throw "08 failed ($LASTEXITCODE)" }
 } finally {
     $env:PYTHONPATH = $oldPythonPath
     cd ..
 }
 ```
 
-05의 NULL 문자 정규화는 기타 용도 분류를 수정하되 기존 PNU/02000 집계 기준을 바꾸지 않는다. 06은 기존 조건을 유지하고 레코드 길이 및 숫자 PNU 검사를 추가했다. 07은 기존 두 CSV에 대한 재집계에 파일 키 집합 일치 검사를 추가했다. 08의 결과는 주소 확인이지 좌표 정확도 검증이 아니다.
+07은 기존 OA 좌표, 공동주택 GIS 도형·경계 통과, C 기본 지번 단일 매칭을 건물 키별로 한 번씩 집계하고, C/D 통합 집계도 출력한다. 08은 주소 근거를 집계한다.
+
+합성 회귀 검증은 위와 같은 백엔드 환경과 `PYTHONPATH`에서 `uv run --locked --no-sync python "$script/test_investigation.py"`로 실행한다.
 
 ## 보안·검증
 
-대용량 원본과 CSV(좌표·건물 식별자 포함)는 로컬의 Git 제외 `data/raw/`, `data/derived/`에 보관하거나 원래 다운로드 위치에서 읽는다. 파일을 Git에 추가하지 않는다. 카카오/VWorld 지도 확인 좌표를 저장하지 않는다. 스크립트는 로컬 데이터 조회 외에는 AWS를 호출하거나 서비스 DB를 변경하지 않는다. 조사 코드는 서비스 린트·테스트 경로 밖에 배치한다. PR용 파일의 문법 검사는 수행했으나 사용자의 실데이터 원본 및 로컬 DB에서 패키지 전체를 다시 실행하지 않았다.
+대용량 원본과 CSV(좌표·건물 식별자 포함)는 로컬의 Git 제외 `data/raw/`, `data/derived/`에 보관하거나 원래 다운로드 위치에서 읽는다. 파일을 Git에 추가하지 않는다. 카카오/VWorld 지도 확인 좌표를 저장하지 않는다. 스크립트는 로컬 데이터 조회 외에는 AWS를 호출하거나 서비스 DB를 변경하지 않는다. 조사 코드는 서비스 린트·테스트 경로 밖에 배치한다. 합성 입력으로 중복 OA 단지, OA·건물 적재 기록 충돌, 후보·도형 CSV 혼용, 제안 범위 집계를 검증했다. 정리된 스크립트의 전체 실데이터 재실행은 대기 중이다.
