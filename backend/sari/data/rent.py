@@ -178,6 +178,9 @@ def iter_month_pages(
 
         return
 
+    if manifest.get("collection_mode") == "monthly_refresh":
+        raise ValueError("월간 갱신 스냅샷의 출처가 올바르지 않다")
+
     # 이 아래부터 기존 월별 파일 처리 코드를 유지한다.
 
     names: dict[str, list[str]] = defaultdict(list)

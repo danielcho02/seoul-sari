@@ -104,6 +104,17 @@ def test_inspect_monthly_snapshot_rejects_source_months_that_disagree_with_colle
     assert not capsys.readouterr().out
 
 
+def test_monthly_manifest_with_legacy_source_cannot_use_legacy_page_parser(tmp_path):
+    days = ["20260915"]
+    folder = make_snapshot(
+        tmp_path, {"2026-09_1.json": make_page(days, len(days))}, len(days), source="seoul-rent"
+    )
+    manifest = read_manifest(folder) | {"collection_mode": "monthly_refresh"}
+
+    with pytest.raises(ValueError, match="월간 갱신 스냅샷의 출처"):
+        list(iter_month_pages(folder, manifest))
+
+
 def test_request_only_old_month(tmp_path):
     """11·10·9·8월에서 요청한 9월만 반환."""
 

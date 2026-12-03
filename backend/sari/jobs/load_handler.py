@@ -577,10 +577,7 @@ def load_object(
             manifest.get("row_count"),
         )
         with (connect or _connect)() as conn:
-            if (
-                RAW_BACKFILL_RE.fullmatch(source)
-                and manifest.get("collection_mode") == "monthly_refresh"
-            ):
+            if manifest.get("collection_mode") == "monthly_refresh":
                 result = load_monthly_rent(conn, folder)
 
             elif source in rone.TABLES:
