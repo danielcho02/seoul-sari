@@ -19,6 +19,7 @@ from sari.data.snapshot import read_file, read_manifest
 
 PAGE_SIZE = 1000
 PAGE_RE = re.compile(r"page_(\d+)\.json")
+RAW_BACKFILL_RE = re.compile(r"seoul-rent-backfill-(\d{4}-\d{2})-(\d{4}-\d{2})")
 
 
 class MissingContractMonthsError(ValueError):
@@ -240,7 +241,10 @@ def inspect_snapshot(folder: Path) -> None:
     results = []
 
     if manifest.get("collection_mode") == "monthly_refresh":
-        start_month, end_month = recent_closed_months(date.fromisoformat(manifest["collected"]))
+        match = RAW_BACKFILL_RE.fullmatch(manifest["source"])
+        if match is None:
+            raise ValueError("월간 갱신 스냅샷의 출처가 올바르지 않다")
+        start_month, end_month = match.groups()
         months = iter_requested_months(folder, manifest, start_month, end_month)
     else:
         months = iter_complete_months(folder, manifest)
