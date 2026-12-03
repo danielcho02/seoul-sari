@@ -862,7 +862,7 @@ Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행�
 9. 9장의 통계 대상 계약월을 모두 적재하고 `refresh_rent_stats`를 실행한다.
 10. 신규 API 주소로 프런트를 배포한 뒤 지역 추천과 CORS를 확인한다.
 
-1장의 AWS 계정 확인을 먼저 한다. Windows에서 7장의 PowerShell 절차로
+1장의 AWS 계정 확인을 먼저 하고, 저장소 루트의 `.env`에 2장의 DB 비밀번호 세 값을 채운다. Windows에서 7장의 PowerShell 절차로
 빌드한 경우에도 아래는 동일한 저장소 루트의 Git Bash에서 실행한다.
 배포 명령은 검증용 스택과 리전을 명시한다. 변경 세트의 대상이
 검증 계정의 `us-east-1/seoul-sari-m1-verify`인지 확인한 뒤 적용한다.
@@ -876,9 +876,24 @@ Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행�
   region=us-east-1
   cd infra
   env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
-  sam deploy --stack-name "$stack" --region "$region" --confirm-changeset \
-    --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" \
-    "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
+  sam_cli=$(command -v sam || command -v sam.cmd)
+  db_master_password=$(env_get DB_MASTER_PASSWORD)
+  api_db_password=$(env_get SARI_API_DB_PASSWORD)
+  loader_db_password=$(env_get SARI_LOADER_DB_PASSWORD)
+  "$sam_cli" deploy --stack-name "$stack" --region "$region" --confirm-changeset \
+    --parameter-overrides "DbMasterPassword=$db_master_password" \
+    "ApiDbPassword=$api_db_password" "LoaderDbPassword=$loader_db_password"
+)
+```
+
+SAM이 검증용 스택을 성공적으로 생성하거나 갱신했다고 출력한 뒤 아래 조회를 별도로 실행한다.
+변경 세트를 취소했거나 적용에 실패한 경우에는 이전 배포의 출력값을 사용하지 않고 배포 단계로 돌아간다.
+
+```bash
+(
+  set -euo pipefail
+  stack=seoul-sari-m1-verify
+  region=us-east-1
   aws cloudformation describe-stack-resource --stack-name "$stack" --region "$region" \
     --logical-resource-id MigrateFunction --query StackResourceDetail.PhysicalResourceId --output text
   aws cloudformation describe-stacks --stack-name "$stack" --region "$region" \
