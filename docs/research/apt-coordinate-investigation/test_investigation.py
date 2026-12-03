@@ -61,12 +61,47 @@ class SummaryTests(unittest.TestCase):
             ).hexdigest(),
         }
 
+    def write_geometry(self, rows):
+        if rows:
+            write_csv(self.geometry, rows)
+        else:
+            self.geometry.write_text(
+                "building_key,group,selected_records,valid_records\n", encoding="utf-8"
+            )
+        self.geometry.with_suffix(".inputs.json").write_text(
+            json.dumps(
+                {
+                    "candidate_sha256": hashlib.sha256(
+                        self.candidates.read_bytes()
+                    ).hexdigest(),
+                    "geometry_sha256": hashlib.sha256(
+                        self.geometry.read_bytes()
+                    ).hexdigest(),
+                }
+            ),
+            encoding="utf-8",
+        )
+
     def test_rejects_geometry_from_different_candidate_file_with_same_keys(self):
         self.rows[0]["gis_all_count"] = "1"
         write_csv(self.candidates, self.rows)
-        write_csv(self.geometry, [self.shape(0, "new_other_usage", 1)])
+        self.write_geometry([self.shape(0, "new_other_usage", 1)])
 
         self.rows[0].update(gis_all_count="3", gis_residential_count="2")
+        write_csv(self.candidates, self.rows)
+        result = self.run_summary()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Candidate CSV SHA-256 mismatch", result.stderr)
+
+    def test_rejects_header_only_geometry_after_input_provenance_changes(self):
+        for row in self.rows:
+            row["inputs_sha256"] = "original boundary fingerprint"
+        write_csv(self.candidates, self.rows)
+        self.write_geometry([])
+
+        for row in self.rows:
+            row["inputs_sha256"] = "updated boundary fingerprint"
         write_csv(self.candidates, self.rows)
         result = self.run_summary()
 
@@ -76,7 +111,7 @@ class SummaryTests(unittest.TestCase):
     def test_rejects_stale_geometry_selection_count_even_with_matching_hash(self):
         self.rows[0].update(gis_all_count="3", gis_residential_count="2")
         write_csv(self.candidates, self.rows)
-        write_csv(self.geometry, [self.shape(0, "new_residential", 1)])
+        self.write_geometry([self.shape(0, "new_residential", 1)])
         result = self.run_summary()
 
         self.assertNotEqual(result.returncode, 0)
@@ -91,7 +126,7 @@ class SummaryTests(unittest.TestCase):
         self.rows[3].update(cd_filtered_apt_ids="c")
         self.rows[4].update(c_base_apt_ids="d|e")
         write_csv(self.candidates, self.rows)
-        write_csv(self.geometry, [self.shape(1, "new_residential", 1)])
+        self.write_geometry([self.shape(1, "new_residential", 1)])
         result = self.run_summary()
 
         self.assertEqual(result.returncode, 0, result.stderr)

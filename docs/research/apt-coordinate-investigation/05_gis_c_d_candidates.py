@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from collections import defaultdict, Counter
 
-from investigation_inputs import read_address_inputs
+from investigation_inputs import OA_FOLDER, gis_zip_sha256, metadata_sha256, read_address_inputs
 
 
 def norm(value):
@@ -49,7 +49,7 @@ def make_pnu(beop, mountain, main, sub):
     return f"{beop}{int(mountain)+1}{main:04d}{sub:04d}"
 
 
-inputs = read_address_inputs(Path("data/raw/seoul-apt/2026-12-01"))
+inputs = read_address_inputs(OA_FOLDER)
 apt = inputs["apartments"]
 buildings = inputs["buildings"]
 oa = inputs["oa"]
@@ -270,40 +270,42 @@ with reb[0].open(encoding='cp949', newline='') as f:
 gis_all = Counter()
 gis_res = Counter()
 gis_usage = defaultdict(set)
-with zipfile.ZipFile(find_file('AL_D010_11_20261109.zip')) as archive:
-    dbfs = [n for n in archive.namelist() if n.lower().endswith('.dbf')]
-    assert len(dbfs) == 1
-    with archive.open(dbfs[0]) as f:
-        count, hsize, rsize = struct.unpack_from('<IHH', f.read(32), 4)
-        descriptors = f.read(hsize-32)
-        fields, offset = {}, 1
-        for i in range(0,len(descriptors),32):
-            d = descriptors[i:i+32]
-            if d[0] == 13:
-                break
-            name = d[:11].split(b'\0')[0].decode('ascii')
-            fields[name] = (offset, offset+d[16])
-            offset += d[16]
-        assert offset == rsize and {'A2','A3','A8'} <= fields.keys()
-        def value(record, field):
-            s,e = fields[field]
-            return record[s:e].decode('cp949').strip('\x00 \t\r\n')
-        for start in range(0,count,4096):
-            size = min(4096,count-start)
-            batch = f.read(size*rsize)
-            assert len(batch) == size*rsize
-            for i in range(size):
-                record = batch[i*rsize:(i+1)*rsize]
-                if record[0] == 42:
-                    continue
-                pnu = value(record,'A2')
-                if pnu not in targets or value(record,'A3') != pnu[:10]:
-                    continue
-                usage = value(record,'A8')
-                gis_all[pnu] += 1
-                gis_usage[pnu].add(usage)
-                if usage == '02000':
-                    gis_res[pnu] += 1
+with find_file("AL_D010_11_20261109.zip").open("rb") as gis_file:
+    gis_archive_hash = gis_zip_sha256(gis_file)
+    with zipfile.ZipFile(gis_file) as archive:
+        dbfs = [n for n in archive.namelist() if n.lower().endswith('.dbf')]
+        assert len(dbfs) == 1
+        with archive.open(dbfs[0]) as f:
+            count, hsize, rsize = struct.unpack_from('<IHH', f.read(32), 4)
+            descriptors = f.read(hsize-32)
+            fields, offset = {}, 1
+            for i in range(0,len(descriptors),32):
+                d = descriptors[i:i+32]
+                if d[0] == 13:
+                    break
+                name = d[:11].split(b'\0')[0].decode('ascii')
+                fields[name] = (offset, offset+d[16])
+                offset += d[16]
+            assert offset == rsize and {'A2','A3','A8'} <= fields.keys()
+            def value(record, field):
+                s,e = fields[field]
+                return record[s:e].decode('cp949').strip('\x00 \t\r\n')
+            for start in range(0,count,4096):
+                size = min(4096,count-start)
+                batch = f.read(size*rsize)
+                assert len(batch) == size*rsize
+                for i in range(size):
+                    record = batch[i*rsize:(i+1)*rsize]
+                    if record[0] == 42:
+                        continue
+                    pnu = value(record,'A2')
+                    if pnu not in targets or value(record,'A3') != pnu[:10]:
+                        continue
+                    usage = value(record,'A8')
+                    gis_all[pnu] += 1
+                    gis_usage[pnu].add(usage)
+                    if usage == '02000':
+                        gis_res[pnu] += 1
 
 # Same candidate-set logic as the corrected local investigation.
 def reverse_mapping(mapping):
@@ -342,21 +344,26 @@ for label, subset in [('GIS residential',g_res),('GIS all',g_all),('C base',c_ba
     print(label,len(subset),total,f'{total/len(targets):.2%}')
 out = Path('data/derived/apt-match-investigation')
 out.mkdir(parents=True,exist_ok=True)
+input_metadata = {
+    "load_units": inputs["load_units"],
+    "oa_manifest_files": inputs["oa_manifest_files"],
+    "gis_archive_sha256": gis_archive_hash,
+}
+input_hash = metadata_sha256(input_metadata)
 output = out / f"gis-c-d-candidates-{datetime.now():%Y%m%d-%H%M%S}.csv"
 with output.open('x',encoding='utf-8-sig',newline='') as f:
     writer=csv.writer(f)
-    writer.writerow(['building_key','display_name','existing_match','gis_all_count','gis_residential_count','gis_usage_codes','c_base_apt_ids','c_apt_ids','d_apt_ids','cd_filtered_apt_ids','d_original_pnu_address_evidence'])
+    writer.writerow(['building_key','display_name','existing_match','gis_all_count','gis_residential_count','gis_usage_codes','c_base_apt_ids','c_apt_ids','d_apt_ids','cd_filtered_apt_ids','d_original_pnu_address_evidence','inputs_sha256'])
     for b in sorted(buildings,key=lambda b:b['building_key']):
         p=b['building_key'][:19]
         evidence=[{'apt_id':aid,'original_pnu':original,'address':address} for aid in sorted(d_map.get(p,set())) for original,address in sorted(d_evidence.get((aid,p),set()))]
-        writer.writerow([b['building_key'],b['display_name'],int(p in existing),gis_all[p],gis_res[p],'|'.join(sorted(gis_usage[p])),'|'.join(sorted(c_base_map.get(p,set()))),'|'.join(sorted(c_map.get(p,set()))),'|'.join(sorted(d_map.get(p,set()))),'|'.join(sorted(cd_map.get(p,set()))),json.dumps(evidence,ensure_ascii=False)])
+        writer.writerow([b['building_key'],b['display_name'],int(p in existing),gis_all[p],gis_res[p],'|'.join(sorted(gis_usage[p])),'|'.join(sorted(c_base_map.get(p,set()))),'|'.join(sorted(c_map.get(p,set()))),'|'.join(sorted(d_map.get(p,set()))),'|'.join(sorted(cd_map.get(p,set()))),json.dumps(evidence,ensure_ascii=False),input_hash])
 provenance = output.with_suffix(".inputs.json")
 with provenance.open("x", encoding="utf-8") as stream:
     json.dump(
         {
             "candidate_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
-            "load_units": inputs["load_units"],
-            "oa_manifest_files": inputs["oa_manifest_files"],
+            "inputs": input_metadata,
         },
         stream, ensure_ascii=False, indent=2,
     )

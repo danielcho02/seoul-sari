@@ -1,11 +1,15 @@
 """Read the same OA records and database snapshot metadata for both address experiments."""
 
+import hashlib
 import json
 import subprocess
+from pathlib import Path
 
 from sari.data.adm_dong import BASE_DATE
 from sari.data.apartments import SOURCE, read_apt_pages
 from sari.data.snapshot import read_snapshot
+
+OA_FOLDER = Path("data/raw/seoul-apt/2026-12-01")
 
 LOAD_UNITS = {
     ("seoul-apt", "all"),
@@ -51,6 +55,17 @@ SELECT json_build_object(
     'load_units', (SELECT json_agg(u ORDER BY u.source, u.unit) FROM ({LOAD_UNITS_SQL}) u)
 );
 """
+
+
+def metadata_sha256(metadata):
+    canonical = json.dumps(metadata, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def gis_zip_sha256(file):
+    digest = hashlib.file_digest(file, "sha256").hexdigest()
+    file.seek(0)
+    return digest
 
 
 def read_oa_snapshot(folder):
@@ -125,4 +140,40 @@ def read_address_inputs(folder):
         raise ValueError("OA apartment IDs do not match the DB snapshot")
     data["oa"] = oa
     data["oa_manifest_files"] = manifest["files"]
+    data["oa_raw_rows"] = manifest["row_count"]
     return data
+
+
+def print_oa_road_fields():
+    data = read_address_inputs(OA_FOLDER)
+    missing = {a["apt_cd"] for a in data["apartments"] if a["status"] == "no_jibun"}
+    rows = [row for apt_id, row in data["oa"].items() if apt_id in missing]
+
+    def present(row, field):
+        return bool(str(row.get(field) or "").strip())
+
+    counts = {
+        "RawRows": data["oa_raw_rows"],
+        "MissingJibunRows": len(rows),
+        "HasRoadAddress": sum(present(row, "APT_RDN_ADDR") for row in rows),
+        "HasRoadNameAndDetail": sum(
+            present(row, "RDN_ADDR") and present(row, "ROAD_DADDR") for row in rows
+        ),
+        "HasApprovalDate": sum(present(row, "USE_APRV_YMD") for row in rows),
+    }
+    for field, count in counts.items():
+        print(f"{field}: {count}")
+    fields = (
+        "APT_CD",
+        "APT_NM",
+        "APT_RDN_ADDR",
+        "RDN_ADDR",
+        "ROAD_DADDR",
+        "USE_APRV_YMD",
+    )
+    for row in rows[:10]:
+        print(json.dumps({field: row.get(field) for field in fields}))
+
+
+if __name__ == "__main__":
+    print_oa_road_fields()
