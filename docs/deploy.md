@@ -65,7 +65,7 @@ aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
 
 `{"applied": [...], "login_roles": ["sari_api", "sari_loader"]}`가 나오면 `curl -s <ApiUrl>/health/db`가 PostGIS 버전을 돌려준다.
 
-- 설정은 `infra/samconfig.toml`에 있다(스택 이름 `seoul-sari`, 리전 `us-east-1`). 값을 바꾸려면 `--parameter-overrides`를 쓴다.
+- 기본 스택 이름 `seoul-sari`와 리전 `us-east-1`은 `infra/samconfig.toml`에 있다. 배포 대상은 `--stack-name`과 `--region`으로 지정하고, 템플릿 파라미터는 `--parameter-overrides`로 전달한다. 같은 계정에 검증용 스택을 만들 때는 10장의 배포 명령을 사용한다.
 - 기본값은 S3 정적 웹사이트(HTTP)다(D7). CloudFront(HTTPS)는 `docs/env-check.md` ①이 통과한 뒤 `sam deploy --parameter-overrides EnableCloudFront=true`로 켠다. 한 번 켰으면 이후 배포에도 같은 값을 준다.
 - 적재 Lambda 동시 실행 예약은 기본 꺼짐(`LoaderReservedConcurrency=off`)이다. 계정 한도가 10이면 AWS가 함수별 예약을 하나도 받지 않아(`decreases account's UnreservedConcurrentExecution below its minimum value of [10]`) 예약을 걸면 배포가 롤백되기 때문이다. 그래서 기본 배포에서 적재 직렬은 **사람이 지키는 통제**다. 순서와 방법은 5장. `aws lambda get-account-settings --query "AccountLimit.ConcurrentExecutions"`가 10보다 크면 `LoaderReservedConcurrency=1`을 덧붙여 AWS가 직렬을 보장하게 할 수 있다.
 - 알람을 메일로 받으려면 `AlarmEmail=<주소>`를 덧붙이고, 배포 뒤 온 구독 확인 메일의 링크를 누른다. 비우면 알람은 콘솔 전용이다(5장).
@@ -851,7 +851,7 @@ Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행�
 2. Python 3.12 환경에서 `build_lambda.py`로 SAM 전체 빌드를 수행한다.
 3. ApiFunction·LoadFunction의 통근 파일 SHA-256과
    MigrateFunction·CollectFunction의 통근 파일 제외 여부를 확인한다.
-4. 별도 이름의 스택을 배포하고 DB 마이그레이션을 실행한다.
+4. 아래 명령으로 검증용 스택을 배포한다. 검증용 스택의 `MigrateFunction` 물리 이름과 스택 출력값을 조회한 뒤, 그 함수에 DB 마이그레이션을 요청한다.
 5. `/health`, `/health/db`의 HTTP 200을 확인한다.
 6. 행정동, 법정동 매핑, 상가정보, 버스정류소 원본을
    신규 스택 데이터 버킷에 순차적으로 적재한다.
@@ -861,6 +861,30 @@ Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행�
    `AllowRepPointChanges=false`로 복구한다.
 9. 9장의 통계 대상 계약월을 모두 적재하고 `refresh_rent_stats`를 실행한다.
 10. 신규 API 주소로 프런트를 배포한 뒤 지역 추천과 CORS를 확인한다.
+
+1장의 AWS 계정 확인을 먼저 한다. Windows에서 7장의 PowerShell 절차로
+빌드한 경우에도 아래는 동일한 저장소 루트의 Git Bash에서 실행한다.
+배포 명령은 검증용 스택과 리전을 명시한다. 변경 세트의 대상이
+검증 계정의 `us-east-1/seoul-sari-m1-verify`인지 확인한 뒤 적용한다.
+이후 마이그레이션·데이터 적재·프런트 배포에는 여기서 조회한 함수와
+`DataBucketName`, `SiteBucketName`, `ApiUrl` 출력만 사용한다.
+
+```bash
+(
+  set -euo pipefail
+  stack=seoul-sari-m1-verify
+  region=us-east-1
+  cd infra
+  env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
+  sam deploy --stack-name "$stack" --region "$region" --confirm-changeset \
+    --parameter-overrides "DbMasterPassword=$(env_get DB_MASTER_PASSWORD)" \
+    "ApiDbPassword=$(env_get SARI_API_DB_PASSWORD)" "LoaderDbPassword=$(env_get SARI_LOADER_DB_PASSWORD)"
+  aws cloudformation describe-stack-resource --stack-name "$stack" --region "$region" \
+    --logical-resource-id MigrateFunction --query StackResourceDetail.PhysicalResourceId --output text
+  aws cloudformation describe-stacks --stack-name "$stack" --region "$region" \
+    --query 'Stacks[0].Outputs' --output table
+)
+```
 
 원본은 기존 데이터 버킷에서 읽어 후보 스택 버킷에 복사한다.
 각 스냅샷의 manifest는 원본 파일 복사가 완료된 후 마지막에 복사한다.
