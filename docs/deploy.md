@@ -28,6 +28,22 @@ aws sts get-caller-identity
 기존 스택은 아래 [기존 스택 재배포](#기존-스택-재배포) 절차를 따른다.
 대표점 불일치가 나오면 8장의 분리된 환경 전환 절차를 따른다.
 
+새로 clone한 환경에는 Git 관리 대상이 아닌 다음 통근 가공 파일이 없다.
+
+- `backend/data/derived/commute_graph_v1.json`
+- `backend/data/derived/dong_station_walk_v1.json`
+
+최초 전체 빌드 전에 8장 "운영용 통근 데이터 스냅샷 복구" 절차에 따라
+기존 데이터 버킷에서 두 파일과 manifest를 내려받아 복구한다.
+
+새 스택을 생성하는 경우에는 복구 후 전체 빌드를 진행하고,
+DB 대표점 검증은 마이그레이션과 실데이터 적재 이후 수행한다.
+기존 스택을 갱신하는 경우에는 배포 전에 대상 DB와 대표점 일치 여부를 확인한다.
+
+전체 빌드는 `python infra/build_lambda.py`를 사용한다.
+이 명령은 Lambda 소스를 새로 준비한 뒤 `sam build --no-cached`를 실행한다.
+준비 단계 없이 `sam build`만 실행하지 않는다.
+
 `.env`에 `DB_MASTER_PASSWORD`, `SARI_API_DB_PASSWORD`, `SARI_LOADER_DB_PASSWORD`(영문·숫자 12자 이상)를 채운 뒤:
 
 ```bash
@@ -49,7 +65,7 @@ aws lambda invoke --function-name <MigrateFunctionName> out.json && cat out.json
 
 `{"applied": [...], "login_roles": ["sari_api", "sari_loader"]}`가 나오면 `curl -s <ApiUrl>/health/db`가 PostGIS 버전을 돌려준다.
 
-- 설정은 `infra/samconfig.toml`에 있다(스택 이름 `seoul-sari`, 리전 `us-east-1`). 값을 바꾸려면 `--parameter-overrides`를 쓴다.
+- 기본 스택 이름 `seoul-sari`와 리전 `us-east-1`은 `infra/samconfig.toml`에 있다. 배포 대상은 `--stack-name`과 `--region`으로 지정하고, 템플릿 파라미터는 `--parameter-overrides`로 전달한다. 같은 계정에 검증용 스택을 만들 때는 10장의 배포 명령을 사용한다.
 - 기본값은 S3 정적 웹사이트(HTTP)다(D7). CloudFront(HTTPS)는 `docs/env-check.md` ①이 통과한 뒤 `sam deploy --parameter-overrides EnableCloudFront=true`로 켠다. 한 번 켰으면 이후 배포에도 같은 값을 준다.
 - 적재 Lambda 동시 실행 예약은 기본 꺼짐(`LoaderReservedConcurrency=off`)이다. 계정 한도가 10이면 AWS가 함수별 예약을 하나도 받지 않아(`decreases account's UnreservedConcurrentExecution below its minimum value of [10]`) 예약을 걸면 배포가 롤백되기 때문이다. 그래서 기본 배포에서 적재 직렬은 **사람이 지키는 통제**다. 순서와 방법은 5장. `aws lambda get-account-settings --query "AccountLimit.ConcurrentExecutions"`가 10보다 크면 `LoaderReservedConcurrency=1`을 덧붙여 AWS가 직렬을 보장하게 할 수 있다.
 - 알람을 메일로 받으려면 `AlarmEmail=<주소>`를 덧붙이고, 배포 뒤 온 구독 확인 메일의 링크를 누른다. 비우면 알람은 콘솔 전용이다(5장).
@@ -270,12 +286,26 @@ data.go.kr 자료와 손으로 받은 파일은 국내 PC에서 스냅샷(`data/
 
 **`manifest.json`은 마지막에 올린다.** 먼저 올라가면 아직 없는 파일을 받으려다 실패한다.
 
+Git Bash에서 `STACK`과 `REGION`에 적재 대상 스택 이름과 리전을 설정한다. 10장의 검증 환경이면 `STACK=seoul-sari-m1-verify`, `REGION=us-east-1`이다. 아래 명령은 같은 스택에서 데이터 버킷과 적재 Lambda 이름을 조회한다.
+
 ```bash
-SNAP=raw/seoul-rent/2026-10-19      # data/ 아래 스냅샷 폴더
-BUCKET=<DataBucketName>
-aws s3 cp --recursive "data/$SNAP" "s3://$BUCKET/$SNAP" --exclude manifest.json
-aws s3 cp "data/$SNAP/manifest.json" "s3://$BUCKET/$SNAP/manifest.json"
-aws logs tail /aws/lambda/<LoadFunctionName> --follow
+(
+  set -euo pipefail
+  : "${STACK:?적재 대상 스택 이름을 설정하세요}" "${REGION:?리전을 설정하세요}"
+  SNAP=raw/seoul-rent/2026-10-19      # data/ 아래 실제 스냅샷 경로로 변경
+  stack_output() {
+    aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
+      --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+  }
+  BUCKET=$(stack_output DataBucketName)
+  LOAD_FN=$(stack_output LoadFunctionName)
+  if [[ -z "$BUCKET" || "$BUCKET" == None || -z "$LOAD_FN" || "$LOAD_FN" == None ]]; then
+    exit 1
+  fi
+  aws s3 cp --region "$REGION" --recursive "data/$SNAP" "s3://$BUCKET/$SNAP" --exclude manifest.json
+  aws s3 cp --region "$REGION" "data/$SNAP/manifest.json" "s3://$BUCKET/$SNAP/manifest.json"
+  MSYS2_ARG_CONV_EXCL='/aws/lambda/' aws logs tail "/aws/lambda/$LOAD_FN" --region "$REGION" --follow
+)
 ```
 
 - 로그에 `받음: 파일 N개, …바이트, manifest 행 N` → 적재기 결과(행 수·교체·보류 단위) → `적재 끝`이 차례로 남는다.
@@ -394,33 +424,44 @@ S0 스택은 요청이 없으면 거의 0원이다(Lambda·HTTP API·S3·CloudFr
 
 ## 7. Windows PowerShell에서 SAM 빌드
 
-프로젝트 루트에서 실행한다.
+프로젝트 루트에서 Python 3.12 가상환경을 만든다.
 
 ```powershell
 uv venv --python 3.12 --seed .\infra\.venv
-.\infra\.venv\Scripts\Activate.ps1
-
-$env:PYTHONUTF8 = "1"
-$env:PYTHONIOENCODING = "utf-8"
-
-python .\infra\prepare_lambda_source.py
-
-Push-Location .\infra
-sam build --no-cached
-Pop-Location
-
-deactivate
 ```
 
-기존 `.aws-sam/build.toml`을 읽는 중 UnicodeDecodeError가
-발생하면, 해당 파일을 백업한 뒤 다시 빌드한다.
+아래 블록으로 빌드한다. 기존 `.aws-sam/build.toml`을 읽는 중
+`UnicodeDecodeError`가 발생하면 `$retryUnicodeDecodeError`를 `$true`로
+바꾸고 같은 블록을 다시 실행한다. 재시도에서는 파일을 백업한 뒤 가상환경
+경로를 적용한 상태로 빌드한다.
 
 ```powershell
-# infra 폴더에서 실행
-Rename-Item .\.aws-sam\build.toml `
-    "build.toml.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+$retryUnicodeDecodeError = $false
+$originalPath = $env:Path
+$venvScripts = (Resolve-Path .\infra\.venv\Scripts -ErrorAction Stop).Path
 
-sam build --no-cached
+try {
+    $env:Path = "$venvScripts;$originalPath"
+    $env:PYTHONUTF8 = "1"
+    $env:PYTHONIOENCODING = "utf-8"
+
+    if ($retryUnicodeDecodeError) {
+        $buildMetadata = '.\infra\.aws-sam\build.toml'
+        if (Test-Path -LiteralPath $buildMetadata -PathType Leaf) {
+            $backupName = "build.toml.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')"
+            Rename-Item -LiteralPath $buildMetadata -NewName $backupName -ErrorAction Stop
+        }
+    }
+
+    python --version
+    python .\infra\build_lambda.py
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "SAM 빌드 실패"
+    }
+} finally {
+    $env:Path = $originalPath
+}
 ```
 
 SAM 빌드에는 원본 데이터, 인증 정보 및 로컬 검증 산출물이
@@ -520,19 +561,30 @@ if ((Get-FileHash "backend/data/$snap/dong_station_walk_v1.json" -Algorithm SHA2
 }
 ```
 
-다운로드가 성공하면 backend 폴더에서 복구한다. 기존 스택을 갱신하는 경우
-`DATABASE_URL`에 배포 대상 RDS의 읽기 전용 연결을 설정하고, 해당 DB에 접근할 수
-있는 승인된 환경에서 검증한다. 대표점 검사를 통과한 파일 쌍으로 SAM 전체 빌드를 진행한다.
+다운로드가 성공하면 backend 폴더에서 통근 파일을 복구한다.
 
 ```powershell
 cd backend
 uv sync --locked
 uv run --locked python -m sari.commute.snapshot restore "data/$snap"
 if ($LASTEXITCODE -ne 0) { throw "통근 스냅샷 복구 실패" }
+cd ..
+```
+
+기존 스택을 갱신하는 경우에는 전체 빌드 전에 `DATABASE_URL`에
+배포 대상 DB의 읽기 전용 연결을 설정하고, 해당 DB에 접근할 수 있는
+승인된 환경에서 다음 검증을 실행한다.
+
+```powershell
+cd backend
 uv run --locked python -m sari.commute.snapshot --root data verify
 if ($LASTEXITCODE -ne 0) { throw "배포 대상 DB의 대표점 검증 실패" }
 cd ..
 ```
+
+신규 스택은 통근 파일 복구 후 전체 빌드와 배포를 진행한다.
+마이그레이션 및 실데이터 적재 이후 대상 DB의 대표점 일치 여부를
+검증하고, 검증이 완료된 뒤 추천 API를 사용한다.
 
 복구 시 manifest에 기록된 파일 해시와 그래프·도보 데이터의
 해시 관계를 확인한다. 기존 운영 파일의 내용이 다르면
@@ -801,3 +853,101 @@ Lambda 직접 호출 자체의 HTTP 상태 코드가 200이어도 함수 실행�
 완료됐다고 판단하지 않는다.
 
 실환경 검증 결과는 `docs/eval/aws-integration-check.md`에 기록한다.
+
+## 10. 신규 환경 배포 재현성 검증
+
+2026-12-02 별도 검증용 스택에서 신규 클론부터 지역 추천 API
+실행까지 재현했다. 기존 운영 데이터와 인프라는 변경하지 않았다.
+
+### 신규 환경 구축 순서
+
+1. 신규 클론에서 8장의 운영 통근 스냅샷을 복구한다.
+2. Python 3.12 환경에서 `build_lambda.py`로 SAM 전체 빌드를 수행한다.
+3. ApiFunction·LoadFunction의 통근 파일 SHA-256과
+   MigrateFunction·CollectFunction의 통근 파일 제외 여부를 확인한다.
+4. 아래 명령으로 검증용 스택을 배포한다. 검증용 스택의 `MigrateFunction` 물리 이름과 스택 출력값을 조회한 뒤, 그 함수에 DB 마이그레이션을 요청한다.
+5. `/health`, `/health/db`의 HTTP 200을 확인한다.
+6. 행정동, 법정동 매핑, 상가정보, 버스정류소 원본을
+   신규 스택 데이터 버킷에 순차적으로 적재한다.
+7. 필요한 경우 후보 스택에서만 `AllowRepPointChanges=true`로
+   변경하고 `refresh_dong_scores`를 실행한다.
+8. 대표점 보정 결과와 그래프·도보 SHA-256을 확인한 뒤
+   `AllowRepPointChanges=false`로 복구한다.
+9. 9장의 통계 대상 계약월을 모두 적재하고 `refresh_rent_stats`를 실행한다.
+10. 신규 API 주소로 프런트를 배포한 뒤 지역 추천과 CORS를 확인한다.
+
+1장의 AWS 계정 확인을 먼저 하고, 저장소 루트의 `.env`에 2장의 DB 비밀번호 세 값을 채운다. Windows에서 7장의 PowerShell 절차로
+빌드한 경우에도 아래는 동일한 저장소 루트의 Git Bash에서 실행한다.
+배포 명령은 검증용 스택과 리전을 명시한다. 변경 세트의 대상이
+검증 계정의 `us-east-1/seoul-sari-m1-verify`인지 확인한 뒤 적용한다.
+이후 마이그레이션·데이터 적재·프런트 배포에는 여기서 조회한 함수와
+`DataBucketName`, `SiteBucketName`, `ApiUrl` 출력만 사용한다.
+
+```bash
+(
+  set -euo pipefail
+  stack=seoul-sari-m1-verify
+  region=us-east-1
+  cd infra
+  env_get() { grep -m1 "^$1=" ../.env | cut -d= -f2- | tr -d '\r'; }
+  sam_cli=$(command -v sam || command -v sam.cmd)
+  db_master_password=$(env_get DB_MASTER_PASSWORD)
+  api_db_password=$(env_get SARI_API_DB_PASSWORD)
+  loader_db_password=$(env_get SARI_LOADER_DB_PASSWORD)
+  "$sam_cli" deploy --stack-name "$stack" --region "$region" --confirm-changeset \
+    --parameter-overrides "DbMasterPassword=$db_master_password" \
+    "ApiDbPassword=$api_db_password" "LoaderDbPassword=$loader_db_password"
+)
+```
+
+SAM이 검증용 스택을 성공적으로 생성하거나 갱신했다고 출력한 뒤 아래 조회를 별도로 실행한다.
+변경 세트를 취소했거나 적용에 실패한 경우에는 이전 배포의 출력값을 사용하지 않고 배포 단계로 돌아간다.
+
+```bash
+(
+  set -euo pipefail
+  stack=seoul-sari-m1-verify
+  region=us-east-1
+  aws cloudformation describe-stack-resource --stack-name "$stack" --region "$region" \
+    --logical-resource-id MigrateFunction --query StackResourceDetail.PhysicalResourceId --output text
+  aws cloudformation describe-stacks --stack-name "$stack" --region "$region" \
+    --query 'Stacks[0].Outputs' --output table
+)
+```
+
+원본은 기존 데이터 버킷에서 읽어 후보 스택 버킷에 복사한다.
+각 스냅샷의 manifest는 원본 파일 복사가 완료된 후 마지막에 복사한다.
+적재 완료를 로그로 확인한 후 다음 의존 데이터 적재로 넘어간다.
+
+### 신규 배포에서 확인된 오류
+
+| 오류 | 원인 | 해결 방법 |
+|---|---|---|
+| Activate.ps1 실행 거부 | PowerShell 스크립트 실행 정책 | 7장의 세션 PATH 설정 방식 사용 |
+| PythonPipBuilder Validation 실패 | Python 3.12 가상환경이 PATH에 없음 | Python 3.12 경로 확인 후 빌드 |
+| COMMUTE_DATA_UNAVAILABLE | 통근 JSON과 신규 DB 대표점 불일치 | 8장의 분리 환경 대표점 보정 절차 |
+| RENT_DATA_UNAVAILABLE | 추천에 필요한 시세 통계 미생성 | 필요한 계약월 적재 및 시세 통계 갱신 |
+| CloudFront 생성 실패 | CreateOriginAccessControl 권한 부족 | 롤백 확인 후 S3 웹사이트 유지 |
+
+`refresh_dong_scores`는 배포된 통근 파일과 DB 대표점의 일치
+여부를 트랜잭션 내부에서 검사한다. 대표점 보정이 필요한 경우에도
+기존 통근 스냅샷과 일치시킬 수 있다면 파일을 재생성할 필요가 없다.
+
+`/health/db` 성공만으로 추천 서비스의 데이터 준비까지
+완료됐다고 판단하지 않는다.
+
+### 검증용 환경 정리
+
+검증 완료 후에는 증거 파일과 로그를 로컬에 보존한 뒤 검증용
+스택만 삭제한다. 운영 스택과 공유 SAM 배포 버킷은 삭제하지 않는다.
+
+- 사이트 버킷을 비운 뒤 스택을 삭제한다.
+- Retain 정책으로 남은 검증용 데이터 버킷은 객체 버전과
+  삭제 마커까지 제거한 뒤 삭제한다.
+- 검증용 RDS의 최종 스냅샷을 별도로 삭제한다.
+- 검증용 Lambda의 CloudWatch 로그 그룹을 정리한다.
+- 남아 있는 검증용 Scheduler 일정이 없는지 확인한다.
+- 기존 운영 스택과 RDS의 상태를 확인한다.
+
+삭제 대상은 반드시 검증용 스택에서 조회한 물리적 리소스
+식별자로 특정한다. 운영 데이터 버킷에 이 정리 절차를 적용하지 않는다.
