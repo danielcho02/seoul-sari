@@ -12,24 +12,13 @@ from pathlib import Path
 from datetime import datetime
 from collections import Counter, defaultdict
 
-from investigation_inputs import LOAD_UNITS_SQL, gis_zip_sha256, metadata_sha256
+from investigation_inputs import LOAD_UNITS_SQL, file_sha256, load_candidate_rows
 
 folder = Path('data/derived/apt-match-investigation')
 if len(sys.argv) != 2:
     raise SystemExit('Pass the candidate CSV explicitly')
 source = Path(sys.argv[1])
-candidate_bytes = source.read_bytes()
-candidate_sha256 = hashlib.sha256(candidate_bytes).hexdigest()
-with source.with_suffix(".inputs.json").open(encoding="utf-8") as stream:
-    input_metadata = json.load(stream)
-if input_metadata["candidate_sha256"] != candidate_sha256:
-    raise ValueError("Candidate CSV SHA-256 does not match its input metadata")
-candidates = list(csv.DictReader(io.StringIO(candidate_bytes.decode('utf-8-sig'), newline='')))
-if not candidates or len({r['building_key'] for r in candidates}) != len(candidates):
-    raise ValueError('Empty candidates or duplicate building keys')
-inputs = input_metadata["inputs"]
-if {row["inputs_sha256"] for row in candidates} != {metadata_sha256(inputs)}:
-    raise ValueError("Candidate inputs do not match the provenance JSON")
+candidates, inputs, candidate_sha256 = load_candidate_rows(source)
 targets = {r['building_key'][:19]: r for r in candidates if int(r['gis_all_count'])>0}
 paths = list((Path.home()/'Downloads').rglob('AL_D010_11_20261109.zip'))
 assert len(paths)==1
@@ -60,7 +49,7 @@ def polygon_linework(data):
     return (struct.pack('<BII',1,5,len(rings))+b''.join(rings)).hex()
 
 with paths[0].open("rb") as gis_file:
-    if gis_zip_sha256(gis_file) != inputs["gis_archive_sha256"]:
+    if file_sha256(gis_file) != inputs["gis_archive_sha256"]:
         raise ValueError("GIS archive changed since the candidate CSV was generated")
     with zipfile.ZipFile(gis_file) as archive:
         def member(suffix):

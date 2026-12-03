@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from collections import defaultdict, Counter
 
-from investigation_inputs import OA_FOLDER, gis_zip_sha256, metadata_sha256, read_address_inputs
+from investigation_inputs import OA_FOLDER, file_sha256, hashed_address_text, metadata_sha256, read_address_inputs
 
 
 def norm(value):
@@ -114,7 +114,7 @@ related_pnus = defaultdict(set)
 base_rows = 0
 related_rows = 0
 
-with base_path.open(encoding="cp949") as f:
+with hashed_address_text(base_path) as (f, base_hash):
     for line in f:
         r = line.rstrip("\r\n").split("|")
 
@@ -151,7 +151,7 @@ with base_path.open(encoding="cp949") as f:
             base_pnus[official_key].add(pnu)
 
 
-with related_path.open(encoding="cp949") as f:
+with hashed_address_text(related_path) as (f, related_hash):
     for line in f:
         r = line.rstrip("\r\n").split("|")
 
@@ -224,7 +224,7 @@ d_evidence = defaultdict(set)
 d_diag = Counter()
 reb = list(downloads.glob('*20260831.csv'))
 assert len(reb) == 1
-with reb[0].open(encoding='cp949', newline='') as f:
+with hashed_address_text(reb[0], newline="") as (f, reb_hash):
     reader = csv.reader(f)
     next(reader)
     for r in reader:
@@ -271,7 +271,7 @@ gis_all = Counter()
 gis_res = Counter()
 gis_usage = defaultdict(set)
 with find_file("AL_D010_11_20261109.zip").open("rb") as gis_file:
-    gis_archive_hash = gis_zip_sha256(gis_file)
+    gis_archive_hash = file_sha256(gis_file)
     with zipfile.ZipFile(gis_file) as archive:
         dbfs = [n for n in archive.namelist() if n.lower().endswith('.dbf')]
         assert len(dbfs) == 1
@@ -348,6 +348,11 @@ input_metadata = {
     "load_units": inputs["load_units"],
     "oa_manifest_files": inputs["oa_manifest_files"],
     "gis_archive_sha256": gis_archive_hash,
+    "address_sources_sha256": {
+        "build_seoul.txt": base_hash,
+        "jibun_seoul.txt": related_hash,
+        "reb_csv": reb_hash,
+    },
 }
 input_hash = metadata_sha256(input_metadata)
 output = out / f"gis-c-d-candidates-{datetime.now():%Y%m%d-%H%M%S}.csv"

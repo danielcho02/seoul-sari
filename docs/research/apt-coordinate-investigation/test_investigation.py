@@ -3,11 +3,13 @@
 import csv
 import hashlib
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -93,6 +95,28 @@ class SummaryTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Candidate CSV SHA-256 mismatch", result.stderr)
+
+    def test_legacy_option_rejects_geometry_with_an_inline_fingerprint(self):
+        self.rows[0].update(gis_all_count="1", gis_residential_count="1")
+        write_csv(self.candidates, self.rows)
+        shape = self.shape(0, "new_residential", 1) | {"candidate_sha256": "0" * 64}
+        write_csv(self.geometry, [shape])
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                SCRIPTS / "07_summary.py",
+                self.candidates,
+                self.geometry,
+                "--legacy-unverified",
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Geometry input metadata is missing", result.stderr)
 
     def test_rejects_header_only_geometry_after_input_provenance_changes(self):
         for row in self.rows:
@@ -191,6 +215,63 @@ class InputTests(unittest.TestCase):
                 row["snapshot"] = "rent_stats 2025-10-01~2026-09-30; seoul-apt old"
         with self.assertRaisesRegex(ValueError, "DB load checksums do not match"):
             validate_load_units(units, Path("data/raw/seoul-apt/2026-12-01"))
+
+
+class AddressEvidenceTests(unittest.TestCase):
+    def test_requires_the_same_building_db_sources_as_candidate_generation(self):
+        from investigation_inputs import metadata_sha256
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            source = home / "Downloads" / "202610_건물DB_전체분"
+            source.mkdir(parents=True)
+            base, related = source / "build_seoul.txt", source / "jibun_seoul.txt"
+            base.touch()
+            related.touch()
+            inputs = {
+                "address_sources_sha256": {
+                    base.name: hashlib.sha256(base.read_bytes()).hexdigest(),
+                    related.name: hashlib.sha256(related.read_bytes()).hexdigest(),
+                }
+            }
+            candidate = home / "candidates.csv"
+            write_csv(
+                candidate,
+                [
+                    {
+                        "building_key": "1111110000100010000-apt",
+                        "display_name": "fixture",
+                        "existing_match": "0",
+                        "gis_all_count": "0",
+                        "gis_residential_count": "0",
+                        "cd_filtered_apt_ids": "",
+                        "inputs_sha256": metadata_sha256(inputs),
+                    }
+                ],
+            )
+            candidate.with_suffix(".inputs.json").write_text(
+                json.dumps(
+                    {
+                        "candidate_sha256": hashlib.sha256(
+                            candidate.read_bytes()
+                        ).hexdigest(),
+                        "inputs": inputs,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            entry = SCRIPTS / "08_juso_evidence.py"
+            with (
+                patch.object(Path, "home", return_value=home),
+                patch.object(sys, "argv", [str(entry), str(candidate)]),
+                patch("builtins.print"),
+            ):
+                runpy.run_path(entry, run_name="__main__")
+                base.write_bytes(b"different content")
+                with self.assertRaisesRegex(
+                    ValueError, "Address source changed.*build_seoul"
+                ):
+                    runpy.run_path(entry, run_name="__main__")
 
 
 if __name__ == "__main__":
