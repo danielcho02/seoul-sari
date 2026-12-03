@@ -1,19 +1,21 @@
 $missingIds = @(
     docker exec sari-postgis-local psql `
-        -U postgres -d sari_dev -At `
+        -X -v ON_ERROR_STOP=1 -U postgres -d sari_dev -At `
         -c "SELECT apt_cd FROM apt_complex WHERE status = 'no_jibun';"
 )
+if ($LASTEXITCODE -ne 0) { throw "OA DB query failed ($LASTEXITCODE)" }
 
 $aptDir = "backend/data/raw/seoul-apt/2026-12-01"
 
 $aptRows = @(
-    Get-ChildItem $aptDir -Filter "*.json" -File |
+    Get-ChildItem -LiteralPath $aptDir -Filter "*.json" -File -ErrorAction Stop |
         Where-Object { $_.Name -ne "manifest.json" } |
         ForEach-Object {
-            (Get-Content $_.FullName -Raw -Encoding UTF8 |
-                ConvertFrom-Json).OpenAptInfo.row
+            (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 -ErrorAction Stop |
+                ConvertFrom-Json -ErrorAction Stop).OpenAptInfo.row
         }
 )
+if ($aptRows.Count -eq 0) { throw "OA snapshot has no records" }
 
 $missingRows = @(
     $aptRows | Where-Object {

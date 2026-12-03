@@ -1,32 +1,9 @@
-import csv
-import io
-import json
 import re
-import subprocess
 from collections import defaultdict, Counter
 from pathlib import Path
 
 from openpyxl import load_workbook
-from sari.data.snapshot import read_snapshot
-
-
-def query(sql):
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i",
-            "-e", "PGCLIENTENCODING=UTF8",
-            "-e", "PGOPTIONS=-c default_transaction_read_only=on",
-            "sari-postgis-local",
-            "psql", "-X", "-q",
-            "-U", "postgres", "-d", "sari_dev",
-            "-v", "ON_ERROR_STOP=1",
-            "-c", f"COPY ({sql}) TO STDOUT WITH CSV HEADER"
-        ],
-        capture_output=True, check=True
-    )
-    return list(csv.DictReader(
-        io.StringIO(result.stdout.decode("utf-8"))
-    ))
+from investigation_inputs import read_address_inputs
 
 
 def norm(value):
@@ -55,26 +32,10 @@ def oa_road(row):
     ])
 
 
-apt = query("""
-    SELECT a.apt_cd, a.name, a.sgg_name, a.emd_name,
-           a.beop_cd10, a.san, a.main_no, a.sub_no,
-           a.status,
-           EXISTS (
-               SELECT 1
-               FROM adm_beop_map bm
-               JOIN adm_dong d USING (adm_cd10)
-               WHERE bm.beop_cd10 = a.beop_cd10
-                 AND ST_Intersects(d.geom, a.geom)
-           ) AS inside_boundary
-    FROM apt_complex a
-""")
-
-buildings = query("""
-    SELECT building_key, beop_cd10, display_name,
-           geom IS NOT NULL AS matched
-    FROM building
-    WHERE building_key LIKE '%-apt'
-""")
+inputs = read_address_inputs(Path("data/raw/seoul-apt/2026-12-01"))
+apt = inputs["apartments"]
+buildings = inputs["buildings"]
+oa = inputs["oa"]
 
 apt_by_id = {a["apt_cd"]: a for a in apt}
 
@@ -86,22 +47,12 @@ missing_ids = {
 
 missing_buildings = {
     b["building_key"] for b in buildings
-    if b["matched"] == "f"
+    if not b["matched"]
 }
 
 valid_boundary = {
     a["apt_cd"] for a in apt
-    if a["inside_boundary"] == "t"
-}
-
-_, files = read_snapshot(
-    Path("data/raw/seoul-apt/2026-12-01")
-)
-
-oa = {
-    row["APT_CD"]: row
-    for raw in files.values()
-    for row in json.loads(raw)["OpenAptInfo"]["row"]
+    if a["inside_boundary"]
 }
 
 downloads = Path.home() / "Downloads"
@@ -198,7 +149,7 @@ for apt_id, a in apt_by_id.items():
     if a["status"] == "ok":
         old = (
             a["beop_cd10"].strip()
-            + ("2" if a["san"] == "t" else "1")
+            + ("2" if a["san"] else "1")
             + f'{int(a["main_no"]):04d}'
             + f'{int(a["sub_no"]):04d}'
         )
