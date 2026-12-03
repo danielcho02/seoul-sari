@@ -1,6 +1,8 @@
 """Synthetic regressions for the local apartment coordinate investigation."""
+
 import csv
 import hashlib
+import json
 import subprocess
 import sys
 import tempfile
@@ -40,6 +42,7 @@ class SummaryTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, SCRIPTS / "07_summary.py", self.candidates, self.geometry],
             capture_output=True,
+            check=False,
             text=True,
             encoding="utf-8",
         )
@@ -53,7 +56,9 @@ class SummaryTests(unittest.TestCase):
             "center_inside_boundary": "t",
             "record_spread_m": "0",
             "representative_difference_m": "0",
-            "candidate_sha256": hashlib.sha256(self.candidates.read_bytes()).hexdigest(),
+            "candidate_sha256": hashlib.sha256(
+                self.candidates.read_bytes()
+            ).hexdigest(),
         }
 
     def test_rejects_geometry_from_different_candidate_file_with_same_keys(self):
@@ -79,7 +84,9 @@ class SummaryTests(unittest.TestCase):
 
     def test_first_phase_deduplicates_oa_gis_and_basic_parcels(self):
         self.rows[0].update(existing_match="1", c_base_apt_ids="a")
-        self.rows[1].update(gis_all_count="1", gis_residential_count="1", c_base_apt_ids="a")
+        self.rows[1].update(
+            gis_all_count="1", gis_residential_count="1", c_base_apt_ids="a"
+        )
         self.rows[2].update(c_base_apt_ids="b", cd_filtered_apt_ids="b")
         self.rows[3].update(cd_filtered_apt_ids="c")
         self.rows[4].update(c_base_apt_ids="d|e")
@@ -88,9 +95,68 @@ class SummaryTests(unittest.TestCase):
         result = self.run_summary()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("First phase (existing OA + residential GIS + C base) 3 ", result.stdout)
+        self.assertIn(
+            "First phase (existing OA + residential GIS + C base) 3 ", result.stdout
+        )
+
+
+class InputTests(unittest.TestCase):
+    def test_uses_first_normalized_id_in_production_page_order(self):
+        from datetime import date
+
+        from investigation_inputs import read_oa_snapshot
+        from sari.data.snapshot import write_snapshot
+
+        def page(apt_id, address):
+            return json.dumps(
+                {
+                    "OpenAptInfo": {
+                        "RESULT": {"CODE": "INFO-000"},
+                        "list_total_count": 2,
+                        "row": [{"APT_CD": apt_id, "APT_RDN_ADDR": address}],
+                    }
+                }
+            ).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = write_snapshot(
+                Path(tmp),
+                "seoul-apt",
+                date(2026, 12, 1),
+                {
+                    "page_2.json": page("APT1", "Road 202"),
+                    "page_1.json": page(" APT1 ", "Road 101"),
+                },
+                source_url="fixture",
+                base_date="2026-12-01",
+                row_count=2,
+            )
+            _, keyed = read_oa_snapshot(folder)
+
+        self.assertEqual(list(keyed), ["APT1"])
+        self.assertEqual(keyed["APT1"]["APT_RDN_ADDR"], "Road 101")
+
+    def test_refuses_mixed_oa_and_building_loads(self):
+        from investigation_inputs import LOAD_UNITS, validate_load_units
+
+        units = [
+            {
+                "source": source,
+                "unit": unit,
+                "snapshot": "boundary",
+                "checksum": "new",
+                "row_count": 1,
+            }
+            for source, unit in LOAD_UNITS
+        ]
+        for row in units:
+            if row["source"] == "seoul-apt":
+                row["snapshot"] = "raw/seoul-apt/2026-12-01"
+            if row["source"] == "building":
+                row["snapshot"] = "rent_stats 2025-10-01~2026-09-30; seoul-apt old"
+        with self.assertRaisesRegex(ValueError, "DB load checksums do not match"):
+            validate_load_units(units, Path("data/raw/seoul-apt/2026-12-01"))
 
 
 if __name__ == "__main__":
     unittest.main()
-

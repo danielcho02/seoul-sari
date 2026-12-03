@@ -1,6 +1,8 @@
 """Read-only GIS geometry research; run from backend with a candidate CSV argument."""
 import csv
+import hashlib
 import io
+import json
 import math
 import struct
 import sys
@@ -10,12 +12,21 @@ from pathlib import Path
 from datetime import datetime
 from collections import Counter, defaultdict
 
+from investigation_inputs import LOAD_UNITS_SQL
+
 folder = Path('data/derived/apt-match-investigation')
-source = Path(sys.argv[1]) if len(sys.argv)>1 else sorted(folder.glob('gis-c-d-candidates-*.csv'))[-1]
-with source.open(encoding='utf-8-sig', newline='') as f:
-    candidates = list(csv.DictReader(f))
-assert len(candidates) == 3130
-assert len({r['building_key'] for r in candidates}) == len(candidates)
+if len(sys.argv) != 2:
+    raise SystemExit('Pass the candidate CSV explicitly')
+source = Path(sys.argv[1])
+candidate_bytes = source.read_bytes()
+candidate_sha256 = hashlib.sha256(candidate_bytes).hexdigest()
+with source.with_suffix(".inputs.json").open(encoding="utf-8") as stream:
+    input_metadata = json.load(stream)
+if input_metadata["candidate_sha256"] != candidate_sha256:
+    raise ValueError("Candidate CSV SHA-256 does not match its input metadata")
+candidates = list(csv.DictReader(io.StringIO(candidate_bytes.decode('utf-8-sig'), newline='')))
+if not candidates or len({r['building_key'] for r in candidates}) != len(candidates):
+    raise ValueError('Empty candidates or duplicate building keys')
 targets = {r['building_key'][:19]: r for r in candidates if int(r['gis_all_count'])>0}
 paths = list((Path.home()/'Downloads').rglob('AL_D010_11_20261109.zip'))
 assert len(paths)==1
@@ -101,11 +112,16 @@ print('GIS target PNUs:',len(targets))
 print('Selected shape records:',sum(selected.values()))
 print('Parsed shape records:',sum(parsed.values()))
 print('Shape diagnostics:',dict(diagnostics))
-sql='''COPY (
+if not values:
+    values.append("(NULL::text,NULL::integer,NULL::text)")
+sql = (
+    "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+    f"SELECT jsonb_agg(to_jsonb(u) ORDER BY u.source, u.unit) FROM ({LOAD_UNITS_SQL}) u;\n"
+    + '''COPY (
 WITH raw(pnu, shape_id, wkb) AS (VALUES
 '''+',\n'.join(values)+'''
 ), areas AS MATERIALIZED (
-    SELECT pnu, shape_id, ST_BuildArea(ST_GeomFromWKB(decode(wkb,'hex'),5186)) AS geom FROM raw
+    SELECT pnu, shape_id, ST_BuildArea(ST_GeomFromWKB(decode(wkb,'hex'),5186)) AS geom FROM raw WHERE pnu IS NOT NULL
 ), valid AS MATERIALIZED (
     SELECT pnu,shape_id,geom FROM areas WHERE geom IS NOT NULL AND NOT ST_IsEmpty(geom)
       AND ST_IsValid(geom) AND ST_Area(geom)>0
@@ -136,24 +152,29 @@ SELECT m.pnu,m.valid_records,
     EXISTS(SELECT 1 FROM adm_beop_map bm JOIN adm_dong d USING(adm_cd10)
         WHERE bm.beop_cd10=m.beop_cd10 AND ST_Intersects(d.geom,ST_Transform(m.point,4326))) AS point_inside_boundary
 FROM measured m ORDER BY m.pnu
-) TO STDOUT WITH CSV HEADER;'''
-result=subprocess.run(['docker','exec','-i','-e','PGCLIENTENCODING=UTF8','-e','PGOPTIONS=-c default_transaction_read_only=on','sari-postgis-local','psql','-X','-q','-U','postgres','-d','sari_dev','-v','ON_ERROR_STOP=1','-f','-'],input=sql.encode('utf-8'),capture_output=True)
+) TO STDOUT WITH CSV HEADER;
+COMMIT;'''
+)
+result=subprocess.run(['docker','exec','-i','-e','PGCLIENTENCODING=UTF8','-e','PGOPTIONS=-c default_transaction_read_only=on','sari-postgis-local','psql','-X','-qAt','-U','postgres','-d','sari_dev','-v','ON_ERROR_STOP=1','-f','-'],input=sql.encode('utf-8'),capture_output=True)
 if result.returncode:
     print(result.stderr.decode('utf-8',errors='replace'))
     raise RuntimeError('PostGIS geometry analysis failed')
-reader=csv.DictReader(io.StringIO(result.stdout.decode('utf-8')))
+load_metadata, _, geometry_csv = result.stdout.decode("utf-8").partition("\n")
+if not load_metadata or json.loads(load_metadata) != input_metadata["load_units"]:
+    raise ValueError("DB load metadata changed since the candidate CSV was generated")
+reader = csv.DictReader(io.StringIO(geometry_csv, newline=""))
 geometry_fields=reader.fieldnames
 assert geometry_fields
 measured={r['pnu']:r for r in reader}
 groups=defaultdict(list)
 output=folder/f"gis-geometry-quality-{datetime.now():%Y%m%d-%H%M%S}.csv"
 with output.open('x',encoding='utf-8-sig',newline='') as f:
-    writer=csv.DictWriter(f,fieldnames=['building_key','display_name','group','selected_records','parsed_records',*geometry_fields])
+    writer=csv.DictWriter(f,fieldnames=['building_key','display_name','group','selected_records','parsed_records','candidate_sha256',*geometry_fields])
     writer.writeheader()
     for pnu,target in targets.items():
         residential=int(target['gis_residential_count'])>0
         group='existing_oa' if target['existing_match']=='1' else 'new_residential' if residential else 'new_other_usage'
-        row={'building_key':target['building_key'],'display_name':target['display_name'],'group':group,'selected_records':selected[pnu],'parsed_records':parsed[pnu],'pnu':pnu,**measured.get(pnu,{})}
+        row={'building_key':target['building_key'],'display_name':target['display_name'],'group':group,'selected_records':selected[pnu],'parsed_records':parsed[pnu],'candidate_sha256':candidate_sha256,'pnu':pnu,**measured.get(pnu,{})}
         groups[group].append(row); writer.writerow(row)
 
 def distribution(rows,field):

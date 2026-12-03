@@ -8,7 +8,8 @@ from collections import defaultdict,Counter
 assert len(sys.argv)==2, 'Pass candidate CSV explicitly'
 with Path(sys.argv[1]).open(encoding='utf-8-sig',newline='') as f:
     rows=list(csv.DictReader(f))
-assert len(rows)==3130
+if not rows or len({row['building_key'] for row in rows}) != len(rows):
+    raise ValueError('Empty candidates or duplicate building keys')
 
 def normalize_name(value):
     return re.sub(r'\s+','',unicodedata.normalize('NFKC',value or '')).lower().removesuffix('\uc544\ud30c\ud2b8')

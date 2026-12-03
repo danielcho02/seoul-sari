@@ -1,35 +1,14 @@
 import csv
-import io
+import hashlib
 import json
 import re
-import subprocess
 import struct
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from collections import defaultdict, Counter
 
-from sari.data.snapshot import read_snapshot
-
-
-def query(sql):
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i",
-            "-e", "PGCLIENTENCODING=UTF8",
-            "-e", "PGOPTIONS=-c default_transaction_read_only=on",
-            "sari-postgis-local",
-            "psql", "-X", "-q",
-            "-U", "postgres", "-d", "sari_dev",
-            "-v", "ON_ERROR_STOP=1",
-            "-c", f"COPY ({sql}) TO STDOUT WITH CSV HEADER"
-        ],
-        capture_output=True,
-        check=True
-    )
-    return list(csv.DictReader(
-        io.StringIO(result.stdout.decode("utf-8"))
-    ))
+from investigation_inputs import read_address_inputs
 
 
 def norm(value):
@@ -70,26 +49,10 @@ def make_pnu(beop, mountain, main, sub):
     return f"{beop}{int(mountain)+1}{main:04d}{sub:04d}"
 
 
-apt = query("""
-    SELECT a.apt_cd, a.name, a.sgg_name, a.emd_name,
-           a.beop_cd10, a.san, a.main_no, a.sub_no,
-           a.status,
-           EXISTS (
-               SELECT 1
-               FROM adm_beop_map bm
-               JOIN adm_dong d USING (adm_cd10)
-               WHERE bm.beop_cd10 = a.beop_cd10
-                 AND ST_Intersects(d.geom, a.geom)
-           ) AS inside_boundary
-    FROM apt_complex a
-""")
-
-buildings = query("""
-    SELECT building_key, beop_cd10, display_name,
-           geom IS NOT NULL AS matched
-    FROM building
-    WHERE building_key LIKE '%-apt'
-""")
+inputs = read_address_inputs(Path("data/raw/seoul-apt/2026-12-01"))
+apt = inputs["apartments"]
+buildings = inputs["buildings"]
+oa = inputs["oa"]
 
 apt_by_id = {a["apt_cd"]: a for a in apt}
 
@@ -97,24 +60,14 @@ eligible = {
     a["apt_cd"]
     for a in apt
     if a["status"] in ("ok", "no_jibun")
-    and a["inside_boundary"] == "t"
+    and a["inside_boundary"]
     and a["beop_cd10"]
 }
 
-missing = {b["building_key"][:19] for b in buildings if b["matched"] == "f"}
-existing = {b["building_key"][:19] for b in buildings if b["matched"] == "t"}
+missing = {b["building_key"][:19] for b in buildings if not b["matched"]}
+existing = {b["building_key"][:19] for b in buildings if b["matched"]}
 targets = existing | missing
 assert len(targets) == len(buildings)
-
-_, files = read_snapshot(
-    Path("data/raw/seoul-apt/2026-12-01")
-)
-
-oa = {
-    row["APT_CD"]: row
-    for raw in files.values()
-    for row in json.loads(raw)["OpenAptInfo"]["row"]
-}
 
 downloads = Path.home() / "Downloads"
 
@@ -397,4 +350,16 @@ with output.open('x',encoding='utf-8-sig',newline='') as f:
         p=b['building_key'][:19]
         evidence=[{'apt_id':aid,'original_pnu':original,'address':address} for aid in sorted(d_map.get(p,set())) for original,address in sorted(d_evidence.get((aid,p),set()))]
         writer.writerow([b['building_key'],b['display_name'],int(p in existing),gis_all[p],gis_res[p],'|'.join(sorted(gis_usage[p])),'|'.join(sorted(c_base_map.get(p,set()))),'|'.join(sorted(c_map.get(p,set()))),'|'.join(sorted(d_map.get(p,set()))),'|'.join(sorted(cd_map.get(p,set()))),json.dumps(evidence,ensure_ascii=False)])
+provenance = output.with_suffix(".inputs.json")
+with provenance.open("x", encoding="utf-8") as stream:
+    json.dump(
+        {
+            "candidate_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "load_units": inputs["load_units"],
+            "oa_manifest_files": inputs["oa_manifest_files"],
+        },
+        stream, ensure_ascii=False, indent=2,
+    )
+    stream.write("\n")
+print("DB and OA input metadata:", provenance)
 print('Candidate CSV:',output)
