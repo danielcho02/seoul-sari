@@ -389,6 +389,10 @@ manifest를 재처리해 범위 검증 결과를 기록한다. 범위가 확인�
 이미 적재된 후보 전환율은 LoadFunction의 내부 명령
 `publish_rone_rates`로 운영에 반영할 수 있다.
 승인된 원천과 요청 원천이 일치해야 실행된다.
+9장의 LoadFunction 호출 예시에서 페이로드를
+`{"action":"publish_rone_rates","source":"rone-a_2024_00160"}`으로 바꾼다.
+대상 스택의 `ApprovedRoneSource`와 일치하는지 먼저 확인한다.
+호출 응답에 `FunctionError`가 없고 본문의 `status`가 `published`인지 확인한다.
 
 수집 실패 시 기존 운영 전환율을 유지한다.
 전환율의 기준월 및 오래된 값 사용 여부는 기존 API meta 정책을 따른다.
@@ -429,6 +433,22 @@ EventBridge 규칙(SAM Type: Schedule)을 사용한다.
 | R-ONE | 매월 1일 06:30 | `cron(30 21 L * ? *)` | EnableRoneSchedule |
 
 두 일정 모두 기본 비활성화 상태다.
+
+### 수동 수집
+
+일정을 활성화하기 전에 대상 스택 출력의 `CollectFunctionName`과 리전을
+`COLLECT_FN`, `REGION`에 설정한다. Git Bash에서 아래 명령으로 수집 Lambda를
+직접 호출한다. R-ONE을 수집하려면 페이로드의 `source`를 `rone`으로 바꾼다.
+
+```bash
+aws lambda invoke --region "${REGION:?리전을 설정하세요}" \
+  --function-name "${COLLECT_FN:?대상 스택의 CollectFunctionName을 설정하세요}" \
+  --cli-read-timeout 930 --cli-binary-format raw-in-base64-out \
+  --payload '{"source":"seoul-rent"}' collect-result.json
+```
+
+호출 응답에 `FunctionError`가 없고 결과 파일의 `status`가 `collected`인지
+확인한다. `manifest_key`의 적재 완료를 5장의 CloudWatch 로그에서 확인한다.
 
 ### 서울 전월세 수집
 
@@ -501,8 +521,22 @@ manifest가 발행되기 전에 일부 PUT이 실패하면 같은 날 다시 수
 CollectErrorsAlarm, LoadErrorsAlarm 및 LoadDlq를 확인한다.
 
 manifest가 이미 존재하면 재수집으로는 적재 이벤트가 다시 발생하지 않는다.
-적재 실패 시 5장의 절차대로 S3에 게시된 manifest의 동일한 바이트를
-다시 올려 재처리한다. 로컬 manifest로 대체하면 원본 키가 달라질 수 있다.
+적재 실패 원인을 해결한 뒤 대상 스택의 `BUCKET`, `REGION`을 설정하고,
+반환된 `manifest_key`를 입력해 S3에 게시된 manifest의 동일한 바이트를
+다시 올린다. 로컬 manifest로 대체하면 원본 키가 달라질 수 있다.
+
+```bash
+(
+  set -euo pipefail
+  : "${BUCKET:?대상 스택의 DataBucketName을 설정하세요}" "${REGION:?리전을 설정하세요}"
+  read -r -p '게시된 manifest_key: ' MANIFEST_KEY
+  [[ "$MANIFEST_KEY" == raw/*/manifest.json ]] || exit 1
+  tmp_manifest=$(mktemp)
+  trap 'rm -f -- "$tmp_manifest"' EXIT
+  aws s3 cp --region "$REGION" "s3://$BUCKET/$MANIFEST_KEY" "$tmp_manifest"
+  aws s3 cp --region "$REGION" "$tmp_manifest" "s3://$BUCKET/$MANIFEST_KEY"
+)
+```
 
 ### 초기 실행 설정
 
@@ -520,7 +554,7 @@ manifest가 이미 존재하면 재수집으로는 적재 이벤트가 다시 �
 - 서울시 API HTTPS 연결: 미검증
 - 서울 전월세 Lambda 자동 수집: 미검증
 - R-ONE Lambda 자동 수집: 미검증
-- S3 조건부 쓰기 권한 및 SDK 지원: 미검증
+- AWS S3 조건부 쓰기 및 권한: 미검증
 - 월간 자동 수집 전체 실행시간: 미측정
 
 검증 및 승인 전까지 두 자동 수집 스케줄을 비활성화한다.
