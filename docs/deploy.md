@@ -291,7 +291,7 @@ SNAP=raw/seoul-rent/2026-10-19      # data/ 아래 스냅샷 폴더
 BUCKET=<DataBucketName>
 aws s3 cp --recursive "data/$SNAP" "s3://$BUCKET/$SNAP" --exclude manifest.json
 aws s3 cp "data/$SNAP/manifest.json" "s3://$BUCKET/$SNAP/manifest.json"
-aws logs tail /aws/lambda/<LoadFunctionName> --follow
+MSYS2_ARG_CONV_EXCL='/aws/lambda/' aws logs tail "/aws/lambda/<LoadFunctionName>" --follow
 ```
 
 - 로그에 `받음: 파일 N개, …바이트, manifest 행 N` → 적재기 결과(행 수·교체·보류 단위) → `적재 끝`이 차례로 남는다.
