@@ -1,15 +1,15 @@
 """Direct address evidence for the 521 pre-geometry unresolved candidates."""
-import csv
 import re
 import sys
 import unicodedata
 from pathlib import Path
 from collections import defaultdict,Counter
-assert len(sys.argv)==2, 'Pass candidate CSV explicitly'
-with Path(sys.argv[1]).open(encoding='utf-8-sig',newline='') as f:
-    rows=list(csv.DictReader(f))
-if not rows or len({row['building_key'] for row in rows}) != len(rows):
-    raise ValueError('Empty candidates or duplicate building keys')
+from investigation_inputs import hashed_address_text, load_candidate_rows
+
+if len(sys.argv) != 2:
+    raise SystemExit("Pass the candidate CSV explicitly")
+rows, inputs, _ = load_candidate_rows(Path(sys.argv[1]))
+hashes = inputs["address_sources_sha256"]
 
 def normalize_name(value):
     return re.sub(r'\s+','',unicodedata.normalize('NFKC',value or '')).lower().removesuffix('\uc544\ud30c\ud2b8')
@@ -29,22 +29,20 @@ for r in rows:
         continue
     groups['gis_other' if int(r['gis_all_count'])>0 else 'unmatched'].append(r)
 targets={r['building_key'][:19] for group in groups.values() for r in group}
-print('Target buildings:',len(targets))
 usage=Counter()
 for r in groups['gis_other']:
     codes=usage_codes(r['gis_usage_codes'])
     usage['unknown_only' if codes=={''} else 'unknown_and_other' if '' in codes else 'known_other_only']+=1
-print('Corrected GIS usage:',dict(usage))
 source=Path.home()/'Downloads'/'202610_\uac74\ubb3cDB_\uc804\uccb4\ubd84'
 direct,related,road_records=defaultdict(list),defaultdict(set),defaultdict(list)
-with (source/'jibun_seoul.txt').open(encoding='cp949') as f:
+with hashed_address_text(source / "jibun_seoul.txt", expected_digest=hashes["jibun_seoul.txt"]) as (f, _):
     for line in f:
         r=line.rstrip('\r\n').split('|'); assert len(r)==14
         pnu=make_pnu(r)
         if pnu in targets and r[9]=='0':
             related[pnu].add((r[8],r[9],int(r[10]),int(r[11])))
 related_keys={key for keys in related.values() for key in keys}
-with (source/'build_seoul.txt').open(encoding='cp949') as f:
+with hashed_address_text(source / "build_seoul.txt", expected_digest=hashes["build_seoul.txt"]) as (f, _):
     for line in f:
         r=line.rstrip('\r\n').split('|'); assert len(r)==31
         if r[10]!='0': continue
@@ -53,6 +51,8 @@ with (source/'build_seoul.txt').open(encoding='cp949') as f:
         record={'names':{normalize_name(r[13]),normalize_name(r[25])}-{''},'residential':r[26]=='1'}
         if pnu in targets: direct[pnu].append(record)
         if key in related_keys: road_records[key].append(record)
+print('Target buildings:',len(targets))
+print('Corrected GIS usage:',dict(usage))
 for label,group in groups.items():
     result=Counter()
     for r in group:

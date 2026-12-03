@@ -22,7 +22,7 @@ def summarize(candidate_path, geometry_path, legacy_unverified):
     candidate_bytes = candidate_path.read_bytes()
     candidate_fields, candidates = read_csv(candidate_bytes)
     geometry_bytes = geometry_path.read_bytes()
-    _, geometry_rows = read_csv(geometry_bytes)
+    geometry_fields, geometry_rows = read_csv(geometry_bytes)
     metadata_path = geometry_path.with_suffix(".inputs.json")
     linked = metadata_path.exists()
     if linked:
@@ -31,7 +31,11 @@ def summarize(candidate_path, geometry_path, legacy_unverified):
             raise ValueError("Candidate CSV SHA-256 mismatch")
         if metadata["geometry_sha256"] != hashlib.sha256(geometry_bytes).hexdigest():
             raise ValueError("Geometry CSV SHA-256 mismatch")
-    elif not legacy_unverified or "inputs_sha256" in candidate_fields:
+    elif (
+        not legacy_unverified
+        or "inputs_sha256" in candidate_fields
+        or "candidate_sha256" in geometry_fields
+    ):
         raise ValueError("Geometry input metadata is missing")
 
     candidate_keys = {row["building_key"] for row in candidates}

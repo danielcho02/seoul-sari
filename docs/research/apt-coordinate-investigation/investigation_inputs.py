@@ -1,8 +1,11 @@
 """Read the same OA records and database snapshot metadata for both address experiments."""
 
+import csv
 import hashlib
+import io
 import json
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 from sari.data.adm_dong import BASE_DATE
@@ -62,10 +65,37 @@ def metadata_sha256(metadata):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def gis_zip_sha256(file):
+def file_sha256(file):
     digest = hashlib.file_digest(file, "sha256").hexdigest()
     file.seek(0)
     return digest
+
+
+@contextmanager
+def hashed_address_text(path, *, newline=None, expected_digest=None):
+    with path.open("rb") as raw:
+        digest = file_sha256(raw)
+        if expected_digest is not None and digest != expected_digest:
+            raise ValueError(
+                f"Address source changed since the candidate CSV was generated: {path.name}"
+            )
+        with io.TextIOWrapper(raw, encoding="cp949", newline=newline) as stream:
+            yield stream, digest
+
+
+def load_candidate_rows(path):
+    contents = path.read_bytes()
+    digest = hashlib.sha256(contents).hexdigest()
+    metadata = json.loads(path.with_suffix(".inputs.json").read_text(encoding="utf-8"))
+    if metadata["candidate_sha256"] != digest:
+        raise ValueError("Candidate CSV SHA-256 does not match its input metadata")
+    rows = list(csv.DictReader(io.StringIO(contents.decode("utf-8-sig"), newline="")))
+    if not rows or len({row["building_key"] for row in rows}) != len(rows):
+        raise ValueError("Empty candidates or duplicate building keys")
+    inputs = metadata["inputs"]
+    if {row["inputs_sha256"] for row in rows} != {metadata_sha256(inputs)}:
+        raise ValueError("Candidate inputs do not match the provenance JSON")
+    return rows, inputs, digest
 
 
 def read_oa_snapshot(folder):
