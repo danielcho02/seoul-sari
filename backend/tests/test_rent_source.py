@@ -8,6 +8,8 @@ import pytest
 from sari.data.rent import iter_month_pages
 from sari.data.rent_clean import API_KEY
 from sari.data.rent_source import (
+    MissingContractMonthsError,
+    inspect_snapshot,
     iter_complete_months,
     iter_requested_months,
     parse_api_page,
@@ -41,16 +43,45 @@ def make_snapshot(
     pages: dict[str, bytes],
     row_count: int,
     source: str = SOURCE,
+    collected: date = date(2026, 11, 23),
 ):
     return write_snapshot(
         root=tmp_path,
         source=source,
-        collected=date(2026, 11, 23),
+        collected=collected,
         files=pages,
         source_url="https://data.seoul.go.kr/",
-        base_date="2026-11-23",
+        base_date=collected.isoformat(),
         row_count=row_count,
     )
+
+
+@pytest.mark.parametrize("has_latest", [True, False])
+def test_inspect_monthly_snapshot_requires_and_reports_all_requested_months(
+    tmp_path, capsys, has_latest
+):
+    days = (["20261120"] if has_latest else []) + ["20261015", "20260915", "20260831"]
+    folder = make_snapshot(
+        tmp_path,
+        {"page_000001.json": make_page(days, len(days))},
+        len(days),
+        source="seoul-rent-backfill-2026-09-2026-11",
+        collected=date(2026, 12, 1),
+    )
+    path = folder / "manifest.json"
+    manifest = read_manifest(folder) | {"collection_mode": "monthly_refresh"}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    if not has_latest:
+        with pytest.raises(MissingContractMonthsError, match="2026-11"):
+            inspect_snapshot(folder)
+        assert "원본 스냅샷 검증: 통과" not in capsys.readouterr().out
+        return
+
+    inspect_snapshot(folder)
+    output = capsys.readouterr().out
+    assert all(f"{month}: 원본 1건" in output for month in ("2026-11", "2026-10", "2026-09"))
+    assert "완료된 계약월: 3" in output
 
 
 def test_request_only_old_month(tmp_path):

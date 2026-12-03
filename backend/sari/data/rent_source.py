@@ -239,8 +239,14 @@ def inspect_snapshot(folder: Path) -> None:
     manifest = read_manifest(folder)
     results = []
 
+    if manifest.get("collection_mode") == "monthly_refresh":
+        start_month, end_month = recent_closed_months(date.fromisoformat(manifest["collected"]))
+        months = iter_requested_months(folder, manifest, start_month, end_month)
+    else:
+        months = iter_complete_months(folder, manifest)
+
     # 전체 원본을 읽고 검증한 뒤 결과를 출력한다.
-    for month, rows in iter_complete_months(folder, manifest):
+    for month, rows in months:
         start = date.fromisoformat(f"{month}-01")
         end = date(
             start.year,
