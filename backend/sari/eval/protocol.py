@@ -87,13 +87,14 @@ COMMUTE_RANGE = (10, 120)
 # 보조표: 엔진·월세 순·통근 순 상위 몇 개를 견주나(개발 검증용)
 TOP_N = 5
 
-# ── 팀이 첫 실행 전에 정할 값(TODO, 계획서 "실행 전 확인" 목록) ─────────────
-RONE_RATE_PCT: dict[str, float] | None = None  # TODO(팀): R-ONE 서울 전월세전환율(%), 면적 구간별
-RONE_RATE_MONTH: str | None = None  # TODO(팀): 위 전환율의 기준월 YYYY-MM
+# ── 사전 등록 값(계획서의 실행 전 확인 목록) ──────────────────
+# R-ONE 서울 연립·다세대 A_2024_00160. 모든 지원 유형에 공통 적용하고 le33에는 le30을 쓴다.
+RONE_RATE_PCT: dict[str, float] | None = {"le33": 4.63, "33to60": 4.56, "gt60": 4.55}
+RONE_RATE_MONTH: str | None = "2026-09"
 BOK_BASE_RATE_PCT: float | None = 3.25  # 한국은행 2026-11-26 변경, 2026-12-01 조회(%)
-MAX_COMMUTE_CHOICES: tuple[int, ...] | None = None  # TODO(팀): 페르소나 최대 통근(분) 후보
+MAX_COMMUTE_CHOICES: tuple[int, ...] | None = (40, 45, 50)
 HELDOUT_SEED_SHA256: str | None = "bd3f1d4f91916cdbdc036526fdbc6a0a9fe2379a8441bbbfe47744bf875183a5"
-KPI1_MARGIN_MAN: float | None = None  # TODO(팀): X1, KPI 1 허용 폭(만원/월)
+KPI1_MARGIN_MAN: float | None = 3.0  # X1, KPI 1 허용 폭(만원/월)
 
 
 @dataclass(frozen=True)
