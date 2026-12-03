@@ -441,6 +441,7 @@ describe('results interaction', () => {
   it.each([
     { as_of: '2026-09', rate_pct: 4.63, stale: false },
     { as_of: '2026-09', rate_pct: 4.63, stale: true },
+      { as_of: '2026-08', rate_pct: 5.5, stale: true },
     { as_of: null, rate_pct: null, stale: true },
   ])('describes the live conversion rate from API metadata (%j)', async (rate) => {
     const recommend: RecommendAreas = async (req) => {
@@ -461,7 +462,8 @@ describe('results interaction', () => {
       expect(guide).toHaveTextContent('전월세전환율 자료가 없습니다.')
       expect(guide).not.toHaveTextContent('A_2024_00160')
     } else {
-      expect(guide).toHaveTextContent('2026-09 기준 4.63%')
+        expect(guide).toHaveTextContent(`현재 응답: ${rate.as_of} 기준 ${rate.rate_pct}%`)
+        expect(guide).toHaveTextContent('적용 기준은')
       expect(guide).toHaveTextContent('연립·다세대(A_2024_00160)')
       expect(guide).toHaveTextContent('모든 주거유형의 공통 대리값')
       expect(guide).toHaveTextContent('33㎡ 이하에는 원천 통계의 30㎡ 이하 요율')
