@@ -237,7 +237,7 @@ def test_engine_arm_equals_the_api_top_result(simulated, seeded_dsn, monkeypatch
         app.dependency_overrides.clear()
 
 
-def test_empty_recommendation_is_a_failure_in_the_denominator(seeded_dsn, world):
+def test_empty_recommendation_is_a_failure_in_the_denominator(seeded_dsn, world, tmp_path):
     broke = Persona("tuning-900", "SNU", "서울대입구", 37.4812, 126.9527, 0, 1, 30, "le33")
     with psycopg.connect(seeded_dsn) as conn:
         [result] = run.evaluate(conn, world, [broke], SETTINGS)
@@ -246,6 +246,19 @@ def test_empty_recommendation_is_a_failure_in_the_denominator(seeded_dsn, world)
     summary = summarize([result], SETTINGS)
     assert summary["engine_empty"] == 1
     assert summary["rone"]["all"]["dominance"] == {"n": 1, "mean": 0.0, "ci": [0.0, 0.0]}
+
+    hashes = {
+        "graph_sha256": "1" * 64,
+        "dong_walk_sha256": "2" * 64,
+        "db_snapshot_sha256": "3" * 64,
+    }
+    summary["data"] = hashes
+    out = tmp_path / "empty"
+    run.write_results(out, [broke], [result], summary)
+    with (out / "outcomes.csv").open(encoding="utf-8-sig", newline="") as f:
+        engine = next(row for row in csv.DictReader(f) if row["arm"] == "engine")
+    assert engine["empty"] == "1" and engine["adm_cd10"] == ""
+    assert {key: engine[key] for key in hashes} == hashes
 
 
 def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
@@ -389,10 +402,40 @@ def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
 
     monkeypatch.setattr(run, "evaluate", replace_inputs)
     out = cli / "tuning-1"
-    assert run.main(["--split", "tuning", "--seed", "1", "--out", str(out)]) == 0
+    db_hash = "3" * 64
+    args = [
+        "--split", "tuning", "--seed", "1", "--out", str(out), "--db-snapshot-sha256", db_hash,
+    ]  # fmt: skip
+    assert run.main(args) == 0
     data = json.loads((out / "summary.json").read_text(encoding="utf-8"))["data"]
     assert data["graph_sha256"] == graph_hash != file_sha256(graph)
     assert data["dong_walk_sha256"] == walk_hash != file_sha256(walk)
+    assert data["db_snapshot_sha256"] == db_hash
+
+    expected = {
+        "graph_sha256": graph_hash,
+        "dong_walk_sha256": walk_hash,
+        "db_snapshot_sha256": db_hash,
+    }
+    for filename in ("personas.csv", "outcomes.csv"):
+        with (out / filename).open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert rows
+        assert all({key: row[key] for key in expected} == expected for row in rows)
+
+
+@pytest.mark.parametrize("db_hash", ["", "a" * 63, "A" * 64, "x" * 64])
+def test_cli_refuses_an_invalid_db_snapshot_hash(db_hash, tmp_path, capsys):
+    out = tmp_path / "invalid"
+    args = [
+        "--split", "tuning", "--seed", "1", "--out", str(out), "--db-snapshot-sha256", db_hash,
+    ]  # fmt: skip
+
+    with pytest.raises(SystemExit) as err:
+        run.main(args)
+    assert err.value.code == 2
+    assert "--db-snapshot-sha256는 소문자 16진수 SHA-256(64자)" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_cli_uses_the_legacy_commute_pair_with_no_paths_configured(cli, monkeypatch):
@@ -503,12 +546,13 @@ def test_completed_run_can_be_reproduced_without_creating_a_second_log_entry(cli
     first = cli / "first"
     copy = cli / "repeat"
     log = cli / "heldout-runs.tsv"
-    assert run.main(_heldout_args(first)) == 0
+    db_snapshot = ["--db-snapshot-sha256", "3" * 64]
+    assert run.main([*_heldout_args(first), *db_snapshot]) == 0
     original = log.read_bytes()
 
     with pytest.raises(SystemExit, match="시드와 커밋이 없다"):
-        run.main([*_heldout_args(copy), "--reproduce-from", str(cli / "missing.tsv")])
-    assert run.main([*_heldout_args(copy), "--reproduce-from", str(log)]) == 0
+        run.main([*_heldout_args(copy), *db_snapshot, "--reproduce-from", str(cli / "missing.tsv")])
+    assert run.main([*_heldout_args(copy), *db_snapshot, "--reproduce-from", str(log)]) == 0
     assert log.read_bytes() == original
     assert {p.name: p.read_bytes() for p in first.iterdir()} == {
         p.name: p.read_bytes() for p in copy.iterdir()

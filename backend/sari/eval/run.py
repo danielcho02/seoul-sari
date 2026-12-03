@@ -63,6 +63,7 @@ _CODE_DIR = Path(__file__).resolve().parent
 # 검증용 실행 기록(추가만 한다). 저장소에 커밋해 다른 폴더·클론에서 다시 돌리는 것도 막는다.
 HELDOUT_LOG = _CODE_DIR.parents[2] / "docs" / "eval" / "heldout-runs.tsv"
 RESULT_FILES = ("personas.csv", "outcomes.csv", "summary.json")
+_SNAPSHOT_COLUMNS = ("graph_sha256", "dong_walk_sha256", "db_snapshot_sha256")
 
 # 역마다 가장 가까운 행정동(폴리곤 안이면 거리 0)과 그 폴리곤 안에 있는지.
 _STATION_DONG = """
@@ -283,9 +284,17 @@ def write_results(
 
     임시 폴더에 모두 쓴 뒤 새 출력 폴더를 확보한다. 완료를 나타내는 summary.json은 마지막에 옮긴다.
     """
+    data = summary.get("data", {})
+    snapshot = {key: data.get(key) for key in _SNAPSHOT_COLUMNS}
     files = {
-        "personas.csv": _csv_text([f.name for f in fields(Persona)], [asdict(p) for p in personas]),
-        "outcomes.csv": _csv_text(_OUTCOME_COLUMNS, _outcome_rows(results)),
+        "personas.csv": _csv_text(
+            [*(f.name for f in fields(Persona)), *_SNAPSHOT_COLUMNS],
+            (asdict(p) | snapshot for p in personas),
+        ),
+        "outcomes.csv": _csv_text(
+            [*_OUTCOME_COLUMNS, *_SNAPSHOT_COLUMNS],
+            (row | snapshot for row in _outcome_rows(results)),
+        ),
         "summary.json": _json_text(summary),
     }
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -409,10 +418,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commit", help="기준 검증용 작업 트리의 전체 커밋 SHA")
+    parser.add_argument(
+        "--db-snapshot-sha256", help="복원에 사용한 DB 덤프의 SHA-256(실행자가 확인한 값)"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--record-only", action="store_true", help="기준 검증의 완료 기록만 복구")
     mode.add_argument("--reproduce-from", type=Path, help="이미 완료한 기준 검증의 TSV")
     args = parser.parse_args(argv)
+    if args.db_snapshot_sha256 is not None and not re.fullmatch(
+        "[0-9a-f]{64}", args.db_snapshot_sha256
+    ):
+        parser.error("--db-snapshot-sha256는 소문자 16진수 SHA-256(64자)이어야 한다")
 
     heldout = args.split == "heldout"
     digest = seed_digest(args.seed)
@@ -476,6 +492,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "graph_sha256": hashlib.sha256(graph_bytes).hexdigest(),
             "dong_walk_sha256": hashlib.sha256(walk_bytes).hexdigest(),
         }
+    if args.db_snapshot_sha256 is not None:
+        data["db_snapshot_sha256"] = args.db_snapshot_sha256
     summary = summarize(results, s) | {"data": data}
     summary["settings"] |= {"split": args.split, "seed": args.seed, "git_sha": sha}
     if heldout and git_sha() != sha:

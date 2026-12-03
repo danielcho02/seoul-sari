@@ -90,9 +90,9 @@ TOP_N = 5
 # ── 팀이 첫 실행 전에 정할 값(TODO, 계획서 "실행 전 확인" 목록) ─────────────
 RONE_RATE_PCT: dict[str, float] | None = None  # TODO(팀): R-ONE 서울 전월세전환율(%), 면적 구간별
 RONE_RATE_MONTH: str | None = None  # TODO(팀): 위 전환율의 기준월 YYYY-MM
-BOK_BASE_RATE_PCT: float | None = None  # TODO(팀): 실행 기준일의 한국은행 기준금리(%)
+BOK_BASE_RATE_PCT: float | None = 3.25  # 한국은행 2026-11-26 변경, 2026-12-01 조회(%)
 MAX_COMMUTE_CHOICES: tuple[int, ...] | None = None  # TODO(팀): 페르소나 최대 통근(분) 후보
-HELDOUT_SEED_SHA256: str | None = None  # TODO: 검증용 시드의 SHA-256(시드는 비공개)
+HELDOUT_SEED_SHA256: str | None = "bd3f1d4f91916cdbdc036526fdbc6a0a9fe2379a8441bbbfe47744bf875183a5"
 KPI1_MARGIN_MAN: float | None = None  # TODO(팀): X1, KPI 1 허용 폭(만원/월)
 
 
