@@ -1,16 +1,18 @@
 """수집 Lambda의 출처 분기와 S3 스냅샷 발행 테스트."""
 
 import io
+import json
 import socket
 import urllib.request
 from datetime import date
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import ClientError
 
-from sari.data.snapshot import write_snapshot
-from sari.jobs import collect_handler
+from sari.data.snapshot import read_manifest, read_snapshot, s3_file_name, write_snapshot
+from sari.jobs import collect_handler, load_handler
 from sari.jobs.collect_handler import handler
 
 EVENT = {"source": "seoul-rent"}
@@ -47,6 +49,10 @@ class FakeS3:
             "Body": io.BytesIO(self.objects[Key]),
         }
 
+    def download_file(self, Bucket, Key, Filename):
+        assert Bucket == BUCKET
+        Path(Filename).write_bytes(self.objects[Key])
+
 
 @pytest.fixture
 def no_network(monkeypatch):
@@ -81,13 +87,13 @@ def test_without_key_calls_nothing(monkeypatch, no_network, key):
     }
 
 
-def _snapshot(root, source, collected):
+def _snapshot(root, source, collected, *, first=b'{"page": 1}'):
     return write_snapshot(
         root,
         source,
         collected,
         {
-            "page_0001.json": b'{"page": 1}',
+            "page_0001.json": first,
             "page_0002.json": b'{"page": 2}',
         },
         source_url="https://example.test",
@@ -108,10 +114,10 @@ def test_upload_manifest_last(tmp_path):
     key = collect_handler.upload_snapshot(s3, BUCKET, folder)
 
     prefix = "raw/seoul-rent/2026-12-01"
+    files = read_manifest(folder)["files"]
 
     assert s3.uploaded == [
-        f"{prefix}/page_0001.json",
-        f"{prefix}/page_0002.json",
+        *(f"{prefix}/{s3_file_name(name, digest)}" for name, digest in sorted(files.items())),
         f"{prefix}/manifest.json",
     ]
 
@@ -147,7 +153,8 @@ def test_upload_rejects_conflicting_object(tmp_path):
 
     s3 = FakeS3()
 
-    key = "raw/seoul-rent/2026-12-01/page_0001.json"
+    name = "page_0001.json"
+    key = f"raw/seoul-rent/2026-12-01/{s3_file_name(name, read_manifest(folder)['files'][name])}"
 
     s3.objects[key] = b"different"
 
@@ -155,6 +162,63 @@ def test_upload_rejects_conflicting_object(tmp_path):
         collect_handler.upload_snapshot(s3, BUCKET, folder)
 
     assert s3.objects == {key: b"different"}
+
+
+def test_changed_retry_publishes_after_partial_upload_and_preserves_published_snapshot(
+    tmp_path, monkeypatch
+):
+    source = "seoul-rent"
+    collected = date(2026, 12, 1)
+    first = _snapshot(tmp_path / "first", source, collected)
+    changed = _snapshot(tmp_path / "changed", source, collected, first=b'{"page": 1, "new": true}')
+    s3 = FakeS3()
+    put = s3.put_object
+
+    def fail_second_put(**kwargs):
+        if kwargs["Key"].endswith("page_0002.json"):
+            raise OSError("upload interrupted")
+        put(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(s3, "put_object", fail_second_put)
+        with pytest.raises(OSError, match="upload interrupted"):
+            collect_handler.upload_snapshot(s3, BUCKET, first)
+
+    assert len(s3.objects) == 1
+    assert not any(key.endswith("manifest.json") for key in s3.objects)
+    key = collect_handler.upload_snapshot(s3, BUCKET, changed)
+    assert s3.uploaded[-1] == key
+    before = dict(s3.objects)
+    with pytest.raises(ValueError, match="내용이 다른.*manifest.json"):
+        collect_handler.upload_snapshot(s3, BUCKET, first)
+    assert s3.objects == before
+
+    downloaded = tmp_path / "downloaded"
+    prefix = key.rsplit("/", 1)[0]
+    load_handler._download(s3, BUCKET, prefix, downloaded, source, collected.isoformat())
+    manifest, files = read_snapshot(downloaded)
+    assert manifest["s3_file_layout"] == "sha256"
+    assert files == read_snapshot(changed)[1]
+
+    copied = tmp_path / "copied"
+    copied.mkdir()
+    for object_key, data in s3.objects.items():
+        (copied / Path(object_key).name).write_bytes(data)
+    assert read_snapshot(copied) == (manifest, files)
+
+
+def test_local_cli_publishes_monthly_manifest_last(tmp_path, monkeypatch, capsys):
+    folder = _snapshot(tmp_path, "seoul-rent-backfill-2026-09-2026-11", date(2026, 12, 1))
+    manifest = read_manifest(folder) | {"collection_mode": "monthly_refresh"}
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    s3 = FakeS3()
+    monkeypatch.setattr(collect_handler.boto3, "client", lambda service: s3)
+
+    collect_handler.main(["--bucket", BUCKET, str(folder)])
+
+    key = capsys.readouterr().out.strip()
+    assert key == s3.uploaded[-1]
+    assert json.loads(s3.objects[key])["collection_mode"] == "monthly_refresh"
 
 
 def test_upload_rejects_bad_checksum(tmp_path):

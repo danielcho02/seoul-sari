@@ -331,16 +331,9 @@ aws logs tail /aws/lambda/<LoadFunctionName> --follow
 월간 갱신은 API 첫 페이지부터 확인한 종료된 최신 계약월을 허용하지만,
 과거 방향의 계약월 경계와 전체 페이지 재조회 검사는 유지한다.
 
-`collection_mode=monthly_refresh`인 스냅샷은 월간 갱신용이다.
-수집일 기준 직전 3개 계약월을 다시 수집하고, 계약 데이터 교체와
-시세 통계 갱신을 하나의 트랜잭션에서 수행한다.
-
-계약월 검증, 행 수 급감 검사 또는 시세 통계 갱신에 실패하면
-월간 갱신 트랜잭션 전체를 롤백한다.
-
-일반 백필의 수집 경계 및 두 번째 조회 검사는 유지한다.
-월간 갱신은 API 첫 페이지부터 확인한 종료된 최신 계약월을 허용하지만,
-과거 방향의 계약월 경계와 전체 페이지 재조회 검사는 유지한다.
+월간 스냅샷을 늦게 재처리하면 더 최근 수집본이 있는 계약월을 건너뛴다.
+유효한 계약월 보정은 같은 트랜잭션의 통계에 반영하며, 기존 운영 통계 종료일을
+하한으로 삼는다.
 
 백필 적재 및 검증 순서:
 
@@ -453,10 +446,26 @@ EventBridge 규칙(SAM Type: Schedule)을 사용한다.
 4. 수동 호출로 수집부터 적재까지 정상 실행 확인.
 5. 실행시간, 메모리, 임시 저장공간 및 호출 한도 확인.
 
-HTTPS 연결에 실패하면 기존 HTTP 예외 정책을 변경하지 않는다.
-관리 PC의 로컬 수집 및 S3 업로드 대체 경로를 사용한다.
+HTTPS를 쓸 수 없으면 5장의 HTTP 예외 조건을 충족하는 국내 관리 PC에서
+월간 스냅샷을 만든다. 저장소의 `backend/`에서 아래 Git Bash 명령을 실행한다.
+`SEOUL_OPEN_API_KEY`를 먼저 설정하고, `BUCKET`과 `REGION`에는 적재 대상
+스택의 `DataBucketName` 출력과 리전을 지정한다.
 
-SARI_ALLOW_INSECURE_SEOUL_API를 Lambda 환경변수에 저장하지 않는다.
+```bash
+(
+  set -euo pipefail
+  : "${BUCKET:?대상 스택의 DataBucketName을 설정하세요}" "${REGION:?리전을 설정하세요}"
+  SARI_ALLOW_INSECURE_SEOUL_API=1 uv run --locked python -m sari.data.rent_backfill --monthly --root data
+  read -r -p '수집 결과에 표시된 스냅샷 경로: ' SNAPSHOT
+  AWS_DEFAULT_REGION="$REGION" uv run --locked python -m sari.jobs.collect_handler --bucket "$BUCKET" "$SNAPSHOT"
+)
+```
+
+발행 명령은 원본을 먼저 올리고 월간 모드가 기록된 manifest를 마지막에
+올린다. 5장의 적재 로그와 9장의 계약월 검증·추천 API에서 계약 및 시세
+통계 갱신을 확인한다. 업로드 중 끊겼다면 수집부터 다시 시작할 필요 없이
+같은 로컬 스냅샷으로 발행 명령만 다시 실행한다.
+`EnableSchedules`는 비활성으로 유지하고, HTTP 허용값은 위 로컬 수집 명령에만 준다.
 
 ### R-ONE 전월세전환율 수집
 
@@ -478,15 +487,22 @@ SARI_ALLOW_INSECURE_SEOUL_API를 Lambda 환경변수에 저장하지 않는다.
 원본의 SHA-256을 검증한 뒤 원본 파일을 먼저 올리고
 manifest.json을 마지막에 발행한다.
 
-기존 경로의 객체는 덮어쓰지 않는다.
-동일한 객체는 재사용하며 내용이 다른 객체가 있으면 수집을 중단한다.
+이 발행 경로의 manifest에는 `s3_file_layout=sha256`이 기록된다. S3 원본은
+같은 날짜 폴더의 `<SHA-256>-<원래 파일명>` 객체다. 적재기는 manifest에서
+이 키를 찾고 원래 파일명으로 읽는다. 일반 백필과 기존 스냅샷의 원본 키도 읽을 수 있다.
+
+manifest가 발행되기 전에 일부 PUT이 실패하면 같은 날 다시 수집해도 된다.
+같은 원본 객체는 재사용하고 바뀐 원본은 다른 객체 키에 쓴다.
+재시도 중에는 어느 실행의 기존 객체도 삭제하거나 덮어쓰지 않는다.
+같은 날짜에 다른 manifest가 먼저 발행됐으면 조건부 PUT이 실패한다.
+이때 이미 발행된 스냅샷이 그 날짜의 적재 대상이다.
 
 수집 Lambda의 함수 오류 재시도 횟수는 0이다.
 CollectErrorsAlarm, LoadErrorsAlarm 및 LoadDlq를 확인한다.
 
-manifest가 이미 존재하면 동일한 스냅샷 재수집만으로는
-새로운 S3 적재 이벤트가 발생하지 않을 수 있다.
-적재 실패 시 기존 스냅샷의 manifest를 대상으로 별도 재처리한다.
+manifest가 이미 존재하면 재수집으로는 적재 이벤트가 다시 발생하지 않는다.
+적재 실패 시 5장의 절차대로 S3에 게시된 manifest의 동일한 바이트를
+다시 올려 재처리한다. 로컬 manifest로 대체하면 원본 키가 달라질 수 있다.
 
 ### 초기 실행 설정
 
@@ -508,7 +524,6 @@ manifest가 이미 존재하면 동일한 스냅샷 재수집만으로는
 - 월간 자동 수집 전체 실행시간: 미측정
 
 검증 및 승인 전까지 두 자동 수집 스케줄을 비활성화한다.
-```
 
 ## 비용 메모
 

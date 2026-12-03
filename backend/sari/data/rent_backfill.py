@@ -382,6 +382,7 @@ def collect_monthly(
     as_of: date | None = None,
     max_pages: int = 350,
     workers: int = 4,
+    restart: bool = False,
 ) -> Path:
     """한국 기준 직전 3개월의 전월세 원본을 다시 수집한다."""
     today = as_of or datetime.now(timezone(timedelta(hours=9))).date()
@@ -393,6 +394,7 @@ def collect_monthly(
         end_month,
         max_pages,
         root,
+        restart=restart,
         workers=workers,
         as_of=today,
         monthly_refresh=True,
@@ -402,15 +404,15 @@ def collect_monthly(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
 
-    parser.add_argument("--start-month", required=True)
-    parser.add_argument("--end-month", required=True)
-    parser.add_argument("--max-pages", type=int, default=150)
+    parser.add_argument("--monthly", action="store_true", help="한국 기준 직전 3개 계약월 갱신")
+    parser.add_argument("--start-month")
+    parser.add_argument("--end-month")
+    parser.add_argument("--max-pages", type=int)
     parser.add_argument(
         "--workers",
         type=int,
         choices=range(1, 5),
-        default=1,
-        help="동시 API 요청 수(기본값: 1)",
+        help="동시 API 요청 수(기본값: 일반 백필 1, 월간 갱신 4)",
     )
     parser.add_argument("--root", type=Path, default=Path("data"))
     parser.add_argument(
@@ -419,13 +421,26 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
 
+    if args.monthly:
+        if args.start_month is not None or args.end_month is not None:
+            parser.error("--monthly에는 --start-month와 --end-month를 지정할 수 없다")
+        collect_monthly(
+            args.root,
+            max_pages=350 if args.max_pages is None else args.max_pages,
+            workers=4 if args.workers is None else args.workers,
+            restart=args.restart,
+        )
+        return
+
+    if args.start_month is None or args.end_month is None:
+        parser.error("일반 백필에는 --start-month와 --end-month가 필요하다")
     collect(
         args.start_month,
         args.end_month,
-        args.max_pages,
+        150 if args.max_pages is None else args.max_pages,
         args.root,
         restart=args.restart,
-        workers=args.workers,
+        workers=1 if args.workers is None else args.workers,
     )
 
 

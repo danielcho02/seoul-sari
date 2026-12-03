@@ -2316,6 +2316,7 @@ def test_monthly_refresh_runs_in_one_transaction(monkeypatch, tmp_path):
     refresh.assert_called_once_with(
         conn,
         date(2026, 12, 1),
+        preserve_current_period=True,
     )
 
     exit_args = conn.transaction.return_value.__exit__.call_args.args
@@ -2470,3 +2471,76 @@ def test_monthly_refresh_rolls_back_real_db(migrated_db, tmp_path):
         after = [conn.execute(query).fetchall() for query in queries]
 
         assert after == before
+
+
+def test_out_of_order_monthly_refresh_corrects_only_eligible_month_without_rewinding_stats(
+    migrated_db, tmp_path
+):
+    def monthly(collected, months, rent_values, boundary):
+        rows = [
+            raw_row(
+                CGG_CD="11140",
+                STDG_CD="10300",
+                CTRT_DAY=f"{month.replace('-', '')}15",
+                RTFE=str(value),
+            )
+            for month, value in zip(reversed(months), rent_values, strict=True)
+        ] + [raw_row(CTRT_DAY=boundary)]
+        folder = write_snapshot(
+            tmp_path,
+            f"seoul-rent-backfill-{months[0]}-{months[-1]}",
+            collected,
+            {"page_000001.json": api_page(rows)},
+            source_url="https://example.test",
+            base_date=collected.isoformat(),
+            row_count=len(rows),
+        )
+        path = folder / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(
+            json.dumps(manifest | {"collection_mode": "monthly_refresh"}), encoding="utf-8"
+        )
+        return folder
+
+    january = monthly(date(2027, 1, 1), ["2026-10", "2026-11", "2026-12"], [62, 61, 60], "20260930")
+    december = monthly(
+        date(2026, 12, 1), ["2026-09", "2026-10", "2026-11"], [92, 91, 90], "20260831"
+    )
+    with psycopg.connect(migrated_db) as conn:
+        _seed_rent_refresh_data(conn, tmp_path / "seed")
+        first = load_handler.load_monthly_rent(conn, january)
+        assert first["stats"]["period_end"] == date(2026, 11, 30)
+        stats_before = conn.execute(
+            "SELECT n, rent_p50 FROM rent_stats ORDER BY adm_cd10, area_band, type_mask"
+        ).fetchall()
+
+        replay = load_handler.load_monthly_rent(conn, december)
+        assert replay["contracts"]["replaced"] == ["2026-09"]
+        assert replay["stats"]["period_start"] == date(2025, 12, 1)
+        assert replay["stats"]["period_end"] == date(2026, 11, 30)
+
+    with psycopg.connect(migrated_db) as conn:
+        assert conn.execute(
+            """
+            SELECT c.contract_month, c.rent_man, u.snapshot_collected
+            FROM rent_contract c
+            JOIN load_unit u ON u.unit = c.contract_month AND u.source = %s
+            WHERE c.contract_month BETWEEN '2026-09' AND '2026-12'
+            ORDER BY c.contract_month
+            """,
+            (rent.SOURCE,),
+        ).fetchall() == [
+            ("2026-09", 90, date(2026, 12, 1)),
+            ("2026-10", 60, date(2027, 1, 1)),
+            ("2026-11", 61, date(2027, 1, 1)),
+            ("2026-12", 62, date(2027, 1, 1)),
+        ]
+        assert conn.execute("SELECT DISTINCT period_end FROM rent_stats").fetchall() == [
+            (date(2026, 11, 30),)
+        ]
+        assert (
+            conn.execute(
+                "SELECT n, rent_p50 FROM rent_stats ORDER BY adm_cd10, area_band, type_mask"
+            ).fetchall()
+            != stats_before
+        )

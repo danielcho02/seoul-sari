@@ -19,6 +19,13 @@ SOURCE_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+def s3_file_name(name: str, digest: object) -> str:
+    """원본 바이트가 달라진 재수집에서도 기존 객체와 충돌하지 않는 이름."""
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"manifest의 SHA-256 형식 오류: {name}")
+    return f"{digest}-{name}"
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -73,7 +80,12 @@ def read_file(folder: Path, manifest: Mapping[str, Any], name: str) -> bytes:
     """manifest에 있는 원본 한 파일을 읽고 sha256을 확인한다. 다르면 ValueError."""
     if not FILE_RE.fullmatch(name) or name not in manifest["files"]:
         raise ValueError(f"manifest에 없는 파일이다: {name!r}")
-    data = (folder / name).read_bytes()
+    path = folder / name
+    if manifest.get("s3_file_layout") == "sha256":
+        addressed = folder / s3_file_name(name, manifest["files"][name])
+        if addressed.is_file():
+            path = addressed
+    data = path.read_bytes()
     if _sha256(data) != manifest["files"][name]:
         raise ValueError(f"sha256 불일치: {name}")
     return data

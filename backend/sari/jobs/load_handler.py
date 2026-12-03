@@ -38,6 +38,7 @@ from sari.data.snapshot import (
     SOURCE_RE,
     read_manifest,
     read_snapshot,
+    s3_file_name,
 )
 from sari.db.env import database_url
 
@@ -342,8 +343,12 @@ def _download(
     bad = sorted(n for n in files if not FILE_RE.fullmatch(n) or n == MANIFEST)
     if bad:
         raise ValueError(f"manifest의 파일 이름이 규칙에 맞지 않는다: {bad}")
-    for name in files:
-        _fetch(s3, bucket, f"{prefix}/{name}", folder / name)
+    layout = manifest.get("s3_file_layout")
+    if layout not in (None, "sha256"):
+        raise ValueError(f"지원하지 않는 S3 원본 파일 배치: {layout!r}")
+    for name, digest in files.items():
+        object_name = s3_file_name(name, digest) if layout == "sha256" else name
+        _fetch(s3, bucket, f"{prefix}/{object_name}", folder / name)
     return manifest, list(files)
 
 
@@ -467,7 +472,7 @@ def load_monthly_rent(
 
     with conn.transaction():
         contracts = rent.stage_rent_contracts(conn, folder)
-        stats = rent.refresh_rent_stats(conn, as_of)
+        stats = rent.refresh_rent_stats(conn, as_of, preserve_current_period=True)
 
     return {
         "contracts": asdict(contracts),

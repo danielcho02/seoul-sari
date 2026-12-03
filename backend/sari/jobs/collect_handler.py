@@ -1,5 +1,7 @@
 """수집 Lambda(VPC 밖): 외부 API 수집 및 S3 원본 스냅샷 발행."""
 
+import argparse
+import json
 import logging
 import os
 import tempfile
@@ -11,7 +13,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from sari.data import rent_backfill, rone, rone_collect
-from sari.data.snapshot import MANIFEST, read_file, read_manifest
+from sari.data.snapshot import MANIFEST, read_file, read_manifest, s3_file_name
 
 logger = logging.getLogger(__name__)
 
@@ -55,18 +57,18 @@ def upload_snapshot(
     if prefix != (f"raw/{manifest['source']}/{manifest['collected']}"):
         raise ValueError("스냅샷 경로와 manifest가 일치하지 않는다")
 
-    if not manifest["files"]:
+    if not manifest["files"] or MANIFEST in manifest["files"]:
         raise ValueError("스냅샷에 원본 파일이 없다")
 
     # 업로드 전에 모든 원본의 SHA-256을 검사한다.
     for name in manifest["files"]:
         read_file(folder, manifest, name)
 
-    for name in sorted(manifest["files"]):
+    for name, digest in sorted(manifest["files"].items()):
         _put_immutable(
             s3,
             bucket,
-            f"{prefix}/{name}",
+            f"{prefix}/{s3_file_name(name, digest)}",
             read_file(folder, manifest, name),
         )
 
@@ -76,7 +78,7 @@ def upload_snapshot(
         s3,
         bucket,
         key,
-        (folder / MANIFEST).read_bytes(),
+        json.dumps({**manifest, "s3_file_layout": "sha256"}, ensure_ascii=False).encode("utf-8"),
     )
 
     return key
@@ -169,3 +171,15 @@ def handler(
         "row_count": manifest["row_count"],
         "manifest_key": key,
     }
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="로컬 스냅샷을 S3에 발행")
+    parser.add_argument("--bucket", required=True)
+    parser.add_argument("snapshot", type=Path)
+    args = parser.parse_args(argv)
+    print(upload_snapshot(boto3.client("s3"), args.bucket, args.snapshot))
+
+
+if __name__ == "__main__":
+    main()
