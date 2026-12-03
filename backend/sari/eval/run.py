@@ -64,6 +64,7 @@ _CODE_DIR = Path(__file__).resolve().parent
 HELDOUT_LOG = _CODE_DIR.parents[2] / "docs" / "eval" / "heldout-runs.tsv"
 RESULT_FILES = ("personas.csv", "outcomes.csv", "summary.json")
 _SNAPSHOT_COLUMNS = ("graph_sha256", "dong_walk_sha256", "db_snapshot_sha256")
+_RUN_COLUMNS = ("split", "git_sha", "seed")
 
 # 역마다 가장 가까운 행정동(폴리곤 안이면 거리 0)과 그 폴리곤 안에 있는지.
 _STATION_DONG = """
@@ -285,15 +286,18 @@ def write_results(
     임시 폴더에 모두 쓴 뒤 새 출력 폴더를 확보한다. 완료를 나타내는 summary.json은 마지막에 옮긴다.
     """
     data = summary.get("data", {})
-    snapshot = {key: data.get(key) for key in _SNAPSHOT_COLUMNS}
+    settings = summary.get("settings", {})
+    metadata_columns = (*_SNAPSHOT_COLUMNS, *_RUN_COLUMNS)
+    metadata = {key: data.get(key) for key in _SNAPSHOT_COLUMNS}
+    metadata.update({key: settings.get(key) for key in _RUN_COLUMNS})
     files = {
         "personas.csv": _csv_text(
-            [*(f.name for f in fields(Persona)), *_SNAPSHOT_COLUMNS],
-            (asdict(p) | snapshot for p in personas),
+            [*(f.name for f in fields(Persona)), *metadata_columns],
+            (asdict(p) | metadata for p in personas),
         ),
         "outcomes.csv": _csv_text(
-            [*_OUTCOME_COLUMNS, *_SNAPSHOT_COLUMNS],
-            (row | snapshot for row in _outcome_rows(results)),
+            [*_OUTCOME_COLUMNS, *metadata_columns],
+            (row | metadata for row in _outcome_rows(results)),
         ),
         "summary.json": _json_text(summary),
     }
@@ -453,16 +457,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.reproduce_from is not None:
             if not _heldout_logged(digest, args.reproduce_from, sha):
                 raise SystemExit("재현에 사용할 완료 TSV에 해당 검증 시드와 커밋이 없다")
-        else:
-            marker = _heldout_marker(digest)
-            if args.record_only:
-                _recover_record(marker, args.out, sha, args.seed)
-                return 0
-            _claim_heldout(marker, args.out, sha)
+        elif args.record_only:
+            _recover_record(_heldout_marker(digest), args.out, sha, args.seed)
+            return 0
     graph_path, walk_path = commute_paths()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.read_only = True
         conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        data = data_vintage(conn)
+        expected_rates = {
+            band: {"month": s.rate_month, "pct": rate} for band, rate in s.rate_pct.items()
+        }
+        if data["engine_rate"] != expected_rates:
+            raise ValueError(
+                "엔진 전환율이 사전 등록 값과 일치하지 않는다. "
+                f"사전 등록 {expected_rates}, DB {data['engine_rate']}"
+            )
         # 실행 중 원본 경로가 바뀌어도 계산과 해시가 같은 바이트를 사용한다.
         graph_bytes = graph_path.read_bytes()
         walk_bytes = walk_path.read_bytes()
@@ -486,12 +496,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             s.max_commute_choices,
             heldout_sha256=protocol.HELDOUT_SEED_SHA256,
         )
+        if first_heldout:
+            _claim_heldout(_heldout_marker(digest), args.out, sha)
         results = evaluate(conn, world, personas, s)
-        data = data_vintage(conn) | {
-            "budget_pool": len(budgets),
-            "graph_sha256": hashlib.sha256(graph_bytes).hexdigest(),
-            "dong_walk_sha256": hashlib.sha256(walk_bytes).hexdigest(),
-        }
+        data.update(
+            budget_pool=len(budgets),
+            graph_sha256=hashlib.sha256(graph_bytes).hexdigest(),
+            dong_walk_sha256=hashlib.sha256(walk_bytes).hexdigest(),
+        )
     if args.db_snapshot_sha256 is not None:
         data["db_snapshot_sha256"] = args.db_snapshot_sha256
     summary = summarize(results, s) | {"data": data}
