@@ -160,6 +160,7 @@ describe('shell and input screen', () => {
     expect(guide).not.toHaveTextContent('실거래')
     expect(guide).not.toHaveTextContent('열린데이터광장')
     expect(guide).not.toHaveTextContent('국토교통부')
+    expect(guide).not.toHaveTextContent('전월세전환율')
     expect(guide).toHaveTextContent('예시 데이터')
     // 지도·글꼴·사진 저작권 고지는 그대로 둔다.
     expect(guide).toHaveTextContent(GEO.attribution)
@@ -435,6 +436,37 @@ describe('results interaction', () => {
     await search(user, P1)
     await user.click((await railItems())[0])
     expect(within(screen.getByRole('region', { name: /상세$/ })).queryByText('예시 데이터')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { as_of: '2026-09', rate_pct: 4.63, stale: false },
+    { as_of: '2026-09', rate_pct: 4.63, stale: true },
+    { as_of: null, rate_pct: null, stale: true },
+  ])('describes the live conversion rate from API metadata (%j)', async (rate) => {
+    const recommend: RecommendAreas = async (req) => {
+      const res = recommendNow(req)
+      if (!res.success) return fromEnvelope(422, res)
+      return fromEnvelope(200, {
+        ...res,
+        meta: { ...res.meta, sources: { ...res.meta.sources, conversion_rate: rate } },
+      })
+    }
+    const { user } = setup(recommend, { isSample: false })
+    await search(user, P1)
+    await railItems()
+    await user.click(within(stage()).getByRole('button', { name: '데이터 안내' }))
+    const guide = screen.getByRole('dialog', { name: '데이터 안내' })
+
+    if (rate.as_of === null) {
+      expect(guide).toHaveTextContent('전월세전환율 자료가 없습니다.')
+      expect(guide).not.toHaveTextContent('A_2024_00160')
+    } else {
+      expect(guide).toHaveTextContent('2026-09 기준 4.63%')
+      expect(guide).toHaveTextContent('연립·다세대(A_2024_00160)')
+      expect(guide).toHaveTextContent('모든 주거유형의 공통 대리값')
+      expect(guide).toHaveTextContent('33㎡ 이하에는 원천 통계의 30㎡ 이하 요율')
+      expect(guide.textContent?.includes('이전 기준월 값 사용')).toBe(rate.stale)
+    }
   })
 
   it('says when the destination has no station nearby and every route is on foot', async () => {

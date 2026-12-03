@@ -13,6 +13,7 @@ import psycopg
 import pytest
 import s4_fixtures as fx
 from fastapi.testclient import TestClient
+from psycopg import sql
 
 from sari.api.areas import CommuteData, CommuteStore, get_commute_store
 from sari.api.main import app
@@ -253,12 +254,14 @@ def test_empty_recommendation_is_a_failure_in_the_denominator(seeded_dsn, world,
         "db_snapshot_sha256": "3" * 64,
     }
     summary["data"] = hashes
+    summary["settings"] |= {"split": "tuning", "git_sha": "a" * 40, "seed": 1}
     out = tmp_path / "empty"
     run.write_results(out, [broke], [result], summary)
     with (out / "outcomes.csv").open(encoding="utf-8-sig", newline="") as f:
         engine = next(row for row in csv.DictReader(f) if row["arm"] == "engine")
     assert engine["empty"] == "1" and engine["adm_cd10"] == ""
     assert {key: engine[key] for key in hashes} == hashes
+    assert (engine["split"], engine["git_sha"], engine["seed"]) == ("tuning", "a" * 40, "1")
 
 
 def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
@@ -340,7 +343,7 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     monkeypatch.setenv("SARI_COMMUTE_GRAPH", str(graph_path))
     monkeypatch.setenv("SARI_DONG_WALK", str(walk_path))
     filled = {
-        "RONE_RATE_PCT": SETTINGS.rate_pct,
+        "RONE_RATE_PCT": {band: fx.CONVERSION[size] for band, size in run.SIZE_BAND.items()},
         "RONE_RATE_MONTH": "2026-07",
         "BOK_BASE_RATE_PCT": 2.5,
         "MAX_COMMUTE_CHOICES": (30, 45),
@@ -358,6 +361,15 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     )
     monkeypatch.setattr(run, "git_sha", lambda: "a" * 40)
     return tmp_path
+
+
+def test_protocol_uses_the_agreed_september_rone_settings():
+    settings = protocol.settings()
+
+    assert settings.rate_pct == {"le33": 4.63, "33to60": 4.56, "gt60": 4.55}
+    assert settings.rate_month == "2026-09"
+    assert settings.max_commute_choices == (40, 45, 50)
+    assert settings.kpi1_margin_man == 3.0
 
 
 def test_cli_runs_a_tuning_split_and_records_the_data_vintage(cli, capsys):
@@ -416,6 +428,9 @@ def test_cli_hashes_the_commute_files_it_loaded(cli, monkeypatch):
         "graph_sha256": graph_hash,
         "dong_walk_sha256": walk_hash,
         "db_snapshot_sha256": db_hash,
+        "split": "tuning",
+        "git_sha": run.git_sha(),
+        "seed": "1",
     }
     for filename in ("personas.csv", "outcomes.csv"):
         with (out / filename).open(encoding="utf-8-sig", newline="") as f:
@@ -463,6 +478,31 @@ def test_unreproducible_heldout_run_does_not_claim_the_seed(cli, monkeypatch, sh
     assert not out.exists()
     assert not (cli / "heldout-runs.tsv").exists()
     assert not list(cli.glob("heldout-*.started"))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "DELETE FROM conversion_rate WHERE size_band = 'le30'",
+        "UPDATE conversion_rate SET month = '2026-08-01' WHERE size_band = 'le30'",
+        "UPDATE conversion_rate SET rate_pct = 4.63 WHERE size_band = 'le30'",
+    ],
+    ids=["missing-band", "wrong-month", "wrong-rate"],
+)
+def test_engine_rate_mismatch_does_not_consume_the_heldout_seed(cli, seeded_dsn, change):
+    with psycopg.connect(seeded_dsn) as conn:
+        saved = conn.execute("SELECT * FROM conversion_rate WHERE size_band = 'le30'").fetchone()
+        conn.execute(sql.SQL(change))
+    try:
+        out = cli / "heldout"
+        with pytest.raises(ValueError, match="엔진 전환율.*사전 등록"):
+            run.main(_heldout_args(out))
+        assert not out.exists()
+        assert not list(cli.glob("heldout-*.started"))
+    finally:
+        with psycopg.connect(seeded_dsn) as conn:
+            conn.execute("DELETE FROM conversion_rate WHERE size_band = 'le30'")
+            conn.execute("INSERT INTO conversion_rate VALUES (%s, %s, %s, %s, %s)", saved)
 
 
 def test_cli_runs_the_heldout_split_only_once(cli):
