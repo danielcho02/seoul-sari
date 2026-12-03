@@ -43,6 +43,19 @@ def month_range(start_month: str, end_month: str) -> list[str]:
     return months
 
 
+def recent_closed_months(as_of: date) -> tuple[str, str]:
+    """기준일 직전의 종료된 3개 계약월 범위를 반환한다."""
+    index = as_of.year * 12 + as_of.month - 1
+
+    start_year, start_month = divmod(index - 3, 12)
+    end_year, end_month = divmod(index - 1, 12)
+
+    return (
+        f"{start_year:04d}-{start_month + 1:02d}",
+        f"{end_year:04d}-{end_month + 1:02d}",
+    )
+
+
 def parse_api_total(value: object) -> int:
     """OA-21276의 전체 건수는 정수 또는 십진 정수 문자열이다."""
     if type(value) is int:
@@ -111,8 +124,10 @@ def parse_api_page(
 def iter_complete_months(
     folder: Path,
     manifest: Mapping[str, Any],
+    *,
+    include_first: bool = False,
 ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
-    """양쪽 경계가 확인된 계약월만 반환한다."""
+    """경계가 확인된 계약월을 반환한다. 월간 갱신은 첫 월도 허용한다."""
 
     pages = []
 
@@ -142,7 +157,7 @@ def iter_complete_months(
 
     current_month = None
     current_rows = []
-    seen_newer_month = False
+    seen_newer_month = include_first
 
     for page_number, name in pages:
         body = json.loads(read_file(folder, manifest, name))
@@ -194,7 +209,19 @@ def iter_requested_months(
     expected = set(month_range(start_month, end_month))
     observed: set[str] = set()
 
-    for month, rows in iter_complete_months(folder, manifest):
+    monthly_refresh = manifest.get("collection_mode") == "monthly_refresh"
+
+    if monthly_refresh:
+        collected = date.fromisoformat(manifest["collected"])
+
+        if (start_month, end_month) != recent_closed_months(collected):
+            raise ValueError("월간 갱신의 계약월 범위가 올바르지 않다")
+
+    for month, rows in iter_complete_months(
+        folder,
+        manifest,
+        include_first=monthly_refresh,
+    ):
         if month in expected:
             if month in observed:
                 raise ValueError(f"중복 계약월: {month}")

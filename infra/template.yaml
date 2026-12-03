@@ -54,7 +54,18 @@ Parameters:
     Type: String
     AllowedValues: ["true", "false"]
     Default: "false"
-    Description: 수집 Lambda 월간 스케줄(EventBridge 규칙). 수집 코드와 SeoulOpenApiKey가 생긴 뒤에만 true로 둔다.
+    Description: 서울 전월세 월간 수집. HTTPS 수동 수집 검증 뒤에만 true로 둔다.
+  EnableRoneSchedule:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: R-ONE 월간 수집. 원천 승인 및 수동 수집 검증 뒤에만 true로 둔다.
+  CollectorMemorySize:
+    Type: Number
+    Default: 1024
+    MinValue: 128
+    MaxValue: 10240
+    Description: 수집 Lambda 메모리(MB). 실환경 수집 결과에 따라 조정한다.
   ApprovedSafetyReleaseSha256:
     Type: String
     Default: ""
@@ -70,6 +81,19 @@ Parameters:
     NoEcho: true
     Default: ""
     Description: 서울 열린데이터 인증키(.env의 SEOUL_OPEN_API_KEY). 비어 있으면 수집 Lambda는 아무것도 부르지 않는다.
+  RoneApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: 한국부동산원 R-ONE 인증키(.env의 RONE_API_KEY).
+  ApprovedRoneSource:
+    Type: String
+    Default: ""
+    AllowedValues:
+      - ""
+      - rone-a_2024_00160
+      - rone-a_2024_00161
+    Description: 팀 합의로 승인한 운영 전환율 원천. 비우면 후보만 적재한다.
   ExistingDataBucket:
     Type: String
     Default: ""
@@ -91,6 +115,7 @@ Conditions:
   HasDevOrigin: !Not [!Equals [!Ref DevOrigin, ""]]
   SerialLoader: !Equals [!Ref LoaderReservedConcurrency, "1"]
   SchedulesOn: !Equals [!Ref EnableSchedules, "true"]
+  RoneScheduleOn: !Equals [!Ref EnableRoneSchedule, "true"]
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
   UseEnvCheck: !Equals [!Ref EnableEnvCheck, "true"]
   CreateDataBucket: !Equals [!Ref ExistingDataBucket, ""]
@@ -102,6 +127,13 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref SeoulOpenApiKey, ""]]
         AssertDescription: EnableSchedules=true면 SeoulOpenApiKey가 있어야 한다(docs/deploy.md 6장).
+  RoneScheduleNeedsApproval:
+    RuleCondition: !Equals [!Ref EnableRoneSchedule, "true"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref RoneApiKey, ""]]
+        AssertDescription: EnableRoneSchedule=true면 RoneApiKey가 있어야 한다.
+      - Assert: !Not [!Equals [!Ref ApprovedRoneSource, ""]]
+        AssertDescription: EnableRoneSchedule=true면 ApprovedRoneSource가 있어야 한다.
 
 Globals:
   Function:
@@ -317,6 +349,7 @@ Resources:
           SARI_DATA_BUCKET: !If [CreateDataBucket, !Sub "${AWS::StackName}-data-${AWS::AccountId}", !Ref ExistingDataBucket]
           SARI_APPROVED_SAFETY_RELEASE_SHA256: !Ref ApprovedSafetyReleaseSha256
           SARI_ALLOW_REP_POINT_CHANGES: !Ref AllowRepPointChanges
+          SARI_APPROVED_RONE_SOURCE: !Ref ApprovedRoneSource
       EventInvokeConfig:
         # 적재는 결정적이고 멱등이다. 같은 오류로 최대 15분을 다시 쓰지 않고 바로 큐로 보낸다.
         MaximumRetryAttempts: 0
@@ -337,31 +370,44 @@ Resources:
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !Sub ["arn:aws:s3:::${Name}", {Name: !If [CreateDataBucket, !Sub "${AWS::StackName}-data-${AWS::AccountId}", !Ref ExistingDataBucket]}]
 
-  # 서울 열린데이터 수집. 외부 API를 부르므로 VPC 밖이다(NAT 없음). 키가 없으면 아무것도 부르지 않는다.
+  # 외부 API를 부르는 수집 Lambda는 VPC 밖에 둔다(NAT 없음).
+  # 서울시 전월세 수집은 HTTPS 지원 검증 뒤에만 활성화한다.
   CollectFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: .lambda-src/common
       Handler: sari.jobs.collect_handler.handler
       Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      MemorySize: !Ref CollectorMemorySize
       Timeout: 900
+      EphemeralStorage:
+        Size: 2048
       Environment:
         Variables:
           SEOUL_OPEN_API_KEY: !Ref SeoulOpenApiKey
+          SEOUL_OPEN_API_HOST: "https://openapi.seoul.go.kr"
+          RONE_API_KEY: !Ref RoneApiKey
+          SARI_APPROVED_RONE_SOURCE: !Ref ApprovedRoneSource
+          SARI_DATA_BUCKET: !If [CreateDataBucket, !Sub "${AWS::StackName}-data-${AWS::AccountId}", !Ref ExistingDataBucket]
       EventInvokeConfig:
-        # 실패하면 다시 부르지 않는다. 오류 알람을 보고 사람이 다시 돌린다(외부 API 호출 한도 보호).
+        # 외부 API 호출 한도를 보호하기 위해 함수 오류 시 재시도하지 않는다.
         MaximumRetryAttempts: 0
       Events:
-        # D7: EventBridge 규칙(Schedule)은 Lambda 리소스 정책으로 부르므로 역할이 필요 없다.
-        # Scheduler(ScheduleV2)는 scheduler.amazonaws.com이 맡을 역할이 필요한데 Learner Lab은 역할을 만들 수 없다.
+        # D7: 별도 IAM 역할이 필요한 ScheduleV2 대신 EventBridge 규칙을 쓴다.
         Monthly:
           Type: Schedule
           Properties:
-            # UTC 매월 말일 21:00 = KST 매월 1일 06:00(정부 사이트 점검 시간 뒤)
+            # UTC 매월 말일 21:00 = KST 매월 1일 06:00
             Schedule: cron(0 21 L * ? *)
-            # Enabled: !If는 SAM이 참으로 읽어 늘 켠다(변환 결과로 확인). State는 규칙에 그대로 넘어간다.
             State: !If [SchedulesOn, ENABLED, DISABLED]
             Input: '{"source": "seoul-rent"}'
+        MonthlyRone:
+          Type: Schedule
+          Properties:
+            # UTC 매월 말일 21:30 = KST 매월 1일 06:30
+            Schedule: cron(30 21 L * ? *)
+            State: !If [RoneScheduleOn, ENABLED, DISABLED]
+            Input: '{"source": "rone"}'
 
   AlarmTopic:
     Type: AWS::SNS::Topic

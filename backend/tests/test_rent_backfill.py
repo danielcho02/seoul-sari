@@ -10,7 +10,11 @@ import pytest
 
 from sari.data import rent_backfill, rent_collect
 from sari.data.rent_clean import API_KEY
-from sari.data.rent_source import iter_complete_months
+from sari.data.rent_source import (
+    iter_complete_months,
+    iter_requested_months,
+    recent_closed_months,
+)
 from sari.data.snapshot import read_manifest
 from tests.test_rent_clean import raw_row
 
@@ -676,3 +680,153 @@ def test_parallel_recheck_rejects_changed_page(tmp_path, monkeypatch, pages):
     assert work.is_dir()
     assert not final.exists()
     assert counts[2] == 2
+
+
+@pytest.mark.parametrize(
+    ("as_of", "expected"),
+    [
+        (
+            date(2026, 12, 1),
+            ("2026-09", "2026-11"),
+        ),
+        (
+            date(2027, 1, 1),
+            ("2026-10", "2026-12"),
+        ),
+        (
+            date(2027, 2, 28),
+            ("2026-11", "2027-01"),
+        ),
+        (
+            date(2027, 3, 1),
+            ("2026-12", "2027-02"),
+        ),
+    ],
+)
+def test_recent_closed_months(as_of, expected):
+    assert recent_closed_months(as_of) == expected
+
+
+def test_monthly_refresh_without_current_month(tmp_path, monkeypatch, pages):
+    calls = []
+
+    def fake_fetch(key, page):
+        calls.append(page)
+        return pages[page]
+
+    monkeypatch.setattr(
+        rent_backfill,
+        "fetch_page",
+        fake_fetch,
+    )
+
+    folder = rent_backfill.collect_monthly(
+        tmp_path,
+        as_of=date(2026, 12, 1),
+        max_pages=4,
+        workers=1,
+    )
+
+    assert folder == (tmp_path / "raw" / "seoul-rent-backfill-2026-09-2026-11" / "2026-12-01")
+
+    manifest = read_manifest(folder)
+
+    assert manifest["collection_mode"] == "monthly_refresh"
+
+    assert manifest["source_consistency"] == ("two_pass_checked_not_atomic")
+
+    assert calls == [1, 2, 3, 4, 1, 2, 3, 4]
+
+    months = list(
+        iter_requested_months(
+            folder,
+            manifest,
+            "2026-09",
+            "2026-11",
+        )
+    )
+
+    assert [(month, len(rows)) for month, rows in months] == [
+        ("2026-11", 1000),
+        ("2026-10", 1000),
+        ("2026-09", 1000),
+    ]
+
+
+def test_monthly_refresh_with_current_month(tmp_path, monkeypatch):
+    current_pages = {
+        1: make_page("20261201", "1", total=5000),
+        2: make_page("20261120", "2", total=5000),
+        3: make_page("20261015", "3", total=5000),
+        4: make_page("20260915", "4", total=5000),
+        5: make_page("20260831", "5", total=5000),
+    }
+
+    monkeypatch.setattr(
+        rent_backfill,
+        "fetch_page",
+        lambda key, page: current_pages[page],
+    )
+
+    folder = rent_backfill.collect_monthly(
+        tmp_path,
+        as_of=date(2026, 12, 1),
+        max_pages=5,
+        workers=1,
+    )
+
+    manifest = read_manifest(folder)
+
+    months = list(
+        iter_requested_months(
+            folder,
+            manifest,
+            "2026-09",
+            "2026-11",
+        )
+    )
+
+    assert [month for month, _ in months] == [
+        "2026-11",
+        "2026-10",
+        "2026-09",
+    ]
+
+
+def test_monthly_refresh_requires_older_boundary(tmp_path, monkeypatch, pages):
+    monkeypatch.setattr(
+        rent_backfill,
+        "fetch_page",
+        lambda key, page: pages[page],
+    )
+
+    with pytest.raises(
+        rent_backfill.IncompleteBackfillError,
+    ):
+        rent_backfill.collect_monthly(
+            tmp_path,
+            as_of=date(2026, 12, 1),
+            max_pages=3,
+            workers=1,
+        )
+
+    final = tmp_path / "raw" / "seoul-rent-backfill-2026-09-2026-11" / "2026-12-01"
+
+    assert not final.exists()
+
+
+def test_monthly_refresh_rejects_wrong_month_range(
+    tmp_path,
+):
+    with pytest.raises(
+        ValueError,
+        match="직전 3개 계약월",
+    ):
+        rent_backfill.collect(
+            "2026-09",
+            "2026-10",
+            4,
+            tmp_path,
+            as_of=date(2026, 12, 1),
+            monthly_refresh=True,
+        )

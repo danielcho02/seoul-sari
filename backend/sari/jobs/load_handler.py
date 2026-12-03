@@ -32,7 +32,13 @@ from sari.commute.graph import load_graph
 from sari.commute.national_snapshot import SOURCE as NATIONAL_TIMETABLE_SOURCE
 from sari.commute.snapshot import GRAPH, WALK
 from sari.data import adm_dong, amenity, kikmix, rent, rone, safety
-from sari.data.snapshot import FILE_RE, MANIFEST, SOURCE_RE, read_snapshot
+from sari.data.snapshot import (
+    FILE_RE,
+    MANIFEST,
+    SOURCE_RE,
+    read_manifest,
+    read_snapshot,
+)
 from sari.db.env import database_url
 
 logger = logging.getLogger(__name__)
@@ -229,6 +235,26 @@ def refresh_dong_scores() -> dict[str, Any]:
         }
 
 
+def publish_rone_rates(source: str) -> dict[str, Any]:
+    """배포 설정에서 승인한 R-ONE 후보를 운영에 반영한다."""
+    approved = os.environ.get(
+        "SARI_APPROVED_RONE_SOURCE",
+        "",
+    )
+
+    if source not in rone.TABLES or source != approved:
+        raise ValueError("운영 반영이 승인되지 않은 R-ONE 원천")
+
+    with _connect() as conn:
+        count = rone.publish_rates(conn, source)
+
+    return {
+        "status": "published",
+        "source": source,
+        "published": count,
+    }
+
+
 def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
     """허용된 내부 명령과 정확한 입력 형식만 받는다."""
     action = event.get("action")
@@ -262,6 +288,17 @@ def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("접근성 점수 갱신 명령의 입력 필드 오류")
 
         return refresh_dong_scores()
+
+    if action == "publish_rone_rates":
+        if set(event) != {"action", "source"}:
+            raise ValueError("전환율 운영 반영 명령의 입력 필드 오류")
+
+        source = event["source"]
+
+        if not isinstance(source, str):
+            raise ValueError("R-ONE 원천은 문자열이어야 한다")
+
+        return publish_rone_rates(source)
 
     raise ValueError("허용되지 않은 내부 명령")
 
@@ -413,6 +450,62 @@ def load_safety_release(
     }
 
 
+def load_monthly_rent(
+    conn: psycopg.Connection,
+    folder: Path,
+) -> dict[str, Any]:
+    """월간 계약 갱신과 시세 통계 재계산을 원자적으로 수행한다."""
+    manifest = read_manifest(folder)
+
+    if manifest.get("collection_mode") != "monthly_refresh":
+        raise ValueError("월간 갱신 스냅샷이 아니다")
+
+    if not rent._RAW_BACKFILL_RE.fullmatch(manifest["source"]):
+        raise ValueError("월간 갱신 스냅샷의 출처가 올바르지 않다")
+
+    as_of = date.fromisoformat(manifest["collected"])
+
+    with conn.transaction():
+        contracts = rent.stage_rent_contracts(conn, folder)
+        stats = rent.refresh_rent_stats(conn, as_of)
+
+    return {
+        "contracts": asdict(contracts),
+        "stats": asdict(stats),
+    }
+
+
+def load_rone_rates(
+    conn: psycopg.Connection,
+    folder: Path,
+) -> dict[str, Any]:
+    """후보 전환율을 적재하고 승인된 원천만 운영에 반영한다."""
+    manifest = read_manifest(folder)
+    source = manifest["source"]
+
+    approved = os.environ.get(
+        "SARI_APPROVED_RONE_SOURCE",
+        "",
+    )
+
+    if approved and approved not in rone.TABLES:
+        raise ValueError("승인된 R-ONE 원천 설정이 잘못됐다")
+
+    with conn.transaction():
+        staged = rone.load_rates(conn, folder)
+
+        published = 0
+
+        if source == approved:
+            published = rone.publish_rates(conn, source)
+
+    return {
+        "staged": staged,
+        "published": published,
+        "approved": source == approved,
+    }
+
+
 def load_object(
     s3: S3Client,
     bucket: str,
@@ -478,7 +571,17 @@ def load_object(
             manifest.get("row_count"),
         )
         with (connect or _connect)() as conn:
-            result = loader(conn, folder)
+            if (
+                rent._RAW_BACKFILL_RE.fullmatch(source)
+                and manifest.get("collection_mode") == "monthly_refresh"
+            ):
+                result = load_monthly_rent(conn, folder)
+
+            elif source in rone.TABLES:
+                result = load_rone_rates(conn, folder)
+
+            else:
+                result = loader(conn, folder)
     logger.info("%s 적재 끝: %r", prefix, result)
     return {
         "status": "loaded",

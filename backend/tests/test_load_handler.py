@@ -32,6 +32,8 @@ from sari.db.migrate import ensure_login_role
 from sari.jobs import load_handler
 from sari.jobs.load_handler import GRAPH_SOURCES, LOADERS, load_object, parse_key
 from sari.scores import measure_points
+from tests.test_rent_clean import raw_row
+from tests.test_rent_stage import api_page, make_snapshot
 
 BUCKET = "sari-data-test"
 VALID = "raw/seoul-rent/2026-10-19/manifest.json"
@@ -2219,3 +2221,252 @@ def test_refresh_dong_scores_rejects_extra_fields():
             },
             None,
         )
+
+
+def test_monthly_refresh_dispatch(tmp_path, work, monkeypatch):
+    source = "seoul-rent-backfill-2026-09-2026-11"
+    collected = date(2026, 12, 1)
+
+    folder = _snapshot(
+        tmp_path / "src",
+        source=source,
+        collected=collected,
+    )
+
+    path = folder / "manifest.json"
+
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+
+    manifest["collection_mode"] = "monthly_refresh"
+
+    path.write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
+    )
+
+    s3 = FakeS3(_objects(folder))
+    calls = []
+
+    monkeypatch.setattr(
+        load_handler,
+        "load_monthly_rent",
+        _recording_loader(calls),
+    )
+
+    monkeypatch.setattr(
+        rent,
+        "stage_rent_contracts",
+        _never_load,
+    )
+
+    result = load_object(
+        s3,
+        BUCKET,
+        f"raw/{source}/{collected}/manifest.json",
+        connect=FakeConn,
+        tmp_dir=work,
+    )
+
+    assert result["status"] == "loaded"
+    assert len(calls) == 1
+
+
+def test_monthly_refresh_runs_in_one_transaction(monkeypatch, tmp_path):
+    folder = _snapshot(
+        tmp_path,
+        source="seoul-rent-backfill-2026-09-2026-11",
+        collected=date(2026, 12, 1),
+    )
+
+    path = folder / "manifest.json"
+
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+
+    manifest["collection_mode"] = "monthly_refresh"
+
+    path.write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
+    )
+
+    conn = MagicMock()
+
+    stage = Mock(return_value=None)
+    refresh = Mock(side_effect=RuntimeError("통계 갱신 실패"))
+
+    monkeypatch.setattr(
+        rent,
+        "stage_rent_contracts",
+        stage,
+    )
+
+    monkeypatch.setattr(
+        rent,
+        "refresh_rent_stats",
+        refresh,
+    )
+
+    with pytest.raises(RuntimeError, match="통계 갱신 실패"):
+        load_handler.load_monthly_rent(conn, folder)
+
+    conn.transaction.assert_called_once()
+
+    stage.assert_called_once_with(conn, folder)
+
+    refresh.assert_called_once_with(
+        conn,
+        date(2026, 12, 1),
+    )
+
+    exit_args = conn.transaction.return_value.__exit__.call_args.args
+
+    assert exit_args[0] is RuntimeError
+
+
+@pytest.mark.parametrize(
+    ("approved", "published"),
+    [
+        ("", 0),
+        ("rone-a_2024_00161", 0),
+        ("rone-a_2024_00160", 3),
+    ],
+)
+def test_rone_publishes_only_approved_source(monkeypatch, tmp_path, approved, published):
+    source = "rone-a_2024_00160"
+
+    folder = _snapshot(
+        tmp_path,
+        source=source,
+    )
+
+    monkeypatch.setenv(
+        "SARI_APPROVED_RONE_SOURCE",
+        approved,
+    )
+
+    stage = Mock(return_value=3)
+    publish = Mock(return_value=3)
+
+    monkeypatch.setattr(rone, "load_rates", stage)
+    monkeypatch.setattr(rone, "publish_rates", publish)
+
+    conn = MagicMock()
+
+    result = load_handler.load_rone_rates(conn, folder)
+
+    stage.assert_called_once_with(conn, folder)
+
+    assert result["staged"] == 3
+    assert result["published"] == published
+
+    if published:
+        publish.assert_called_once_with(conn, source)
+    else:
+        publish.assert_not_called()
+
+
+def test_handler_dispatches_rone_publish(monkeypatch):
+    source = "rone-a_2024_00160"
+
+    publish = Mock(
+        return_value={
+            "status": "published",
+            "source": source,
+            "published": 3,
+        }
+    )
+
+    monkeypatch.setattr(
+        load_handler,
+        "publish_rone_rates",
+        publish,
+    )
+
+    result = load_handler.handler(
+        {
+            "action": "publish_rone_rates",
+            "source": source,
+        },
+        None,
+    )
+
+    publish.assert_called_once_with(source)
+
+    assert result["published"] == 3
+
+
+def test_internal_rone_publish_requires_approval(
+    monkeypatch,
+):
+    monkeypatch.delenv(
+        "SARI_APPROVED_RONE_SOURCE",
+        raising=False,
+    )
+
+    monkeypatch.setattr(
+        load_handler,
+        "_connect",
+        _no_connect,
+    )
+
+    with pytest.raises(ValueError, match="승인되지 않은"):
+        load_handler.publish_rone_rates("rone-a_2024_00160")
+
+
+def test_monthly_refresh_rolls_back_real_db(migrated_db, tmp_path):
+    original = make_snapshot(tmp_path / "original")
+
+    collected = date(2026, 12, 1)
+
+    rows = [
+        raw_row(CTRT_DAY="20261120", RTFE="70"),
+        raw_row(CTRT_DAY="20261015", RTFE="75"),
+        raw_row(CTRT_DAY="20260915", RTFE="80"),
+        raw_row(CTRT_DAY="20260831"),
+    ]
+
+    folder = write_snapshot(
+        root=tmp_path / "monthly",
+        source="seoul-rent-backfill-2026-09-2026-11",
+        collected=collected,
+        files={"page_000001.json": api_page(rows)},
+        source_url="https://example.test",
+        base_date=collected.isoformat(),
+        row_count=len(rows),
+    )
+
+    path = folder / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["collection_mode"] = "monthly_refresh"
+    path.write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
+    )
+
+    queries = (
+        "SELECT * FROM rent_contract ORDER BY natural_key",
+        "SELECT * FROM load_unit ORDER BY source, unit",
+        "SELECT * FROM rent_stats ORDER BY adm_cd10, type_mask, area_band",
+    )
+
+    with psycopg.connect(migrated_db) as conn:
+        rent.stage_rent_contracts(conn, original)
+
+        before = [conn.execute(query).fetchall() for query in queries]
+
+        assert len(before[0]) == 2
+        assert len(before[1]) == 2
+
+    # 기존 계약은 갱신할 수 있지만, 통계 계산에 필요한
+    # 과거 12개월의 계약 데이터가 부족하므로 실패해야 한다.
+    with psycopg.connect(migrated_db) as conn:
+        with pytest.raises(RentLoadError) as caught:
+            load_handler.load_monthly_rent(conn, folder)
+
+        assert caught.value.code == "missing_months"
+
+    # 새 DB 연결에서도 기존 계약과 적재 기록이 보존돼야 한다.
+    with psycopg.connect(migrated_db) as conn:
+        after = [conn.execute(query).fetchall() for query in queries]
+
+        assert after == before
