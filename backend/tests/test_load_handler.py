@@ -2271,6 +2271,23 @@ def test_monthly_refresh_dispatch(tmp_path, work, monkeypatch):
     assert len(calls) == 1
 
 
+def test_monthly_manifest_with_legacy_source_does_not_dispatch_to_legacy_loader(
+    tmp_path, work, monkeypatch
+):
+    folder = _snapshot(tmp_path / "src")
+    path = folder / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["collection_mode"] = "monthly_refresh"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    calls = []
+    monkeypatch.setitem(load_handler.LOADERS, rent.SOURCE, _recording_loader(calls))
+
+    with pytest.raises(ValueError, match="월간 갱신 스냅샷의 출처"):
+        load_object(FakeS3(_objects(folder)), BUCKET, VALID, connect=FakeConn, tmp_dir=work)
+
+    assert calls == []
+
+
 def test_monthly_refresh_runs_in_one_transaction(monkeypatch, tmp_path):
     folder = _snapshot(
         tmp_path,
