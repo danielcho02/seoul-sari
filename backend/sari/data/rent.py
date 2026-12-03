@@ -610,21 +610,26 @@ def refresh_rent_stats(
     window_months: int = WINDOW_MONTHS,
     max_unmapped_share: float = MAX_UNMAPPED_SHARE,
     expected_dongs: int = EXPECTED_DONGS,
+    preserve_current_period: bool = False,
 ) -> StatsResult:
     """rent_stats를 통째로 다시 만든다. 호출하는 쪽 트랜잭션 안에서 부른다.
 
-    운영 기간 종료일이 뒤로 가거나, 기간 안에 적재하지 않은 달이 있거나, 매핑 누락이 상한을
-    넘거나, 행정동 × 구간 'all'(type_mask 15) 값이 없으면 RentLoadError를 내서 호출하는 쪽
-    트랜잭션을 롤백한다.
+    월간 재처리는 현재 운영 종료일을 하한으로 삼을 수 있다. 그 외에 운영 기간 종료일이
+    뒤로 가거나, 기간 안에 적재하지 않은 달이 있거나, 매핑 누락 또는 커버리지 검사를
+    통과하지 못하면 RentLoadError를 내서 호출하는 쪽 트랜잭션을 롤백한다.
     """
     start, end = stats_period(as_of, exclude_recent_months, window_months)
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
     (current_end,) = fetch_one(conn, "SELECT max(period_end) FROM rent_stats")
     if current_end is not None and end < current_end:
-        raise RentLoadError(
-            "stale_stats_period",
-            f"운영 통계 기간을 과거로 변경할 수 없다: 현재 종료일 {current_end}, 요청 종료일 {end}",
-        )
+        if not preserve_current_period:
+            raise RentLoadError(
+                "stale_stats_period",
+                "운영 통계 기간을 과거로 변경할 수 없다: "
+                f"현재 종료일 {current_end}, 요청 종료일 {end}",
+            )
+        end = current_end
+        start = _month_start(end, 1 - window_months)
 
     # 서울 대체값이 빈칸을 채우므로 커버리지 검사만으로는 몇 달만 적재된 것을 못 잡는다.
     months = [_month_start(start, i).strftime("%Y-%m") for i in range(window_months)]

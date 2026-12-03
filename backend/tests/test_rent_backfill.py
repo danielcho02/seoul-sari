@@ -1,7 +1,7 @@
 """전월세 백필 수집기의 완료·중단·재개·변경 감지 테스트."""
 
 import json
-from datetime import date
+from datetime import date, datetime
 from http.client import IncompleteRead
 from threading import Barrier, Lock
 from unittest.mock import Mock
@@ -87,7 +87,9 @@ def test_backfill_success(tmp_path, monkeypatch, pages):
 
     monkeypatch.setattr(rent_backfill, "fetch_page", fake_fetch)
 
-    rent_backfill.collect(START, END, 4, tmp_path)
+    rent_backfill.main(
+        ["--start-month", START, "--end-month", END, "--max-pages", "4", "--root", str(tmp_path)]
+    )
 
     work, final = paths(tmp_path)
 
@@ -98,6 +100,7 @@ def test_backfill_success(tmp_path, monkeypatch, pages):
     assert calls == [1, 2, 3, 4, 1, 2, 3, 4]
 
     manifest = read_manifest(final)
+    assert "collection_mode" not in manifest
     months = list(iter_complete_months(final, manifest))
 
     assert [month for month, _ in months] == [
@@ -720,14 +723,14 @@ def test_monthly_refresh_without_current_month(tmp_path, monkeypatch, pages):
         fake_fetch,
     )
 
-    folder = rent_backfill.collect_monthly(
-        tmp_path,
-        as_of=date(2026, 12, 1),
-        max_pages=4,
-        workers=1,
-    )
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 1, 6, tzinfo=tz)
 
-    assert folder == (tmp_path / "raw" / "seoul-rent-backfill-2026-09-2026-11" / "2026-12-01")
+    monkeypatch.setattr(rent_backfill, "datetime", FrozenDateTime)
+    rent_backfill.main(["--monthly", "--max-pages", "4", "--workers", "1", "--root", str(tmp_path)])
+    folder = tmp_path / "raw" / "seoul-rent-backfill-2026-09-2026-11" / "2026-12-01"
 
     manifest = read_manifest(folder)
 
