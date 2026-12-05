@@ -1,6 +1,6 @@
 # S5b 프런트 API 통합 — TDD 근거
 
-브랜치 `feat/s5b-api-integration`(기준 `main` 01149e5). 근거: [개발 계획](../plan.md) 5장 S5b·부록 A·B, [S4 TDD](s4-area-api.tdd.md) 6장 "남은 일", [S5a TDD](s5a-frontend-mock.tdd.md), [화면 방향](../design/s5a-direction.md)(유지). 이슈 #16은 닫지 않는다(배포본 확인·사용자 테스트가 남음).
+브랜치 `feat/s5b-api-integration`(기준 `main` 01149e5). 근거: [개발 계획](../plan.md) 5장 S5b·부록 A·B, [S4 TDD](s4-area-api.tdd.md) 6장 "남은 일", [S5a TDD](s5a-frontend-mock.tdd.md), [화면 방향](../design/s5a-direction.md)(유지). 배포본 응답과 로컬 장애 복구를 확인한 기록은 [이슈 #16](https://github.com/danielcho02/seoul-sari/issues/16)에 있다.
 
 ## 무엇을 바꿨나
 
@@ -68,7 +68,7 @@
 | ts MEDIUM/LOW | 봉투 검사가 느슨하다, 5xx의 성공 봉투를 받는다, `Same<_, any>`, 주석, CRLF, 도구 버전 | 화면이 읽는 칸 검사·2xx만 성공, `IsAny`, 주석 수정, `.gitattributes` LF, openapi-typescript 정확한 버전 고정 |
 | 남김 | a11y LOW: 시트가 열릴 때 서버 칸 오류(`role=alert`)와 칸 설명이 두 번 읽힐 수 있다 / ts LOW: `scripts/api-types.d.mts`는 손으로 쓴 선언이라 `.mjs`와 어긋나도 잡히지 않는다 | S5a의 칸 오류 방식 그대로라 이 단계에서 바꾸지 않았다 / 함수 하나라 그대로 둔다 |
 
-## 남은 일
+## S5b 구현 당시의 후속 점검
 
 - **배포 때 할 일**(이 PR은 배포·SAM을 바꾸지 않았다)
   - CORS: `infra/template.yaml` HttpApi `CorsConfiguration`은 `AllowOrigins` = 사이트(S3 웹사이트 URL 또는 CloudFront 도메인)(+ `DevOrigin`), `AllowMethods` GET·POST·OPTIONS, `AllowHeaders` `content-type`, `MaxAge` 600. 클라이언트는 `content-type: application/json`(사전 요청 발생)과 `credentials: 'omit'`을 보내므로 지금 설정으로 맞다. 배포본에서 브라우저 콘솔에 CORS 오류가 없는지 본다.

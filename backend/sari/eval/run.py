@@ -197,9 +197,7 @@ def evaluate(
             raise ValueError(f"엔진 전환율이 없다({p.area_band}). R-ONE 전환율을 먼저 적재한다")
         dest_gu = world.station_dong[p.station][0][:5]
         km = shortest_km_to(world.graph, p.station)
-        # ⑤⑥·상위 5 목록은 통근 값과 운임 거리가 다 나오는 동만 본다. 가장 가까운 역은 승차역이
-        # 아니라 통근 값이 있어도 운임 거리가 없을 수 있다. 보조 계산 하나로 (검증용) 실행이 멈추지
-        # 않게 한다. 엔진 1위와 기준선 ①~④은 지금처럼 값이 없으면 멈춘다.
+        # B5·B6은 운임을 계산할 수 있는 후보만 정렬한다. 엔진 순위는 API 하드 필터를 따른다.
         minutes = {
             c: r.minutes
             for c, r in batch.dongs.items()
@@ -207,7 +205,7 @@ def evaluate(
         }
         ranking, empty_reason = engine_ranking(facts, batch.dongs, p, s.weights)
         lists = {
-            "engine": [c for c in ranking if c in minutes],
+            "engine": ranking,
             "rent": rent_sorted(p, facts, minutes),
             "commute": commute_sorted(p, facts, minutes),
         }
@@ -229,14 +227,7 @@ def evaluate(
                 arms[arm] = None
             else:
                 arms[arm] = outcome(code, p, rent, batch.dongs[code], km, s)
-        top = {
-            key: tuple(
-                outcome(code, p, rent, batch.dongs[code], km, s)
-                for code in codes[:TOP_N]
-                if (rent := facts[code].rent) is not None  # 세 목록 모두 시세가 있는 동만 담는다
-            )
-            for key, codes in lists.items()
-        }
+        top = {key: tuple(codes[:TOP_N]) for key, codes in lists.items()}
         results.append(PersonaResult(p, arms, top, frozenset(ranking), empty_reason))
     return results
 
@@ -304,13 +295,7 @@ def write_results(
         "data": data,
         "settings": settings,
         "outcomes": rows,
-        "rankings": [
-            {
-                "persona_id": r.persona.id,
-                **{key: [o.adm_cd10 for o in values] for key, values in r.top.items()},
-            }
-            for r in results
-        ],
+        "rankings": [{"persona_id": r.persona.id, **r.top} for r in results],
     }
     files = {
         "personas.csv": _csv_text(
