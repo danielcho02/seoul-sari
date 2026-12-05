@@ -25,6 +25,7 @@ shortcut: 원본을 다시 읽는다. S1b가 rent_contract에 LOTNO_SE를 담으
 """
 
 import argparse
+import hashlib
 import itertools
 import json
 import logging
@@ -39,9 +40,9 @@ from typing import Any, LiteralString
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from sari.commute.build import commute_paths, file_sha256
+from sari.commute.build import commute_paths
 from sari.commute.calc import dong_station_walk, haversine_km
-from sari.commute.graph import Graph, load_graph
+from sari.commute.graph import Graph, parse_graph
 from sari.data.adm_dong import LoadHeldError
 from sari.data.amenity import CATEGORIES
 from sari.data.apartments import MAX_BAD_SHARE, load_apartments
@@ -728,7 +729,7 @@ def _compute_points(
     # dong_score처럼 서울 전체에 자료가 없는 카테고리는 개수를 null로 둔다(0은 "주변에 없음").
     active = {c for c in CATEGORIES if any(row[0].get(c) is not None for row in stored)}
     dong_version = ",".join(sorted({row[1] for row in stored}))
-    version = f"graph={graph_sha256};dong_score={dong_version};point_inputs={point_inputs}"
+    version = f"graph={graph_sha256};dong_score={dong_version};point_inputs_v2={point_inputs}"
     chunks = 0
     for chunk in itertools.batched(points, chunk_size):
         with conn.transaction():
@@ -822,7 +823,9 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
     단지 목록이 낡았거나 점수가 빠진 건물이 있으면 SystemExit(종료 코드 1)다.
     """
     _check_chunk_size(args.chunk_size)
-    graph, graph_sha256 = load_graph(args.graph), file_sha256(args.graph)
+    graph_bytes = args.graph.read_bytes()
+    graph = parse_graph(json.loads(graph_bytes.decode("utf-8")))
+    graph_sha256 = hashlib.sha256(graph_bytes).hexdigest()
     if not graph.stations:
         raise ValueError(f"그래프에 역이 없다: {args.graph}")
     _require_idle(conn)

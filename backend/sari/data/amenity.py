@@ -44,6 +44,12 @@ HIRA_HOSPITAL_SOURCE = "hira-hospital"
 HIRA_PHARMACY_SOURCE = "hira-pharmacy"
 HIRA_EXPECTED_DISTRICTS = 25
 
+# 건물/행정동 반경 집계와 건물 발행 입력 지문이 같은 원천 선택 규칙을 쓴다.
+PREFERRED_HIRA_UNITS = """
+    SELECT source, unit FROM load_unit
+    WHERE citywide_verified AND row_count > 0 AND source IN ('hira-hospital', 'hira-pharmacy')
+"""
+
 HIRA_CATEGORIES = {
     HIRA_HOSPITAL_SOURCE: "clinic",
     HIRA_PHARMACY_SOURCE: "pharmacy",

@@ -8,6 +8,8 @@ from typing import LiteralString
 import psycopg
 from psycopg import sql
 
+from sari.data.amenity import PREFERRED_HIRA_UNITS
+
 # 건물 구축 결과가 어떤 입력 DB에 의존하는지 확인한다.
 # 실행 시각만 달라지는 computed_at은 입력 지문에서 제외한다.
 INPUTS: dict[str, LiteralString] = {
@@ -55,7 +57,19 @@ INPUTS: dict[str, LiteralString] = {
         FROM dong_score
         ORDER BY adm_cd10 COLLATE "C"
     """,
+    "preferred_hira_units": PREFERRED_HIRA_UNITS + ' ORDER BY source COLLATE "C", unit COLLATE "C"',
 }
+
+# 구 v1 파일의 7개 지문은 원래 COPY 열·순서·직렬화를 유지한다.
+V1_INPUTS = (
+    "rent_contract",
+    "rent_stats",
+    "adm_dong",
+    "adm_beop_map",
+    "amenity",
+    "bus_stop",
+    "dong_score",
+)
 
 
 def session_format(conn: psycopg.Connection) -> None:
@@ -89,7 +103,7 @@ def input_fingerprints(
 
 
 CANDIDATE_INPUTS = ("rent_contract", "rent_stats", "adm_dong", "adm_beop_map")
-POINT_INPUTS = ("amenity", "bus_stop", "dong_score")
+POINT_INPUTS = ("amenity", "bus_stop", "dong_score", "preferred_hira_units")
 
 
 def stage_digest(fingerprints: Mapping[str, str], names: Sequence[str]) -> str:
