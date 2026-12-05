@@ -2,6 +2,10 @@
 
 서울 대학생·직장인에게 예산(보증금·월세), 직장·학교까지 대중교통 통근시간, 생활편의시설 선호를 반영해 행정동과 후보 건물·단지를 추천하고 그 이유를 설명하는 AWS 기반 웹 서비스다.
 
+## 개발 범위
+
+이 저장소에는 서비스 구현과 배포에 필요한 코드, 기술 문서, 자동 테스트, 운영 점검을 둔다. 수락 여부는 API 계약, 입력별 기대 결과, 데이터 무결성, 배포 환경의 성능 및 복구 검증으로 판단한다. 사용자 연구·외부인 섭외·제품 성과 분석·발표 자료는 저장소 업무 범위에서 제외한다.
+
 ## 문서
 
 - PRD: `docs/PRD.md` · 사전 조사: `docs/research/2026-09-23-feasibility.md`
@@ -42,7 +46,7 @@ CI(`.github/workflows/ci.yml`)가 PR마다 돌리는 것: 백엔드 `uv sync --l
 - 백엔드(`backend/`): `uv sync --group model`(CI와 같다. 빼면 `sari.model` 테스트가 import 오류) · `uv run ruff check .` · `uv run ruff format --check .` · `uv run pytest` · 로컬 서버 `uv run uvicorn sari.api.main:app --reload`
 - DB(로컬): `docker compose up -d db` · `uv run python -m sari.db.migrate` · 행정동 `uv run python -m sari.data.adm_dong fetch|load <스냅샷 폴더>|export-map`, 행정동↔법정동 `uv run python -m sari.data.kikmix fetch|load <스냅샷 폴더>`(adm_dong 다음에). DB 테스트는 `TEST_DATABASE_URL`이 있어야 돈다(`.env.example`). 마이그레이션 파일은 `backend/sari/db/migrations/YYYYMMDDHHMM_설명.sql`(적용기가 모든 파일을 한 트랜잭션에서 돌리므로 `CREATE INDEX CONCURRENTLY`는 쓸 수 없고, `ALTER TYPE ... ADD VALUE`로 더한 값은 같은 실행 안에서 쓸 수 없다)
 - 예상 월세 모델(S7a, 로컬 배치 전용): `uv sync --group model` · `uv run python -m sari.model.rent_model train|evaluate|export --as-of <원본 수집일>`(DB는 `DATABASE_URL`, `--synthetic <seed>`면 합성 데이터). 결과는 `data/derived/rent-model/<수집일>/`. scikit-learn·pandas는 `model` 그룹에만 있고 `requirements.txt`(API Lambda)에는 넣지 않는다. 모델 카드 `docs/eval/rent-model.md`
-- 추천 엔진 검증(S8a·S8b): 조정은 `uv run python -m sari.eval.run --split tuning --seed <시드> --out <새폴더>`로 실행한다. 기준 검증은 `--split heldout`과 `--commit <전체커밋SHA>`를 사용한다. [실행 조건과 출력](docs/eval/recommendation-checks.md).
+- 추천 엔진 회귀(S8a·S8b)는 고정 시드·스냅샷으로 엔진과 기준선의 선택 동, 순위, 빈 결과 및 개별 조건을 재현한다. [실행 조건과 출력](docs/eval/recommendation-checks.md).
 - 의존성을 바꾸면: `uv export --no-dev --no-hashes --no-emit-project -o requirements.txt`(SAM 빌드용, CI가 일치를 검사한다)
 - 프런트(`frontend/`): `npm ci` · `npm run lint` · `npm test` · `npm run coverage` · `npm run build` · 개발 서버 `npm run dev`(`/health`·`/v1`을 8000으로 프록시. 실제 API는 `frontend/.env.local`에 `VITE_API_MODE=live`, 기본은 목업) · API 계약 타입 `npm run gen:api`(`docs/api/openapi.json` → `src/api/openapi.snapshot.json`·`schema.gen.ts`)
 - 인프라(저장소 루트): `sam validate --lint --template infra/template.yaml` · `python infra/build_lambda.py`(Lambda 소스 준비 및 캐시 없는 SAM 빌드). 신규 clone에서는 `docs/deploy.md` 2·8장에 따라 통근 가공 파일을 먼저 복구한다. 준비 단계 없이 `sam build`만 실행하지 않는다.
