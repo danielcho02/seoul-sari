@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sari.api.main import app
+from sari.api.safety_source import SafetySource
 
 FIRST = "1162059500"
 SECOND = "1162059600"
@@ -28,11 +29,7 @@ def data(migrated_db, monkeypatch):
             """,
                 (code, code[:8], code[:5], 127 + index / 10, 127 + (index + 1) / 10),
             )
-        conn.execute("""
-            INSERT INTO load_unit(source,unit,row_count,max_row_count,checksum,snapshot)
-            VALUES ('safety-cctv','cctv',1,1,'c-digest','c-snapshot'),
-                   ('safety-bell','bell',1,1,'b-digest','b-snapshot')
-        """)
+        load_units(conn)
         conn.execute(
             """
             INSERT INTO dong_safety_score(adm_cd10,safety_score,facility_counts,inputs_version)
@@ -50,6 +47,14 @@ def data(migrated_db, monkeypatch):
         """)
     monkeypatch.setenv("DATABASE_URL", migrated_db)
     return migrated_db
+
+
+def load_units(conn):
+    conn.execute("""
+        INSERT INTO load_unit(source,unit,row_count,max_row_count,checksum,snapshot)
+        VALUES ('safety-cctv','cctv',1,1,'c-digest','c-snapshot'),
+               ('safety-bell','bell',1,1,'b-digest','b-snapshot')
+    """)
 
 
 def publish(conn):
@@ -70,6 +75,43 @@ def result(code):
     assert body["success"] is True and body["error"] is None and body["meta"] is None
     assert body["data"]["adm_cd10"] == code
     return body["data"]
+
+
+@pytest.mark.parametrize("state", ["unapproved", "old-version", "changed-cctv", "missing-bell"])
+def test_building_radius_and_dong_fallback_hide_unpublished_scores(data, state):
+    with psycopg.connect(data) as conn:
+        if state != "unapproved":
+            publish(conn)
+        if state == "old-version":
+            conn.execute("UPDATE dong_safety_score SET inputs_version='release=old'")
+        elif state == "changed-cctv":
+            conn.execute("UPDATE load_unit SET checksum='changed' WHERE unit='cctv'")
+        elif state == "missing-bell":
+            conn.execute("DELETE FROM load_unit WHERE unit='bell'")
+        source = SafetySource()
+        counts = source.buildings(conn, {"building": (FIRST, 37.55, 127.05)})
+        assert (counts, source.dongs(conn, [FIRST])) == ({}, {})
+
+
+def test_building_radius_counts_only_official_sources_and_preserves_null(data):
+    source = SafetySource()
+    points = {"building": (FIRST, 37.55, 127.05)}
+    with psycopg.connect(data) as conn:
+        publish(conn)
+        conn.execute("""
+            INSERT INTO safety_facility(source,source_id,kind,purpose,geom,base_date)
+            SELECT source,'extra',kind,'fixture',ST_SetSRID(ST_MakePoint(127.05,37.55),4326),
+                   CURRENT_DATE
+            FROM (VALUES ('other','cctv'), ('safety-cctv','bell'), ('safety-bell','cctv'))
+                 AS f(source,kind)
+        """)
+        conn.execute("SET LOCAL ROLE sari_read")
+        counts = source.buildings(conn, points)["building"]
+        assert (counts.cctv_count, counts.bell_count) == (1, 0)
+        conn.execute("RESET ROLE")
+        conn.execute("""UPDATE dong_safety_score SET facility_counts='{"cctv":null,"bell":1}'""")
+        counts = source.buildings(conn, points)["building"]
+        assert (counts.cctv_count, counts.bell_count) == (None, 0)
 
 
 def test_published_points_and_single_border_owner_with_read_role(data, monkeypatch):

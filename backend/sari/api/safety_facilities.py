@@ -1,8 +1,10 @@
 """선택한 행정동 지도에 표시할 승인 방범시설 점을 조회한다."""
 
 from fastapi import APIRouter
+from psycopg import sql
 
 from sari.api.errors import validation_error
+from sari.api.safety_source import PUBLISHED_SAFETY
 from sari.api.schemas import (
     AdmCd10,
     ErrorEnvelope,
@@ -14,20 +16,8 @@ from sari.recommend import connect_read_only
 
 router = APIRouter()
 
-# 발행기가 한 트랜잭션에 기록한 release, 두 원천의 적재 지문, 동 점수의
-# inputs_version을 같은 SELECT 시점에 대조한다. 개소 수 0도 확인된 종류다.
-_FACILITIES = """
-WITH latest_release AS (
-    SELECT manifest_key, manifest_sha256 FROM safety_release
-    ORDER BY collected DESC LIMIT 1
-), published AS (
-    SELECT 'release=' || r.manifest_key || ':' || r.manifest_sha256 ||
-           ';cctv=' || c.snapshot || ':' || c.checksum ||
-           ';bell=' || b.snapshot || ':' || b.checksum AS version
-    FROM latest_release r
-    JOIN load_unit c ON c.source='safety-cctv' AND c.unit='cctv'
-    JOIN load_unit b ON b.source='safety-bell' AND b.unit='bell'
-), selected AS (
+_FACILITIES = PUBLISHED_SAFETY + sql.SQL("""
+, selected AS (
     SELECT d.adm_cd10, d.geom,
            (s.facility_counts ->> 'cctv') IS NOT NULL AS known_cctv,
            (s.facility_counts ->> 'bell') IS NOT NULL AS known_bell
@@ -46,7 +36,7 @@ FROM selected d LEFT JOIN safety_facility f ON
         WHERE other.adm_cd10 < d.adm_cd10 AND ST_Intersects(other.geom, f.geom)
     )
 ORDER BY f.kind, f.source_id
-"""
+""")
 
 _ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (413, 422, 500, 503)}
 
