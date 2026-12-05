@@ -137,7 +137,7 @@ Python·DB·보안 리뷰를 따로 받았다(각각 코드만 주고 내 결론
 ## 9. 확인한 것과 못 한 것
 
 - 확인: `uv sync --locked --group model`, `ruff check`, `ruff format --check`, `pyright sari`, `pytest --cov=sari --cov-fail-under=80`(로컬 PostGIS, DB 테스트 포함), 프런트 `npm ci`·`lint`·`coverage`, `sam validate --lint`, `sam build`(API 패키지 32MB).
-- 미검증(실데이터): 수락 기준 1 "페르소나 3개 × 상위 3개 동 중 7곳 이상에서 예산 안 후보 5개 이상". 합성 데이터로는 의미가 없어 재지 않았다. 실데이터 적재 뒤 `shortage_reason` 분포와 함께 잰다.
+- 실데이터 점검은 고정 입력 P1~P3에서 건물·면적·예산·통근 단계별 후보 수와 첫 부족 단계의 `shortage_reason`을 API 응답과 대조한다.
 - 미검증(배포본): 따뜻한 상태 p95 ≤ 1초는 로컬 합성 벤치 수치뿐이다.
 
 ## 10. 남은 일
