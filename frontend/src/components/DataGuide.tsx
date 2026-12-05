@@ -1,6 +1,7 @@
 import type { AreaMeta } from '../api/types'
 import { SAFETY_PROXY_NOTE } from '../lib/safety'
 import { CREDITS_PAGE } from '../media/media'
+import ApartmentCoordinateSources from './ApartmentCoordinateSources'
 
 // public/data/adm_dong_20260701.geojson의 attribution과 같아야 한다(App.test가 확인).
 export const GEO_ATTRIBUTION =
@@ -75,6 +76,12 @@ export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; i
           </a>
         </dd>
       </div>
+      {!isSample && (
+        <div>
+          <dt>아파트 좌표 출처</dt>
+          <dd><ApartmentCoordinateSources /></dd>
+        </div>
+      )}
       <div>
         <dt>사진</dt>
         <dd>

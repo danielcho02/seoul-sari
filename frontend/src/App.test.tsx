@@ -127,6 +127,8 @@ describe('shell and input screen', () => {
     expect(within(guide).getByRole('link', { name: 'OSM 저작권' })).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright')
     expect(guide).toHaveTextContent('공공누리 제1유형')
     expect(guide).toHaveTextContent('서울 열린데이터광장 전월세가 정보')
+    expect(guide).toHaveTextContent('아파트 좌표 출처')
+    expect(within(guide).getByRole('link', { name: 'GIS건물통합정보 (새 탭에서 열림)' })).toBeInTheDocument()
     expect(guide).toHaveTextContent('안심 · 방범시설')
     // 이미 16:10인 원본은 자르지 않는다(R1-15).
     expect(guide).toHaveTextContent('필요하면 16:10으로 자르고 WebP로 바꿨습니다')
@@ -159,6 +161,7 @@ describe('shell and input screen', () => {
     const guide = screen.getByRole('dialog', { name: '데이터 안내' })
     expect(guide).not.toHaveTextContent('실거래')
     expect(guide).not.toHaveTextContent('열린데이터광장')
+    expect(guide).not.toHaveTextContent('아파트 좌표 출처')
     expect(guide).not.toHaveTextContent('국토교통부')
     expect(guide).not.toHaveTextContent('전월세전환율')
     expect(guide).toHaveTextContent('예시 데이터')
