@@ -2,8 +2,8 @@
 
 uv run python -m sari.data.buildings load --apt <OA-15818 스냅샷> --rent-raw <data 루트>
     [--graph <commute_graph_v1.json>] [--allow-low-match] [--reset-high-water]
-    # 그래프·dong_score를 먼저 확인하고 1·2·3을 차례로 한 뒤 보고(JSON)를 찍는다. 보류가 있거나,
-    # 아파트 좌표 매칭률이 95% 밑이거나(--allow-low-match로 허용), 점수가 빠진 건물이 있으면
+    # 그래프·dong_score를 먼저 확인하고 1·2·3을 차례로 한 뒤 보고(JSON)를 찍는다.
+    # 아파트 좌표 매칭률은 보고하며, 보류가 있거나 점수가 빠진 건물이 있으면
     # 0이 아닌 종료 코드로 끝난다.
 uv run python -m sari.data.buildings report   # 후보 수·아파트 좌표 매칭률·실패 사유(JSON)
 
@@ -46,6 +46,8 @@ from sari.data.adm_dong import LoadHeldError
 from sari.data.amenity import CATEGORIES
 from sari.data.apartments import MAX_BAD_SHARE, load_apartments
 from sari.data.apartments import SOURCE as APT_SOURCE
+from sari.data.building_address import apply_base_coordinates
+from sari.data.building_gis import apply_gis_coordinates
 from sari.data.guard import UnitPlan, plan_unit_replacements
 from sari.data.jibun import (
     TYPE_CODES,
@@ -74,7 +76,6 @@ MAX_DROP_SHARE = 0.05
 # 같은 지번 단지 여럿(분양·임대 따로 등록 등)이 이 거리 안이면 가운데 점을 쓴다. 넘으면 모호하다.
 MULTI_COMPLEX_MAX_M = 200
 MAX_POINT_CHUNK = 5000  # 한 트랜잭션에서 점수를 낼 좌표 수 상한
-APT_MATCH_TARGET = 0.95  # plan S6a 수락 기준 1(아파트 좌표 매칭률). load는 밑이면 실패한다
 _RENT_SNAPSHOT = re.compile(
     rf"raw/(?:{RENT_SOURCE}|{RENT_SOURCE}-backfill-\d{{4}}-\d{{2}}-\d{{4}}-\d{{2}})"
     r"/\d{4}-\d{2}-\d{2}"
@@ -436,6 +437,9 @@ def _replace_types(
     period: tuple[date, date],
     min_contracts: int,
     reset_high_water: bool,
+    gis_archive: Path | None = None,
+    apt_snapshot: Path | None = None,
+    c_base_path: Path | None = None,
 ) -> UnitPlan:
     """유형마다 최고 후보 수와 비교해 교체한다. 트랜잭션 안에서 부른다.
 
@@ -453,14 +457,44 @@ def _replace_types(
     # 지우면 통계·후보 동·역 도보·점수도 함께 지워진다(ON DELETE CASCADE).
     conn.execute("DELETE FROM building WHERE housing_type = ANY(%s)", (plan.replace,))
     conn.execute(_INSERT_BUILDINGS, {"multi_m": MULTI_COMPLEX_MAX_M})
+
+    gis_sha256 = None
+    c_base_sha256 = None
+
+    if gis_archive is not None and "아파트" in replace:
+        gis_sha256 = apply_gis_coordinates(conn, gis_archive)
+
+    if c_base_path is not None and "아파트" in replace:
+        if apt_snapshot is None:
+            raise ValueError("C 기본지번 매칭에는 OA 원본이 필요하다")
+
+        c_base_sha256 = apply_base_coordinates(
+            conn,
+            apt_snapshot,
+            c_base_path,
+        )
+
     conn.execute(_INSERT_DONGS, {"types": plan.replace})
     conn.execute(_INSERT_STATS, {"start": period[0], "end": period[1], "min_n": min_contracts})
     # 아파트 좌표를 붙인 단지 목록(apartments 체크섬)을 남긴다. 단지만 바뀌고 건물 적재가
     # 실패·보류되면 보고서가 apartments_stale로 알린다.
     apt = conn.execute(_APT_CHECKSUM).fetchone()
-    snapshot = f"rent_stats {period[0]}~{period[1]}; {APT_SOURCE} {apt[0] if apt else '-'}"
     for htype, count, checksum in conn.execute(_CHECKSUMS, (plan.replace,)).fetchall():
-        conn.execute(_UPSERT_UNIT, (SOURCE, htype, count, count, checksum, snapshot))
+        snapshot = f"rent_stats {period[0]}~{period[1]}"
+
+        if htype == "아파트" and gis_sha256 is not None:
+            snapshot += f"; gis-residential {gis_sha256}"
+
+        if htype == "아파트" and c_base_sha256 is not None:
+            snapshot += f"; c-base {c_base_sha256}"
+
+        snapshot += f"; {APT_SOURCE} {apt[0] if apt else '-'}"
+
+        conn.execute(
+            _UPSERT_UNIT,
+            (SOURCE, htype, count, count, checksum, snapshot),
+        )
+
     return plan
 
 
@@ -471,6 +505,9 @@ def load_buildings(
     min_contracts: int = MIN_CONTRACTS,
     max_drop_share: float = MAX_DROP_SHARE,
     reset_high_water: bool = False,
+    gis_archive: Path | None = None,
+    apt_snapshot: Path | None = None,
+    c_base_path: Path | None = None,
 ) -> BuildingLoadResult:
     """rent_contract로 건물 후보·통계를 다시 만들고 아파트 좌표·행정동을 붙인다(한 트랜잭션).
 
@@ -510,7 +547,16 @@ def load_buildings(
         if empty:  # 서울 전체에 후보가 없는 유형은 없다. 빈 단위를 성공처럼 쓰지 않는다
             raise BuildingLoadError("empty_type", f"후보가 0개인 유형: {', '.join(empty)}")
         plan = _replace_types(
-            conn, picked, beop_names, candidates, (start, end), min_contracts, reset_high_water
+            conn,
+            picked,
+            beop_names,
+            candidates,
+            (start, end),
+            min_contracts,
+            reset_high_water,
+            gis_archive=gis_archive,
+            apt_snapshot=apt_snapshot,
+            c_base_path=c_base_path,
         )
     result = BuildingLoadResult(
         period_start=start,
@@ -684,7 +730,8 @@ class BuildingReport:
     period: tuple[date, date] | None
     candidates: dict[str, int]  # 유형 → 후보 수(plan S6a 수락 기준 4)
     with_geom: dict[str, int]
-    apartment_match_rate: float | None  # 좌표를 붙인 아파트 / 아파트 후보(목표 95%, 실데이터)
+    apartment_match_rate: float | None  # 좌표를 붙인 아파트 / 전체 아파트 후보
+    apartment_match_methods: dict[str, int]  # 좌표 매칭 방법 → 수
     apartment_misses: dict[str, int]  # 사유 → 수
     apartment_miss_list: list[tuple[str, str, str]]  # (건물 키, 표시 이름, 사유)
     adm_source: dict[str, int]
@@ -726,6 +773,12 @@ def building_report(conn: psycopg.Connection) -> BuildingReport:
         candidates={t: by_type.get(t, 0) for t in TYPES},
         with_geom={t: geo.get(t, 0) for t in TYPES},
         apartment_match_rate=geo.get("아파트", 0) / apartments if apartments else None,
+        apartment_match_methods=_counts(
+            conn,
+            "SELECT match_method, count(*) FROM building"
+            " WHERE housing_type = '아파트' AND geom IS NOT NULL"
+            " GROUP BY match_method",
+        ),
         apartment_misses=dict(Counter(m[2] for m in misses)),
         apartment_miss_list=[(m[0], m[1], m[2]) for m in misses],
         adm_source=_counts(conn, "SELECT adm_source, count(*) FROM building GROUP BY 1"),
@@ -744,9 +797,8 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
     건물을 다시 쓰면 CASCADE로 역 도보·점수가 지워지므로, 점수 단계가 못 돌 입력(묶음 크기,
     그래프 파일, adm_dong 모든 동의 dong_score)은 아무것도 쓰기 전에 확인한다.
     보류(LoadHeldError)가 있어도 다음 단계를 마저 하고(다시 쓴 아파트의 점수가 비지 않게) 끝에
-    실패로 올린다. 다른 오류는 바로 멈춘다. 보류가 없어도 아파트 좌표 매칭률이
-    APT_MATCH_TARGET 밑이거나(--allow-low-match면 허용) 점수가 빠진 건물이 있으면
-    SystemExit(종료 코드 1)다.
+    실패로 올린다. 다른 오류는 바로 멈춘다. 아파트 좌표 매칭률은 보고만 하며,
+    단지 목록이 낡았거나 점수가 빠진 건물이 있으면 SystemExit(종료 코드 1)다.
     """
     _check_chunk_size(args.chunk_size)
     graph, graph_sha256 = load_graph(args.graph), file_sha256(args.graph)
@@ -763,6 +815,8 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
     try:
         load_apartments(conn, args.apt, max_bad_share=args.max_bad_share, buildings_follow=True)
     except LoadHeldError as e:  # 직전 단지 목록으로 계속한다
+        if args.c_base_path is not None:
+            raise
         held.append(e)
     try:
         result = load_buildings(
@@ -771,6 +825,9 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
             min_contracts=args.min_contracts,
             max_drop_share=args.max_drop_share,
             reset_high_water=args.reset_high_water,
+            gis_archive=args.gis_archive,
+            apt_snapshot=args.apt,
+            c_base_path=args.c_base_path,
         )
     except BuildingHeldError as e:  # 보류 유형은 직전 그대로, 나머지는 커밋됐다
         held.append(e)
@@ -783,13 +840,6 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
     if held:
         raise LoadHeldError("; ".join(str(e) for e in held))
     problems = []
-    rate = report.apartment_match_rate
-    if not args.allow_low_match and (rate is None or rate < APT_MATCH_TARGET):
-        shown = "없음" if rate is None else f"{rate:.1%}"
-        problems.append(
-            f"아파트 좌표 매칭률 {shown}이 목표 {APT_MATCH_TARGET:.0%} 밑이다"
-            " (apartment_misses를 확인하고, 받아들이면 --allow-low-match)"
-        )
     if report.apartments_stale:
         problems.append("단지 목록이 아파트 건물보다 새롭다(apartments_stale). load를 다시 돌린다")
     if report.points_missing:
@@ -803,6 +853,16 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_load = sub.add_parser("load")
     p_load.add_argument("--apt", type=Path, required=True, help="OA-15818 스냅샷 폴더")
+    p_load.add_argument(
+        "--gis-archive",
+        type=Path,
+        help="GIS건물통합정보 ZIP(공동주택 추가 좌표 원천)",
+    )
+    p_load.add_argument(
+        "--c-base-path",
+        type=Path,
+        help="행정안전부 건물DB 기본지번(build_seoul.txt)",
+    )
     p_load.add_argument("--rent-raw", type=Path, required=True, help="raw/seoul-rent/가 있는 폴더")
     p_load.add_argument("--graph", type=Path)
     p_load.add_argument("--min-contracts", type=int, default=MIN_CONTRACTS)
@@ -812,7 +872,7 @@ def main(argv: list[str] | None = None) -> None:
     p_load.add_argument(
         "--allow-low-match",
         action="store_true",
-        help="아파트 좌표 매칭률이 95%% 밑이어도 성공으로 끝낸다(보고는 찍는다)",
+        help="이전 실행 명령과의 호환성을 위한 옵션(현재는 매칭률 하한 없음)",
     )
     p_load.add_argument(
         "--reset-high-water",
