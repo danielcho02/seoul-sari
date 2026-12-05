@@ -136,7 +136,7 @@ def _require_idle(conn: psycopg.Connection) -> None:
 # ── 지번구분: 원본 스냅샷 다시 읽기 ───────────────────────────
 
 
-def _lot_kinds(
+def load_lot_kinds(
     conn: psycopg.Connection,
     rent_raw: Path,
     months: set[str],
@@ -242,7 +242,7 @@ def _group_contracts(
     )
     mapped = [r for r in rows if r[2] in beop_names]
     excluded: Counter[str] = Counter(unmapped_beop=len(rows) - len(mapped))
-    kinds = _lot_kinds(conn, rent_raw, {r[1] for r in mapped})
+    kinds = load_lot_kinds(conn, rent_raw, {r[1] for r in mapped})
     missing = [r[0] for r in mapped if r[0] not in kinds]
     if missing:
         raise BuildingLoadError(

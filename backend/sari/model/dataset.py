@@ -7,13 +7,23 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import psycopg
 
+from sari.data.buildings import load_lot_kinds
+from sari.data.jibun import (
+    TYPE_CODES,
+    JibunError,
+    normalize_jibun,
+    parse_lot_kind,
+)
+from sari.data.jibun import (
+    building_key as canonical_building_key,
+)
 from sari.data.rent import EXCLUDE_RECENT_MONTHS, stats_period
-from sari.data.rent_clean import DETACHED
 
 TEST_MONTHS = 2  # 제외하는 최근 2개월 바로 앞의 완전한 2개월이 시험 기간이다(plan S7a)
 CONTRACT_COLUMNS = (
@@ -24,7 +34,16 @@ TARGET = "rent_man"
 DEPOSIT = "deposit_man"
 CATEGORICAL = ("gu", "housing_type")
 # 법정동(서울 약 470개)은 HGB 범주 상한 255를 넘어 코드 숫자(beop_code)로 넣는다.
-NUMERIC = ("beop_code", "area_m2", "build_year", "floor", DEPOSIT, "month_idx", "station_walk_min")
+NUMERIC = (
+    "adm_code",
+    "beop_code",
+    "area_m2",
+    "build_year",
+    "floor",
+    DEPOSIT,
+    "month_idx",
+    "station_walk_min",
+)
 FEATURES = CATEGORICAL + NUMERIC
 BUILDING_FEATURES = ("station_walk_min", "build_year")  # S6a가 건물 키별로 넘기는 값
 # 전환율(R-ONE 월간)은 수집이 늦으면 마지막 값을 이어 쓰되(S1b) 이만큼까지만 쓴다. 더 오래된 값은
@@ -38,7 +57,7 @@ RATE_BANDS = ("le30", "30to60", "gt60")  # R-ONE 규모 구간
 
 _CONTRACTS = (
     "SELECT beop_cd10, housing_type, jibun_main, jibun_sub, floor, build_year, area_m2::float8,"
-    " deposit_man, rent_man, contract_date FROM rent_contract"
+    " deposit_man, rent_man, contract_date, natural_key, contract_month FROM rent_contract"
     " WHERE rent_kind = 'wolse' AND new_renewal = '신규'"
     " ORDER BY contract_date, natural_key"
 )
@@ -46,8 +65,46 @@ _RATES = "SELECT month, size_band, rate_pct::float8 FROM conversion_rate WHERE r
 
 
 def load_contracts(conn: psycopg.Connection) -> pd.DataFrame:
-    """신규 월세 계약만 읽는다. 전세·갱신·신규갱신 빈 값은 뺀다(데이터 규칙 4)."""
-    return pd.DataFrame(conn.execute(_CONTRACTS).fetchall(), columns=list(CONTRACT_COLUMNS))
+    """신규 월세 계약과 원본 복구에 필요한 식별자를 읽는다."""
+    return pd.DataFrame(
+        conn.execute(_CONTRACTS).fetchall(),
+        columns=[*CONTRACT_COLUMNS, "natural_key", "contract_month"],
+    )
+
+
+def attach_lot_kinds(
+    conn: psycopg.Connection,
+    contracts: pd.DataFrame,
+    rent_raw: Path,
+) -> pd.DataFrame:
+    """S6a와 동일한 원본 스냅샷에서 계약별 지번구분을 복구한다."""
+    supported = contracts["housing_type"].isin(TYPE_CODES)
+    selected = contracts.loc[supported]
+
+    if selected.empty:
+        return contracts.assign(lot_kind=None)
+
+    kinds = load_lot_kinds(
+        conn,
+        rent_raw,
+        set(selected["contract_month"]),
+    )
+
+    missing = selected.loc[
+        ~selected["natural_key"].isin(kinds),
+        "natural_key",
+    ]
+
+    if not missing.empty:
+        raise ValueError(
+            f"원본 스냅샷에서 지번구분을 찾지 못한 계약 "
+            f"{len(missing)}건(예: {missing.head(3).tolist()}). "
+            "rent_contract와 원본 스냅샷을 확인한다"
+        )
+
+    return contracts.assign(
+        lot_kind=contracts["natural_key"].map(lambda key: kinds.get(str(key))).where(supported)
+    )
 
 
 def load_rates(conn: psycopg.Connection) -> dict[tuple[date, str], float]:
@@ -56,20 +113,35 @@ def load_rates(conn: psycopg.Connection) -> dict[tuple[date, str], float]:
 
 
 def _jibun(value: object) -> str:
-    """본번·부번을 4자리로 맞춘다("123"·"0123" → "0123"). 빈 값(None·NaN)은 ""."""
-    text = "" if value is None or bool(pd.isna(value)) else str(value).strip()
-    return f"{int(text):04d}" if text.isdigit() else text
+    """지번 값을 정규화 함수에 넘길 문자열로 변환한다."""
+    return "" if value is None or bool(pd.isna(value)) else str(value).strip()
 
 
 def building_key(
-    beop_cd10: str, jibun_main: object, jibun_sub: object, housing_type: str
+    beop_cd10: str,
+    jibun_main: object,
+    jibun_sub: object,
+    housing_type: str,
+    lot_kind: object,
 ) -> str | None:
-    """건물 키 = 법정동코드-본번-부번-유형(D1·D2, 지번 0채움). 단독다가구·지번 없는 행은 None."""
-    # shortcut: rent_contract에 산 여부(LOTNO_SE)가 없어 키에서 뺐다. S6a 키가 정해지면 바꾼다.
-    main = _jibun(jibun_main)
-    if housing_type == DETACHED or not main:
+    """S6a와 동일한 PNU 기반 건물 키를 생성한다."""
+    if housing_type not in TYPE_CODES:
         return None
-    return f"{beop_cd10}-{main}-{_jibun(jibun_sub) or '0000'}-{housing_type}"
+
+    try:
+        jibun = normalize_jibun(
+            _jibun(jibun_main),
+            _jibun(jibun_sub),
+            san=parse_lot_kind(_jibun(lot_kind)),
+        )
+    except JibunError:
+        return None
+
+    return canonical_building_key(
+        beop_cd10,
+        jibun,
+        housing_type,
+    )
 
 
 def area_band(area: np.ndarray) -> np.ndarray:
@@ -170,10 +242,18 @@ def build_frame(
     if (c[TARGET] <= 0).any():
         raise ValueError("월세 계약(월세 > 0)만 받는다. 전세 행이 섞였다")
     when = pd.to_datetime(c["contract_date"])
-    keys = zip(c["beop_cd10"], c["jibun_main"], c["jibun_sub"], c["housing_type"], strict=True)
+    keys = zip(
+        c["beop_cd10"],
+        c["jibun_main"],
+        c["jibun_sub"],
+        c["housing_type"],
+        contracts["lot_kind"],
+        strict=True,
+    )
     frame = c.assign(
         contract_date=when,
         gu=c["beop_cd10"].str[:5],
+        adm_code=np.nan,
         beop_code=c["beop_cd10"].astype("int64"),
         month_idx=(when.dt.year * 12 + when.dt.month - 1).astype("int64"),  # month_idx()와 같다
         area_band=area_band(c["area_m2"].to_numpy()),
