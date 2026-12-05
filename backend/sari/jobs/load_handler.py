@@ -31,7 +31,16 @@ from sari.commute.build import SOURCES as _GRAPH_SOURCES
 from sari.commute.graph import load_graph
 from sari.commute.national_snapshot import SOURCE as NATIONAL_TIMETABLE_SOURCE
 from sari.commute.snapshot import GRAPH, WALK
-from sari.data import adm_dong, amenity, building_release, kikmix, rent, rone, safety
+from sari.data import (
+    adm_dong,
+    amenity,
+    building_release,
+    kikmix,
+    rent,
+    rent_model_release,
+    rone,
+    safety,
+)
 from sari.data.rent_source import RAW_BACKFILL_RE
 from sari.data.snapshot import (
     FILE_RE,
@@ -323,6 +332,44 @@ def load_building_release(
     return result
 
 
+def load_rent_model_release(
+    collected: date,
+    expected_sha256: str,
+) -> dict[str, Any]:
+    """Publish a hash-pinned S7a prediction snapshot."""
+    bucket = os.environ.get("SARI_DATA_BUCKET", "")
+
+    if not bucket:
+        raise ValueError("SARI_DATA_BUCKET is not configured")
+
+    source = rent_model_release.SOURCE
+    day = collected.isoformat()
+    prefix = f"derived/{source}/{day}"
+    s3 = cast(S3Client, boto3.client("s3"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp, prefix)
+
+        _download(
+            s3,
+            bucket,
+            prefix,
+            folder,
+            source,
+            day,
+            expected_manifest_sha256=expected_sha256,
+        )
+
+        graph_path, _ = build.commute_paths()
+
+        with _connect() as conn:
+            return rent_model_release.load_release(
+                conn,
+                folder,
+                build.file_sha256(graph_path),
+            )
+
+
 def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
     """허용된 내부 명령과 정확한 입력 형식만 받는다."""
     action = event.get("action")
@@ -374,6 +421,27 @@ def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
 
         with _connect() as conn:
             return building_release.inspect_dong_scores(conn)
+
+    if action == "load_rent_model_release":
+        if set(event) != {"action", "collected", "manifest_sha256"}:
+            raise ValueError("Invalid rent model release fields")
+
+        collected = event["collected"]
+        digest = event["manifest_sha256"]
+
+        if not isinstance(collected, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+            collected,
+        ):
+            raise ValueError("Invalid collected date")
+
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("Invalid manifest SHA-256")
+
+        return load_rent_model_release(
+            date.fromisoformat(collected),
+            digest,
+        )
 
     if action == "load_building_release":
         required = {"action", "collected", "manifest_sha256"}

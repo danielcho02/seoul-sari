@@ -502,15 +502,28 @@ def test_s7a_prediction_for_another_band_is_not_used(api, tmp_path):
     assert _building(res, bx.CHEONGRYONG, apt.key)["expected"]["source"] == "recent_median"
 
 
-def test_s7a_prediction_is_not_attached_to_a_san_lot(api, tmp_path):
-    # S7a 키에는 산 여부가 없어 산 10과 일반 10이 같은 키다. 산 건물에는 붙이지 않는다.
-    _with_predictions(api, bx.write_predictions(tmp_path, bx.prediction_rows(bx.SAN_ROW)))
+def test_s7a_prediction_is_attached_only_to_the_correct_san_lot(api, tmp_path):
+    rows = bx.prediction_rows(bx.SAN_ROW)
+    general_key = bx.SAN_ROW.key[:10] + "1" + bx.SAN_ROW.key[11:]
+    general_rows = [row.replace(bx.SAN_ROW.key, general_key) for row in rows]
+
+    _with_predictions(
+        api,
+        bx.write_predictions(tmp_path / "general", general_rows),
+    )
 
     res = _post(api, body())
-
     got = _building(res, bx.CHEONGRYONG, bx.SAN_ROW.key)
     assert got["expected"]["source"] == "recent_median"
-    assert got["address"].endswith("산10")
+
+    _with_predictions(
+        api,
+        bx.write_predictions(tmp_path / "san", rows),
+    )
+
+    res = _post(api, body())
+    got = _building(res, bx.CHEONGRYONG, bx.SAN_ROW.key)
+    assert got["expected"]["source"] == "model"
 
 
 def test_s7a_key_matches_the_model_export_key():
@@ -518,9 +531,11 @@ def test_s7a_key_matches_the_model_export_key():
     rent_model = pytest.importorskip("sari.model.rent_model")
 
     assert s7a_key("1162059500", False, 12, 3, "아파트") == model.building_key(
-        "1162059500", "0012", "0003", "아파트"
+        "1162059500", "0012", "0003", "아파트", "1"
     )
-    assert s7a_key("1162059500", True, 12, 3, "아파트") is None
+    assert s7a_key("1162059500", True, 12, 3, "아파트") == model.building_key(
+        "1162059500", "0012", "0003", "아파트", "2"
+    )
     # 열 이름으로 읽는다: API가 쓰는 열은 모델 내보내기 열의 부분집합이어야 한다(7열·9열 모두).
     assert set(COLUMNS) <= set(rent_model.EXPORT_COLUMNS)
 

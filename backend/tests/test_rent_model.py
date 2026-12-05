@@ -62,6 +62,7 @@ def contracts(*rows: dict) -> pd.DataFrame:
         "housing_type": "연립다세대",
         "jibun_main": "0123",
         "jibun_sub": "0004",
+        "lot_kind": "1",
         "floor": 3,
         "build_year": 2015,
         "area_m2": 23.0,
@@ -127,19 +128,19 @@ def test_synthetic_generator_is_seeded(syn):
 @pytest.mark.parametrize(
     ("main_no", "sub_no", "expected"),
     [
-        ("0123", "0004", "1162010200-0123-0004-연립다세대"),
-        ("123", "4", "1162010200-0123-0004-연립다세대"),
-        ("0123", None, "1162010200-0123-0000-연립다세대"),
-        (" 0123 ", "", "1162010200-0123-0000-연립다세대"),
+        ("0123", "0004", "1162010200101230004-row"),
+        ("123", "4", "1162010200101230004-row"),
+        ("0123", None, "1162010200101230000-row"),
+        (" 0123 ", "", "1162010200101230000-row"),
     ],
 )
 def test_building_key_zero_pads_jibun(main_no, sub_no, expected):
-    assert building_key("1162010200", main_no, sub_no, "연립다세대") == expected
+    assert building_key("1162010200", main_no, sub_no, "연립다세대", "1") == expected
 
 
 def test_detached_houses_and_missing_jibun_have_no_building_key():
-    assert building_key("1162010200", "0123", "0004", "단독다가구") is None
-    assert building_key("1162010200", None, None, "오피스텔") is None
+    assert building_key("1162010200", "0123", "0004", "단독다가구", "1") is None
+    assert building_key("1162010200", None, None, "오피스텔", "1") is None
 
 
 def test_frame_converts_rent_with_last_known_rate_by_area_band():
@@ -150,7 +151,7 @@ def test_frame_converts_rent_with_last_known_rate_by_area_band():
     # 2026-05 계약은 2026-04 값(4.8%)을 쓴다: 50 + 1000 × 4.8% ÷ 12 = 54
     assert f.loc[0, "rate_band"] == "le30" and f.loc[0, "area_band"] == "le33"
     assert f.loc[0, "conv_rent"] == pytest.approx(54.0)
-    assert f.loc[0, "gu"] == "11620" and f.loc[0, "building_key"].startswith("1162010200-")
+    assert f.loc[0, "gu"] == "11620" and f.loc[0, "building_key"].startswith("11620102001")
 
 
 def test_frame_rejects_months_without_a_known_rate():
@@ -168,8 +169,8 @@ def test_frame_rejects_non_wolse_rows():
 
 def test_frame_takes_s6a_building_features():
     c = contracts({}, {"build_year": None, "jibun_main": "0999"})
-    keys = [building_key("1162010200", "0123", "0004", "연립다세대")]
-    keys.append(building_key("1162010200", "0999", "0004", "연립다세대"))
+    keys = [building_key("1162010200", "0123", "0004", "연립다세대", "1")]
+    keys.append(building_key("1162010200", "0999", "0004", "연립다세대", "1"))
     buildings = pd.DataFrame({"station_walk_min": [4.0, 12.0], "build_year": [2001, 1999]}, keys)
 
     f = build_frame(c, RATES, buildings).set_index("building_key")
@@ -733,7 +734,7 @@ def test_report_records_the_conversion_rate_months_used(syn, frame, evaluation, 
 def test_frame_records_the_s6a_building_match_and_fails_near_zero():
     # M6: 건물 키 형식이 어긋나면(예: S6a PNU 키) 역 도보 특징이 말없이 모두 빈 값이 된다
     c = contracts({}, {"jibun_main": "0999"}, {"housing_type": "단독다가구"})
-    key = building_key("1162010200", "0123", "0004", "연립다세대")
+    key = building_key("1162010200", "0123", "0004", "연립다세대", "1")
     table = pd.DataFrame({"station_walk_min": [4.0], "build_year": [2001]}, [key])
     f = build_frame(c, RATES, table)
 
@@ -741,7 +742,7 @@ def test_frame_records_the_s6a_building_match_and_fails_near_zero():
     assert building_match(f) == {"rows": 2, "matched": 1, "rate": 0.5}
     assert building_match(build_frame(c, RATES)) is None
 
-    s6a_keys = pd.DataFrame({"station_walk_min": [4.0]}, ["1162010200101230004-row"])
+    s6a_keys = pd.DataFrame({"station_walk_min": [4.0]}, ["1162010200-0123-0004-row"])
     with pytest.raises(ValueError, match="매칭"):
         build_frame(c, RATES, s6a_keys)
 

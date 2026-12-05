@@ -175,8 +175,7 @@ DEPOSIT_STEPS = (500, 1000, 2000, 3000, 5000)
 
 
 def s7a_key(b: Bld) -> str:
-    """S7a(sari.model.dataset.building_key) 모양: 법정동-본번-부번-유형(산 여부 없음)."""
-    return f"{b.beop}-{b.main:04d}-{b.sub:04d}-{b.htype}"
+    return b.key
 
 
 def prediction_rows(b: Bld, band: str = "le33", source: str = "model") -> list[str]:

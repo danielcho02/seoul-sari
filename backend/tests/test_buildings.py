@@ -1097,7 +1097,7 @@ def test_backfill_snapshot_reads_only_requested_lot_kinds(tmp_path):
         def fetchall(self):
             return [("2026-09", relative)]
 
-    kinds = buildings._lot_kinds(
+    kinds = buildings.load_lot_kinds(
         FakeConnection(),
         tmp_path,
         {"2026-09"},
