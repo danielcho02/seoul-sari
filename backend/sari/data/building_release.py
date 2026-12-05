@@ -15,6 +15,19 @@ import psycopg
 from psycopg import sql
 
 from sari.commute.build import commute_paths, file_sha256
+from sari.data.building_inputs import (
+    CANDIDATE_INPUTS,
+    INPUTS,
+    POINT_INPUTS,
+    input_fingerprints,
+    stage_digest,
+)
+from sari.data.building_inputs import (
+    digest as _digest,
+)
+from sari.data.building_inputs import (
+    session_format as _session_format,
+)
 from sari.data.buildings import TYPES, building_report
 from sari.data.guard import plan_unit_replacements
 from sari.data.snapshot import (
@@ -104,61 +117,6 @@ ORDERS: dict[str, LiteralString] = {
     "building_score": 'building_key COLLATE "C"',
 }
 
-# 건물 구축 결과가 어떤 입력 DB에 의존하는지 확인한다.
-# 실행 시각만 달라지는 computed_at은 입력 지문에서 제외한다.
-INPUTS: dict[str, LiteralString] = {
-    "rent_contract": """
-        SELECT *
-        FROM rent_contract
-        WHERE contract_date BETWEEN
-            (SELECT min(period_start) FROM rent_stats)
-            AND
-            (SELECT max(period_end) FROM rent_stats)
-        ORDER BY natural_key COLLATE "C"
-    """,
-    "rent_stats": """
-        SELECT adm_cd10, type_mask, area_band,
-               rent_p25, rent_p50, rent_p75,
-               deposit_p25, deposit_p50, deposit_p75,
-               n, fallback, shared_beop, period_start, period_end
-        FROM rent_stats
-        ORDER BY adm_cd10 COLLATE "C",
-                 type_mask, area_band COLLATE "C"
-    """,
-    "adm_dong": """
-        SELECT *
-        FROM adm_dong
-        ORDER BY adm_cd10 COLLATE "C"
-    """,
-    "adm_beop_map": """
-        SELECT *
-        FROM adm_beop_map
-        ORDER BY adm_cd10 COLLATE "C", beop_cd10 COLLATE "C"
-    """,
-    "amenity": """
-        SELECT *
-        FROM amenity
-        ORDER BY source COLLATE "C", source_id COLLATE "C"
-    """,
-    "bus_stop": """
-        SELECT *
-        FROM bus_stop
-        ORDER BY id COLLATE "C"
-    """,
-    "dong_score": """
-        SELECT adm_cd10, amenity_score, transit_score,
-               amenity_counts, transit_inputs, inputs_version
-        FROM dong_score
-        ORDER BY adm_cd10 COLLATE "C"
-    """,
-}
-
-
-def _session_format(conn: psycopg.Connection) -> None:
-    conn.execute("SET LOCAL DateStyle TO 'ISO, YMD'")
-    conn.execute("SET LOCAL TimeZone TO 'UTC'")
-    conn.execute("SET LOCAL extra_float_digits TO 3")
-
 
 def _select(table: str) -> sql.Composed:
     return sql.SQL("SELECT {} FROM {} ORDER BY {}").format(
@@ -177,28 +135,6 @@ def _copy_out(
     with conn.cursor() as cur:
         with cur.copy(statement) as copy:
             return b"".join(bytes(chunk) for chunk in copy)
-
-
-def _digest(
-    conn: psycopg.Connection,
-    query: sql.Composable,
-) -> str:
-    statement = sql.SQL("COPY ({}) TO STDOUT WITH (FORMAT CSV, ENCODING 'UTF8')").format(query)
-
-    digest = hashlib.sha256()
-
-    with conn.cursor() as cur:
-        with cur.copy(statement) as copy:
-            for chunk in copy:
-                digest.update(chunk)
-
-    return digest.hexdigest()
-
-
-def input_fingerprints(
-    conn: psycopg.Connection,
-) -> dict[str, str]:
-    return {name: _digest(conn, sql.SQL(query)) for name, query in INPUTS.items()}
 
 
 DONG_SCORE_TOLERANCE = Fraction(1, 1_000_000)
@@ -487,6 +423,26 @@ def _check_units(
         raise ValueError("건물·단지 적재 기록과 실제 행 수 불일치")
 
 
+def _verify_build_inputs(
+    conn: psycopg.Connection, inputs: dict[str, str], units: list[list[Any]]
+) -> None:
+    # v1 파일을 읽는 load에서는 실행하지 않는다. 새 발행만 구축 시점 증거가 필요하다.
+    candidate_mark = "candidate_inputs=" + stage_digest(inputs, CANDIDATE_INPUTS)
+    if any(row[0] == "building" and candidate_mark not in row[5].split("; ") for row in units):
+        raise ValueError(
+            "건물 후보 구축 입력이 다르거나 기록이 없다. buildings load를 다시 실행한다"
+        )
+
+    point_mark = ";point_inputs=" + stage_digest(inputs, POINT_INPUTS)
+    stale = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM building_score "
+        "WHERE right(inputs_version, %s) IS DISTINCT FROM %s)",
+        (len(point_mark), point_mark),
+    ).fetchone()
+    if stale and stale[0]:
+        raise ValueError("건물 점수 구축 입력이 다르거나 기록이 없다. 건물 점수를 다시 계산한다")
+
+
 def export_release(
     conn: psycopg.Connection,
     root: Path,
@@ -508,12 +464,14 @@ def export_release(
         units = _units(conn)
         _check_units(conn, units)
         counts = _counts(conn)
+        inputs = input_fingerprints(conn)
+        _verify_build_inputs(conn, inputs, units)
 
         metadata = {
             "schema_version": 1,
             "period": list(period),
             "graph_sha256": graph_hash,
-            "inputs": input_fingerprints(conn),
+            "inputs": inputs,
             "counts": counts,
             "units": units,
         }

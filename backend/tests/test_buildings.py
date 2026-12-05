@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 import shutil
 import struct
 import zipfile
@@ -749,6 +750,10 @@ def test_failed_chunk_keeps_the_previous_rows_of_later_buildings(scored, monkeyp
     assert versions[A1] != "old"  # 첫 묶음은 새 값으로 바뀌었다
     assert versions[A2] == versions[A4] == "old"  # 나머지는 지우지 않고 예전 값 그대로
     assert _count(w.conn, "building_station_walk") == 9
+    w.conn.commit()
+    graph_file = w.tmp / "commute_graph_v1.json"
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
 
 
 def test_loads_refuse_a_connection_with_an_open_transaction(scored):
@@ -1514,3 +1519,95 @@ def test_building_release_roundtrip_as_loader(scored):
                 table: building_release._digest(conn, building_release._select(table))
                 for table in building_release.TABLES
             } == first["sha256"]
+
+
+def test_export_requires_the_inputs_used_to_build_candidates_and_points(scored):
+    w, graph, sha = scored
+    graph_file = w.tmp / "commute_graph_v1.json"
+    _points(w, graph, sha)
+
+    # 기존 fixture의 다른 편의점 하나를 첫 건물의 반경 600m 안으로 옮긴다.
+    changed = w.conn.execute(
+        """
+        UPDATE amenity SET geom = (SELECT geom FROM building WHERE building_key = %s)
+        WHERE category = 'convenience_store' AND NOT ST_DWithin(
+            geom::geography, (SELECT geom::geography FROM building WHERE building_key = %s), 600)
+        """,
+        (A1, A1),
+    ).rowcount
+    assert changed == 1
+    w.conn.commit()
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    _points(w, graph, sha)
+    assert w.conn.execute(
+        "SELECT amenity_counts->>'convenience_store' FROM building_score WHERE building_key=%s",
+        (A1,),
+    ).fetchone() == ("2",)
+    w.conn.commit()
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+
+    # 계약/시세 기간이 같아도 건물 후보 구축 당시의 입력과 달라졌다.
+    with w.conn.transaction():
+        w.conn.execute("UPDATE rent_stats SET rent_p50 = rent_p50 + 1")
+    with pytest.raises(ValueError, match="후보 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 6), graph_file)
+    _load(w)
+    _points(w, graph, sha)
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 6), graph_file)
+
+
+def test_chunks_use_one_source_snapshot_and_can_retry(scored, monkeypatch):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    reads = []
+
+    def move_store_between_chunks(reader, points, stations):
+        reads.append(
+            reader.execute("SELECT pg_current_snapshot()::text, pg_backend_pid()").fetchone()
+        )
+        if len(reads) == 2:
+            with psycopg.connect(w.dsn) as updater:
+                updater.execute(
+                    "UPDATE amenity SET geom = ST_Translate(geom, 0.03, 0) "
+                    "WHERE category='convenience_store'"
+                )
+        return score_points(reader, points, stations)
+
+    monkeypatch.setattr(buildings, "score_points", move_store_between_chunks)
+    _points(w, graph, sha, chunk_size=1)
+    assert len(reads) == 3 and len(set(reads)) == 1
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+
+    monkeypatch.setattr(buildings, "score_points", score_points)
+    _points(w, graph, sha)
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+
+
+def test_existing_v1_can_be_restored_without_relabeling_its_build_inputs(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    current = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    manifest, files = read_snapshot(current)
+    # 같은 v1 형식에서 옛 구축기가 남겼던 snapshot, inputs_version 문자열을 복원한다.
+    files["release.json"] = re.sub(rb"; candidate_inputs=[0-9a-f]{64}", b"", files["release.json"])
+    files["building_score.csv"] = re.sub(
+        rb";point_inputs=[0-9a-f]{64}", b"", files["building_score.csv"]
+    )
+    legacy = write_snapshot(
+        w.tmp / "legacy",
+        building_release.SOURCE,
+        date(2026, 12, 5),
+        files,
+        source_url=manifest["source_url"],
+        base_date=manifest["base_date"],
+        row_count=manifest["row_count"],
+        area="derived",
+    )
+    loaded = building_release.load_release(w.conn, legacy, graph_file)
+    assert loaded["status"] == "loaded" and loaded["input_verification"] == "exact"
+    with pytest.raises(ValueError, match="후보 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 6), graph_file)
