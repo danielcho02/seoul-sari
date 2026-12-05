@@ -14,6 +14,7 @@ def _score_csv(
     transit: float = 70.0,
     count: int = 10,
     version: str = "snapshot-v1",
+    bus_stops: object = 5,
 ) -> bytes:
     output = io.StringIO()
     csv.writer(output).writerow(
@@ -26,7 +27,7 @@ def _score_csv(
                 {
                     "nearest_station_m": distance,
                     "walk_min": walk,
-                    "bus_stops": 5,
+                    "bus_stops": bus_stops,
                 }
             ),
             version,
@@ -50,6 +51,43 @@ def test_exact_inputs():
     assert verify_input_fingerprints(hashes, hashes) == "exact"
 
 
+@pytest.mark.parametrize("field", ["distance", "walk", "transit"])
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("delta", [0.0000009, 0.000001, 0.0000011])
+def test_only_explicit_comparison_accepts_within_absolute_limit(field, sign, delta):
+    values = {"distance": 10.0, "walk": 10.0, "transit": 10.0}
+    reference = _score_csv(**values)
+    values[field] += sign * delta
+    observed = _score_csv(**values)
+    hashes = _fingerprints(reference), _fingerprints(observed)
+    with pytest.raises(ValueError, match="입력 불일치"):
+        verify_input_fingerprints(*hashes)
+    if delta <= 0.000001:
+        assert (
+            verify_input_fingerprints(*hashes, reference=reference, observed=observed)
+            == "dong_score_tolerance"
+        )
+    else:
+        with pytest.raises(ValueError, match="허용 범위"):
+            verify_input_fingerprints(*hashes, reference=reference, observed=observed)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [(1, True), (0, False), (1, 1.0), (1, "1"), ({"counts": [0]}, {"counts": [False]})],
+)
+def test_other_transit_inputs_must_keep_their_json_types_and_numbers(before, after):
+    reference = _score_csv(bus_stops=before)
+    observed = _score_csv(bus_stops=after)
+    with pytest.raises(ValueError, match="허용 범위"):
+        verify_input_fingerprints(
+            _fingerprints(reference),
+            _fingerprints(observed),
+            reference=reference,
+            observed=observed,
+        )
+
+
 def test_small_dong_score_difference():
     reference = _score_csv()
     observed = _score_csv(
@@ -67,6 +105,18 @@ def test_small_dong_score_difference():
         )
         == "dong_score_tolerance"
     )
+
+
+def test_extra_jsonb_decimal_places_do_not_round_down_to_the_limit():
+    reference = _score_csv()
+    observed = reference.replace(b"500.0", b"500.00000100000000000000000000000000000000001")
+    with pytest.raises(ValueError, match="허용 범위"):
+        verify_input_fingerprints(
+            _fingerprints(reference),
+            _fingerprints(observed),
+            reference=reference,
+            observed=observed,
+        )
 
 
 def test_difference_without_reference_is_rejected():
