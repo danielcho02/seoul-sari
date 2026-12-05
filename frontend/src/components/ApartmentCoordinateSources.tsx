@@ -17,7 +17,7 @@ export default function ApartmentCoordinateSources() {
       <p>
         연결되지 않은 아파트는 국토교통부 <SourceLink href="https://www.data.go.kr/data/15083092/fileData.do">GIS건물통합정보</SourceLink>
         (서울, 2026년 11월 9일 자료)의 공동주택 도형에서 지번별 대표점을 계산했습니다.
-        이 자료의 공공데이터포털 이용조건은 <SourceLink href="https://www.kogl.or.kr/info/licenseType1.do">공공누리 제1유형(출처표시)</SourceLink>입니다.
+        공공데이터포털은 2026년 8월 9일 자료의 이용조건을 <SourceLink href="https://www.kogl.or.kr/info/licenseType1.do">공공누리 제1유형(출처표시)</SourceLink>으로 안내합니다.
       </p>
       <p>
         남은 아파트는 행정안전부 <SourceLink href="https://business.juso.go.kr/jst/jstAddressDownload?menu=7">도로명주소 건물DB</SourceLink>
