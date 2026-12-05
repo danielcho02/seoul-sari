@@ -68,7 +68,8 @@ describe('CreditsPage (사진 출처 페이지)', () => {
       expect(link).toHaveAttribute('href', url)
       expect(link).toHaveAttribute('target', '_blank')
     }
-    expect(sources).toHaveTextContent('공동주택 도형에서 지번별 대표점을 계산')
+    expect(sources).toHaveTextContent('2026년 11월 9일 자료)의 공동주택 도형에서 지번별 대표점을 계산')
+    expect(sources).toHaveTextContent('2026년 8월 9일 자료의 이용조건을 공공누리 제1유형(출처표시)')
     expect(sources).toHaveTextContent('기본지번으로 도로명주소와 거래 지번을 연결하고, 일치한 서울시 단지의 좌표')
   })
 
