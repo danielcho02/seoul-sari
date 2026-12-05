@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import geoRaw from '../public/data/adm_dong_20260701.geojson?raw'
@@ -7,7 +7,7 @@ import subwayRaw from '../public/data/subway_osm.geojson?raw'
 import App from './App'
 import { clientError } from './api/envelope'
 import { createMockRecommend, createMockRecommendBuildings, mockClient } from './api/mockClient'
-import type { AreaMeta, BuildingResult, RecommendBuildings } from './api/types'
+import type { AreaClient, AreaMeta, BuildingResult, RecommendBuildings, SafetyFacilitiesResult } from './api/types'
 import { SERVER_FIELD_ERROR } from './lib/form'
 
 // S6b 화면 통합: 동 상세를 열면 결과 동 전체를 한 건물 요청에 묶어 보낸다(요구 9, 스로틀 2 rps).
@@ -33,11 +33,11 @@ afterEach(() => {
   kakao.load.mockReset()
 })
 
-function setup(recommendBuildings: RecommendBuildings = createMockRecommendBuildings(0)) {
+function setup(recommendBuildings: RecommendBuildings = createMockRecommendBuildings(0), getSafetyFacilities = mockClient.getSafetyFacilities) {
   const user = userEvent.setup()
   const recommend = vi.fn(createMockRecommend(0))
   const buildings = vi.fn(recommendBuildings)
-  render(<App client={{ ...mockClient, recommend, recommendBuildings: buildings }} />)
+  render(<App client={{ ...mockClient, recommend, recommendBuildings: buildings, getSafetyFacilities }} />)
   return { user, recommend, buildings }
 }
 
@@ -51,6 +51,43 @@ const buildingRegion = () => screen.getByRole('region', { name: '건물 후보' 
 const areaRankingStatus = () => within(screen.getByRole('heading', { name: /^추천 동네/ }).parentElement!).getByRole('status')
 
 describe('safety in recommendations', () => {
+  it('requests only the open dong and discards late responses after switching or closing', async () => {
+    const pending: ((value: SafetyFacilitiesResult) => void)[] = []
+    const fetchFacilities = vi.fn<AreaClient['getSafetyFacilities']>(() => new Promise((resolve) => pending.push(resolve)))
+    const { user } = setup(undefined, fetchFacilities)
+    const [first, second] = await searchP1(user)
+    expect(fetchFacilities).not.toHaveBeenCalled()
+    await user.click(first)
+    const [a, signalA] = fetchFacilities.mock.calls[0]
+    await user.click(second)
+    const [b, signalB] = fetchFacilities.mock.calls[1]
+    expect(a).not.toBe(b)
+    expect(signalA?.aborted).toBe(true)
+    const legend = screen.getByRole('group', { name: '선택한 동 방범시설' })
+    await act(() => pending[0]({ ok: true, data: { adm_cd10: a, cctv: [], bell: [] } }))
+    expect(legend).toHaveTextContent('불러오는 중')
+    await act(() => pending[1]({ ok: true, data: { adm_cd10: b, cctv: null, bell: [] } }))
+    expect(legend).toHaveTextContent(/CCTV 모름.*안전비상벨 0개소/)
+    await user.click(screen.getByRole('button', { name: '닫기' }))
+    expect(signalB?.aborted).toBe(true)
+    expect(legend).not.toBeInTheDocument()
+    await user.click(first)
+    await user.click(screen.getByRole('button', { name: '닫기' }))
+    await act(() => pending[2]({ ok: true, data: { adm_cd10: a, cctv: [], bell: [] } }))
+    expect(screen.queryByRole('group', { name: '선택한 동 방범시설' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the building detail usable after a facility request fails', async () => {
+    const fetchFacilities = vi.fn<AreaClient['getSafetyFacilities']>().mockRejectedValue(new Error('offline'))
+    const { user } = setup(undefined, fetchFacilities)
+    const [first] = await searchP1(user)
+    await user.click(first)
+    expect(await screen.findByText('방범시설 위치를 불러오지 못했어요.')).toBeInTheDocument()
+    const legend = screen.getByRole('group', { name: '선택한 동 방범시설' })
+    expect(legend).not.toHaveTextContent('0개소')
+    expect(await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
+  })
+
   it('opens the same area when the safety summary on its card is pressed', async () => {
     const { user } = setup()
     const [first] = await searchP1(user)
@@ -402,7 +439,9 @@ describe('building pins (Kakao map + browser geocoder)', () => {
     let n = 0
     const { sdk, overlays, addressSearch, setBounds } = fakeKakao(() => (++n === 1 ? null : { x: '126.951', y: '37.481' }))
     kakao.load.mockResolvedValue(sdk)
-    const { user, buildings } = setup()
+    const { user, buildings } = setup(undefined, async (admCd10) => ({
+      ok: true, data: { adm_cd10: admCd10, cctv: [{ lat: 37.5, lng: 127 }], bell: [] },
+    }))
     const rail = await searchByPlace(user)
     await user.click(rail[0])
     await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
@@ -414,13 +453,15 @@ describe('building pins (Kakao map + browser geocoder)', () => {
     expect(unlocated.length).toBeGreaterThan(1)
     expect(addressSearch.mock.calls.map(([a]) => a)).toEqual(unlocated.map((b) => b.address))
     // 저장 좌표 + 지오코딩 성공(첫 주소만 실패)
-    await waitFor(() => expect(overlays.filter((o) => o.map)).toHaveLength(shown.buildings.length - 1))
-    const contents = overlays.filter((o) => o.map).map((o) => o.content)
+    await waitFor(() => expect(overlays.filter((o) => o.map && o.content.matches('button'))).toHaveLength(shown.buildings.length - 1))
+    const buildingOverlays = overlays.filter((o) => o.content.matches('button'))
+    const contents = buildingOverlays.filter((o) => o.map).map((o) => o.content)
+    expect(overlays.some((o) => o.map && o.content.matches('.facility-cctv'))).toBe(true)
     for (const c of contents) expect(c.getAttribute('aria-label')).toMatch(/^\d+위 /)
     // 지오코딩 핀이 하나씩 와도 이미 찍은 핀은 다시 만들지 않는다(키보드 초점이 날아가지 않게, 리뷰 React MEDIUM 1).
-    expect(overlays).toHaveLength(shown.buildings.length - 1)
+    expect(buildingOverlays).toHaveLength(shown.buildings.length - 1)
     // 핀이 지도를 누르는 동작으로 새지 않고(clickable), 지도는 그 동의 핀을 모두 담는다(MEDIUM 2·3).
-    expect(overlays.every((o) => o.clickable === true)).toBe(true)
+    expect(buildingOverlays.every((o) => o.clickable === true)).toBe(true)
     await waitFor(() => expect(setBounds).toHaveBeenCalled())
     expect(within(screen.getByRole('list', { name: '건물 후보 목록' })).getAllByText('지도 핀 없음')).toHaveLength(1)
 
