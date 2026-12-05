@@ -1,3 +1,4 @@
+import ApartmentCoordinateSources from '../components/ApartmentCoordinateSources'
 import { creditGroups, SLOTS, workTitle, type MediaCredit, type Slots } from './credits'
 
 const HOME = import.meta.env.BASE_URL
@@ -34,7 +35,7 @@ export default function CreditsPage({ slots = SLOTS }: { slots?: Slots }) {
       <a className="credits-back" href={HOME}>
         <span aria-hidden="true">←</span> 서울살이로 돌아가기
       </a>
-      <h1>사진 출처</h1>
+      <h1>사진·아파트 좌표 출처</h1>
       {creditGroups(slots).map((g) => (
         <section key={g.sgg5} aria-labelledby={`gu-${g.sgg5}`}>
           <h2 id={`gu-${g.sgg5}`}>{g.name}</h2>
@@ -54,6 +55,10 @@ export default function CreditsPage({ slots = SLOTS }: { slots?: Slots }) {
           </ul>
         </section>
       ))}
+      <section aria-labelledby="apartment-coordinates">
+        <h2 id="apartment-coordinates">아파트 좌표 출처</h2>
+        <ApartmentCoordinateSources />
+      </section>
     </main>
   )
 }

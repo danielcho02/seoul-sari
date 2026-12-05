@@ -51,8 +51,25 @@ describe('workTitle', () => {
 describe('CreditsPage (사진 출처 페이지)', () => {
   it('has a Korean h1 and a link back to the app', () => {
     render(<CreditsPage />)
-    expect(screen.getByRole('heading', { level: 1, name: '사진 출처' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: '사진·아파트 좌표 출처' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '서울살이로 돌아가기' })).toHaveAttribute('href', '/')
+  })
+
+  it('identifies the two coordinate sources and the address matching source', () => {
+    render(<CreditsPage slots={{}} />)
+    const sources = screen.getByRole('region', { name: '아파트 좌표 출처' })
+    for (const [name, url] of [
+      ['서울시 공동주택 아파트 정보', 'https://data.seoul.go.kr/dataList/OA-15818/S/1/datasetView.do'],
+      ['GIS건물통합정보', 'https://www.data.go.kr/data/15083092/fileData.do'],
+      ['공공누리 제1유형(출처표시)', 'https://www.kogl.or.kr/info/licenseType1.do'],
+      ['도로명주소 건물DB', 'https://business.juso.go.kr/jst/jstAddressDownload?menu=7'],
+    ]) {
+      const link = within(sources).getByRole('link', { name: name + ' (새 탭에서 열림)' })
+      expect(link).toHaveAttribute('href', url)
+      expect(link).toHaveAttribute('target', '_blank')
+    }
+    expect(sources).toHaveTextContent('공동주택 도형에서 지번별 대표점을 계산')
+    expect(sources).toHaveTextContent('기본지번으로 도로명주소와 거래 지번을 연결하고, 일치한 서울시 단지의 좌표')
   })
 
   it('lists every downloaded photo in credits.json, none hand-written', () => {
