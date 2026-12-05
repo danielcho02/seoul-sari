@@ -4,12 +4,13 @@ API Lambda에는 pandas·scikit-learn이 없으므로(plan 3장) 표준 라이�
 sari.model.rent_model.EXPORT_COLUMNS와 같아야 한다(테스트가 묶는다). manifest.json의 sha256을
 확인한다(sari.data.snapshot).
 
-S7a exports use the canonical S6a PNU key, including the land type.
+현재 내보내기는 일반·산을 구분하는 S6a PNU 키를 쓴다. 예전 CSV 키는 일반 지번에만 연결한다.
 """
 
 import csv
 import io
 import math
+import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -30,6 +31,7 @@ EXTRAPOLATED = "extrapolated"
 PredictionSource = Literal["model", "baseline"]
 SOURCES: tuple[PredictionSource, ...] = ("model", "baseline")
 BANDS = ("le33", "33to60", "gt60")
+_LEGACY_KEY = re.compile(r"([0-9]{10})-([0-9]{4})-([0-9]{4})-(아파트|오피스텔|연립다세대)")
 MAX_MAN = 1_000_000  # 보증금·월세 상식 상한(만원). 넘으면 파일이 깨진 것으로 본다
 # 읽기 전에 크기를 본다. 파싱은 파일 크기의 약 6~7배 메모리를 쓴다(37MB → 약 245MB, 보안 리뷰).
 # Lambda 512MB를 지키려고 32MB(건물 × 구간 약 9만 개)에서 끊는다.
@@ -104,9 +106,19 @@ def parse_predictions(data: bytes) -> dict[tuple[str, str], Prediction]:
         extrapolated = flag_at is not None and _flag(row[flag_at])
         if not extrapolated and step[1] > 0:
             steps.append(step)
-    return {
-        k: Prediction(src, tuple(sorted(steps))) for k, (src, steps) in grouped.items() if steps
-    }
+    predictions = {}
+    for (key, band), (src, steps) in grouped.items():
+        if not steps:
+            continue
+        legacy = _LEGACY_KEY.fullmatch(key)
+        if legacy:
+            beop, main, sub, housing_type = legacy.groups()
+            key = s7a_key(beop, False, int(main), int(sub), housing_type)
+            if (key, band) in grouped:
+                # PNU 행이 전부 0·extrapolated여도 예전 예측으로 되살리지 않는다.
+                continue
+        predictions[key, band] = Prediction(src, tuple(sorted(steps)))
+    return predictions
 
 
 def load_predictions(folder: Path) -> RentPredictions:
