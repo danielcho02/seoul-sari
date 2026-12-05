@@ -1402,6 +1402,46 @@ def test_c_base_keeps_ambiguous_pnu_for_rejection(tmp_path):
     assert links == {A3[:19]: {"A10000001", "A10000002"}}
 
 
+def test_replaying_building_release_preserves_published_rent_predictions(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_path = w.tmp / "commute_graph_v1.json"
+    w.conn.commit()
+    folder = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_path)
+    with w.conn.transaction():
+        w.conn.execute("""
+            INSERT INTO rent_model_prediction
+            SELECT s.building_key, s.area_band, d, 50.0, false
+            FROM building_stats s CROSS JOIN unnest(ARRAY[500, 1000, 2000, 3000, 5000]) AS d
+        """)
+        w.conn.execute(
+            """
+            INSERT INTO rent_model_release
+            SELECT true, '2026-12-05', %s, repeat('a', 64), %s, 'model', count(*)
+            FROM rent_model_prediction
+            """,
+            (PERIOD[1], sha),
+        )
+    rows = w.conn.execute("TABLE rent_model_prediction ORDER BY 1, 2, 3").fetchall()
+    model = w.conn.execute("TABLE rent_model_release").fetchall()
+    assert rows and model
+    w.conn.commit()
+
+    # 로컬 구축·덤프 복원 직후에는 building-v1 적재 기록이 없다.
+    for _ in range(2):
+        building_release.load_release(w.conn, folder, graph_path)
+        assert w.conn.execute("TABLE rent_model_prediction ORDER BY 1, 2, 3").fetchall() == rows
+        assert w.conn.execute("TABLE rent_model_release").fetchall() == model
+        w.conn.commit()
+
+    # 발행 기록만 믿으면 DB가 바뀐 뒤 같은 파일로 복구할 때 오래된 모델이 남는다.
+    w.conn.execute("UPDATE building_stats SET n = n + 1")
+    w.conn.commit()
+    building_release.load_release(w.conn, folder, graph_path)
+    assert _count(w.conn, "rent_model_prediction") == 0
+    assert w.conn.execute("TABLE rent_model_release").fetchall() == model
+
+
 def test_building_release_roundtrip_as_loader(scored):
     w, graph, sha = scored
     _points(w, graph, sha)
