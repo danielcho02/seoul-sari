@@ -19,10 +19,11 @@ from dataclasses import dataclass
 from typing import NewType
 
 import psycopg
+from psycopg import sql
 
 from sari.commute.params import DETOUR_FACTOR, WALK_SPEED_KMH
 from sari.data.adm_dong import EXPECTED_DONGS
-from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, SBIZ_SOURCE
+from sari.data.amenity import BUS_FILE_SOURCE, CATEGORIES, PREFERRED_HIRA_UNITS, SBIZ_SOURCE
 from sari.db.rows import fetch_one
 
 logger = logging.getLogger(__name__)
@@ -181,11 +182,10 @@ def transit_score(t: TransitInputs) -> float | None:
 #   약 1%) 그 점만 전체를 평면 KNN(<->)으로 훑는다. 고른 역 하나만 회전타원체 거리를 잰다.
 STATION_GRID_M = 2 * STATION_RADIUS_M
 
-_MEASURE = """
-WITH preferred AS MATERIALIZED (
-  SELECT source, unit FROM load_unit
-  WHERE citywide_verified AND row_count > 0 AND source IN ('hira-hospital', 'hira-pharmacy')
-), t AS MATERIALIZED (
+_PREFERRED_CTE = sql.SQL("WITH preferred AS MATERIALIZED ({}) ").format(
+    sql.SQL(PREFERRED_HIRA_UNITS)
+)
+_MEASURE = _PREFERRED_CTE + sql.SQL(""", t AS MATERIALIZED (
   SELECT k AS key, p AS geom, p::geography AS geog, g,
          floor(ST_X(g) / %(cell)s)::int AS cx, floor(ST_Y(g) / %(cell)s)::int AS cy
   FROM unnest(%(keys)s::text[], %(xs)s::float8[], %(ys)s::float8[]) AS u(k, x, y)
@@ -232,7 +232,7 @@ SELECT t.key,
   coalesce(agg.n_line, 0),
   (SELECT count(*) FROM bus_stop b WHERE ST_DWithin(b.geom::geography, t.geog, %(bus_m)s))
 FROM t LEFT JOIN agg USING (key) LEFT JOIN best USING (key)
-"""
+""")
 
 
 def _check_coords(pairs: Iterable[tuple[float, float]]) -> None:
@@ -295,11 +295,14 @@ def _check_inputs(
 ) -> None:
     """입력이 모자라면 dong_score를 지우기 전에 멈춘다(빈 결과를 성공처럼 커밋하지 않는다)."""
     row = conn.execute(
-        "SELECT (SELECT count(*) FROM adm_dong), EXISTS ("
-        " SELECT 1 FROM amenity a WHERE a.source NOT IN ('hira-hospital', 'hira-pharmacy')"
-        " OR EXISTS (SELECT 1 FROM load_unit u WHERE u.source = a.source"
-        " AND u.unit = a.category AND u.citywide_verified AND u.row_count > 0)),"
-        " EXISTS (SELECT 1 FROM bus_stop)"
+        _PREFERRED_CTE
+        + sql.SQL(
+            "SELECT (SELECT count(*) FROM adm_dong), EXISTS ("
+            " SELECT 1 FROM amenity a WHERE a.source NOT IN ('hira-hospital', 'hira-pharmacy')"
+            " OR EXISTS (SELECT 1 FROM preferred u WHERE u.source = a.source"
+            " AND u.unit = a.category)),"
+            " EXISTS (SELECT 1 FROM bus_stop)"
+        )
     ).fetchone()
     if row is None:
         raise RuntimeError("입력 확인 쿼리가 행을 돌려주지 않았다")
