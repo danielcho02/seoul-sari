@@ -1,5 +1,6 @@
 """엔진과 기준선이 선택한 행정동의 회귀 점검용 관측값."""
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -21,8 +22,8 @@ class Outcome:
     budget_fit_share: float
     minutes: float
     met: tuple[bool, bool, bool, bool]
-    fare_km: float
-    fare_won: int
+    fare_km: float | None
+    fare_won: int | None
 
 
 @dataclass(frozen=True)
@@ -54,14 +55,15 @@ def outcome(
     km_to_dest: Mapping[str, float],
     s: Settings,
 ) -> Outcome:
-    """운임 거리 = 동의 가장 가까운 역 → 목적지 역 최단거리. 걷는 편이 빠른 동은 운임이 없다."""
+    """동의 가장 가까운 역에서 목적지 역까지 운임 거리가 있을 때만 지하철 운임을 매긴다."""
+    if commute.mode == "unreachable" or not math.isfinite(commute.minutes):
+        raise ValueError(f"선택 동 {code}의 통근시간을 산출할 수 없다")
     if commute.mode == "walk_only":
         km, fare = 0.0, 0
-    elif commute.nearest_station in km_to_dest:
-        km = km_to_dest[commute.nearest_station]
-        fare = subway_fare(km, s.fare)
     else:
-        raise ValueError(f"운임 거리: 역 {commute.nearest_station}에서 목적지 역에 닿지 않는다")
+        # 실제 승차역은 가장 가까운 역과 다를 수 있다.
+        km = km_to_dest.get(commute.nearest_station)
+        fare = subway_fare(km, s.fare) if km is not None else None
     return Outcome(
         adm_cd10=code,
         median_rent=rent.median_rent,
