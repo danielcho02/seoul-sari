@@ -14,8 +14,8 @@ uv run python -m sari.data.buildings report
 `load`는 먼저 `--chunk-size`(1~5,000), 그래프 파일(읽고 sha256), `dong_score`(S3 `score_points`의 검사: `adm_dong` 모든 동의 행이 있음)를 확인한다. 건물을 다시 쓰면 CASCADE로 역 도보·점수가 지워지므로, 점수 단계가 못 돌 입력이면 아무것도 쓰지 않고 멈춘다. 그다음 단지 적재 → 건물 적재 → 역 도보·점수를 차례로 하고, 적재 결과와 `report`를 JSON(`{"load": …, "report": …}`)으로 찍는다. 종료 코드는 다음일 때 1이다.
 
 - 보류(행 수 급감)가 있다. 나머지 단계를 마친 뒤 `LoadHeldError`로 끝난다(다시 쓴 아파트의 점수가 비지 않게 하려는 순서).
-- 아파트 좌표 매칭률이 목표 95%(`APT_MATCH_TARGET`) 밑이다. 확인하고 받아들이면 `--allow-low-match`를 붙인다. 이때도 보고는 찍는다.
-- 좌표는 있는데 역 도보나 점수가 빠진 건물이 있다(`points_missing > 0`). `--allow-low-match`로도 넘어가지 않는다.
+- 아파트 좌표 매칭률은 실제 결과를 보고하며 최소 매칭률을 적재 실패 조건으로 사용하지 않는다(2026-12-05 D1 변경 합의).
+- 좌표는 있는데 역 도보나 점수가 빠진 건물이 있다(`points_missing > 0`). 기존 호환 옵션으로도 넘어가지 않는다.
 
 ## 설계 요약
 
@@ -57,7 +57,7 @@ uv run python -m sari.data.buildings report
 | `dong_score`가 없으면 기존 점수를 지우기 전에 멈춘다 | 실패 감추기 방지 | `test_points_refuse_to_run_without_dong_scores_and_keep_old_rows` |
 | 보고: 유형별 후보 수, 아파트 좌표 매칭률, 실패 사유·목록, 행정동 판정 출처, 단지 상태, 점수 빠진 건물 | 수락 기준 1·4 | `test_report_counts_candidates_and_the_apartment_match_rate` |
 | CLI `load`는 모든 단계를 하고, 다른 유형이 보류돼도 다시 쓴 아파트의 점수를 계산한 뒤 실패한다. `report`는 JSON | 운영 | `test_cli_load_runs_every_step_and_report_prints_json`, `test_cli_scores_replaced_apartments_even_when_another_type_is_held` |
-| CLI `load`는 보고를 찍고, 아파트 매칭률이 95% 밑이면(`--allow-low-match`로 허용) 또는 `points_missing > 0`이면(허용 없음) 실패한다 | 리뷰(santa) MEDIUM 2, 수락 기준 1 | `test_cli_load_fails_below_the_apartment_match_target_but_still_prints`, `test_cli_load_fails_when_points_are_missing_even_with_the_override` |
+| CLI `load`는 낮은 아파트 매칭률을 보고하고 정상 종료한다. `points_missing > 0`이면 실패한다 | 2026-12-05 D1 변경, S6a 수락 기준 | `test_cli_load_reports_low_apartment_match_rate`, `test_cli_load_fails_when_points_are_missing` |
 | CLI `load`는 그래프 파일이 없거나, `dong_score`가 비었거나 일부 동이 빠졌거나(`adm_dong` 동 수와 다름), `--chunk-size`가 1~5,000 밖이면 단지·건물·통계·역 도보·점수를 하나도 바꾸지 않고 멈춘다 | 리뷰(santa) MEDIUM 3, 2차 MEDIUM | `test_cli_load_checks_graph_and_dong_scores_before_writing` (4가지) |
 | API 사용자는 새 테이블을 읽기만 한다 | 테이블별 GRANT | `test_api_role_reads_building_tables_but_cannot_write` |
 | 건물 적재는 월세 적재(S1b)와 같은 advisory lock을 먼저 잡아, 월세가 바뀌는 중에 rent_contract를 읽지 않는다 | DB 리뷰 HIGH 1 | `test_building_load_waits_for_a_running_rent_load` |
@@ -128,3 +128,96 @@ santa 리뷰에서 다른 PR로 넘긴 것:
 - **S1b가 `rent_contract`에 `LOTNO_SE`를 담는다**(후속). 그러면 `buildings._lot_kinds`의 원본 재읽기와 `--rent-raw` 인자를 지운다.
 - D1-A(내비게이션용DB)가 승인되면 오피스텔·연립다세대 좌표를 2단계에서 붙인다(`match_method` 값 추가).
 - 실데이터 적재 뒤 `no_complex`가 많으면(단지 하나에 지번 여럿) OA-15818의 다른 주소 필드나 이름 대조를 검토한다.
+
+## AWS 건물 발행본 적재 및 재현성 검증 (2026-12-05)
+
+### 발행본
+
+- 원천: building-v1
+- 발행일: 2026-12-05
+- 운영 통계 기간: 2025-11-01~2026-10-31
+- S3 경로: derived/building-v1/2026-12-05/
+- manifest SHA-256:
+  12cbacefbad866240bb242db93cde0ae99d99c97300d0520c4760defd7721e98
+
+### 입력 데이터 정합성
+
+7개 선행 입력 테이블의 실제 내용을 SHA-256으로 검증한다.
+불일치 시 기존 건물을 교체하기 전에 적재를 중단한다.
+
+병원·약국의 기존 적재 기록에 citywide_verified가
+반영되지 않은 문제는 기존 원본의 동일 일자 재검증을
+통해 정상화하였다. 대표점 이동은 0개이다.
+
+로컬 PostGIS 3.7.0과 AWS PostGIS 3.4.3 환경에서
+427개 행정동의 점수를 비교한 결과 7개 행정동에서
+공간 연산에 따른 것으로 추정되는 미세 수치 차이가
+확인되었다.
+
+| 항목 | 불일치 동 수 | 최대 절대 오차 |
+|---|---:|---:|
+| nearest_station_m | 7 | 1E-8 |
+| walk_min | 7 | 1.73335E-10 |
+| transit_score | 6 | 4.62230E-10 |
+
+시설 개수, 생활편의 점수, 입력 원천 버전 및
+나머지 비교 항목은 일치하였다.
+
+기본 입력 검증은 SHA-256 완전 일치 정책을 유지한다.
+명시적으로 allow_dong_score_tolerance=true를
+지정한 경우에만 위 3개 수치에 1E-6 이하의
+절대 오차를 허용한다.
+
+비교용 원본의 SHA-256은 기존 release.json에
+기록된 입력 해시와 일치해야 한다.
+나머지 입력 테이블 및 적재 후 건물 테이블의
+SHA-256 완전 일치 정책은 유지한다.
+
+### 복구 시 추가 필요 파일
+
+- dong_score_reference.csv
+- 저장 위치: derived/building-v1/2026-12-05/
+- 크기: 232038 bytes
+- SHA-256:
+  36b39016a13dcc48c0c96d01f04092f0a0892c39f1fc71aaa4ccfbbf4f34965e
+
+비교용 파일은 기존 manifest를 변경하지 않고
+별도로 저장한다. 제한적 오차 검증이 필요한
+환경에서는 해당 파일과 명시적 허용 옵션을 사용한다.
+
+### AWS 적재 결과
+
+| 테이블 | 첫 적재 | 재적재 | SHA-256 일치 |
+|---|---:|---:|---|
+| apt_complex | 2900 | 2900 | PASS |
+| building | 11066 | 11066 | PASS |
+| building_dong | 30659 | 30659 | PASS |
+| building_stats | 12374 | 12374 | PASS |
+| building_station_walk | 7731 | 7731 | PASS |
+| building_score | 2577 | 2577 | PASS |
+| 합계 | 67307 | 67307 | PASS |
+
+- 입력 검증 모드: dong_score_tolerance
+- 동일 발행본 2회 적재 및 행 수·체크섬 일치 확인
+- 입력 불일치 시 적재 차단 실제 AWS 확인
+- 입력 검증 및 발행본 관련 집중 테스트: 18 passed
+- Ruff 및 Pyright 통과
+
+### 추천 API 실데이터 검사
+
+| 페르소나 | 지역 API | 건물 API | 후보 수 | 반환 수 |
+|---|---:|---:|---:|---:|
+| P1 | 200 | 200 | 156 | 54 |
+| P2 | 200 | 200 | 31 | 31 |
+| P3 | 200 | 200 | 8 | 8 |
+
+9개 추천 대상 동 중 7개에서 최소 후보 5개를
+확보하였다. P3의 두 동에서는 면적 및 예산
+조건에 따른 후보 부족 사유를 반환하였다.
+
+응답시간 측정은 단일 호출 검증이며 공식 p95
+성능 검증을 대체하지 않는다.
+
+이번 AWS 적재는 좌표 정확도 수락 기준에 관한
+팀원 협의 전 잠정적인 기술 연동 검증이다.
+기존 좌표 정확도 기준을 충족했다고 판단하지 않는다.
