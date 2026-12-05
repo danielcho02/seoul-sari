@@ -70,9 +70,14 @@ def test_walk_only_commute_pays_no_fare():
     assert (o.fare_km, o.fare_won) == (0.0, 0)
 
 
-def test_unreachable_boarding_station_fails_loudly():
+def test_unreachable_commute_is_rejected_even_without_a_fare_distance():
+    with pytest.raises(ValueError, match="통근시간"):
+        outcome("A", P, _rent(), _commute(float("inf"), "ZZ", "unreachable"), {}, S)
+
+
+def test_invalid_reported_fare_distance_is_rejected():
     with pytest.raises(ValueError, match="운임 거리"):
-        outcome("A", P, _rent(), _commute(30, "ZZ"), {"SNU": 1.0}, S)
+        outcome("A", P, _rent(), _commute(), {"SNU": -1.0}, S)
 
 
 def _facts(code, rent=50.0, deposit=1000.0, priced=True):

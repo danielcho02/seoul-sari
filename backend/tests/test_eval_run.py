@@ -236,6 +236,67 @@ def test_engine_rankings_keep_api_order_when_a_lower_pick_has_no_fare_distance(
     assert missing not in ranking["rent"] and missing not in ranking["commute"]
 
 
+@pytest.mark.parametrize(
+    ("code", "station", "rent_cap", "affected_arms"),
+    [
+        ("1162058500", "GN", 65, {"engine", "B1"}),
+        ("1162064500", "SNU", 55, {"engine", "B2", "B3", "B4"}),
+    ],
+)
+def test_selected_dong_keeps_api_rank_and_conditions_without_a_fare_route(
+    seeded_dsn, monkeypatch, tmp_path, code, station, rent_cap, affected_arms
+):
+    # 대표점 바로 옆의 역은 고립되어 있고, 다른 인근 역에서는 목적지까지 탈 수 있다.
+    dong = next(d for d in fx.DONGS if d.adm_cd10 == code)
+    monkeypatch.setattr(
+        fx, "STATIONS", [*fx.STATIONS, ("ISO", "고립역", dong.lat, dong.lng, ["2"])]
+    )
+    graph = fx.build_graph()
+    data = CommuteData(graph, fx.build_dong_walk(graph))
+    dest = graph.stations[station]
+    p = Persona("tuning-902", station, dest.name, dest.lat, dest.lng, 1000, rent_cap, 50, "le33")
+    commute = run.commute_minutes(graph, p.lat, p.lng, data.dongs).dongs[code]
+    assert (commute.nearest_station, commute.mode) == ("ISO", "subway")
+    assert "ISO" not in run.shortest_km_to(graph, station)
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
+    monkeypatch.setitem(app.dependency_overrides, get_commute_store, lambda: CommuteStore(data))
+    expected = _api_top_codes(TestClient(app), p)
+    assert expected[0] == code
+    with psycopg.connect(seeded_dsn) as conn:
+        [result] = run.evaluate(conn, run.load_world(conn, data), [p], SETTINGS)
+        facts, _ = run.fetch_area_facts(
+            conn, p.area_band, run.ALL_HOUSING_TYPES, p.max_deposit, p.max_rent
+        )
+    rent = facts[code].rent
+    assert rent is not None
+    out = tmp_path / "run"
+    run.write_results(out, [p], [result], {}, {})
+    diagnostics = json.loads((out / "diagnostics.json").read_text(encoding="utf-8"))
+    [ranking] = diagnostics["rankings"]
+    assert ranking["engine"] == expected
+    assert code not in ranking["rent"] and code not in ranking["commute"]
+    selected = [row for row in diagnostics["outcomes"] if row.get("adm_cd10") == code]
+    assert {row["arm"] for row in selected} == affected_arms
+    for row in selected:
+        assert (row["empty"], row["engine_filter_passed"], row["met_commute"]) == (0, 1, 1)
+        assert row["minutes"] == commute.minutes
+        assert row["met_deposit"] == int(rent.median_deposit <= p.max_deposit)
+        assert row["met_rent"] == int(rent.median_rent <= p.max_rent)
+        assert row["has_dong_rent_stats"] == int(rent.fallback == "dong")
+        assert row["fare_km"] is None and row["fare_won"] is None
+    with (out / "outcomes.csv").open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 7
+    for row in rows:
+        if row["arm"] in affected_arms:
+            assert (row["empty"], row["adm_cd10"], row["fare_km"], row["fare_won"]) == (
+                "0",
+                code,
+                "",
+                "",
+            )
+
+
 class _Rows:
     def __init__(self, rows):
         self.rows = rows
