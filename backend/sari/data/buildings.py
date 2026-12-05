@@ -25,6 +25,7 @@ shortcut: 원본을 다시 읽는다. S1b가 rent_contract에 LOTNO_SE를 담으
 """
 
 import argparse
+import hashlib
 import itertools
 import json
 import logging
@@ -39,15 +40,21 @@ from typing import Any, LiteralString
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from sari.commute.build import commute_paths, file_sha256
+from sari.commute.build import commute_paths
 from sari.commute.calc import dong_station_walk, haversine_km
-from sari.commute.graph import Graph, load_graph
+from sari.commute.graph import Graph, parse_graph
 from sari.data.adm_dong import LoadHeldError
 from sari.data.amenity import CATEGORIES
 from sari.data.apartments import MAX_BAD_SHARE, load_apartments
 from sari.data.apartments import SOURCE as APT_SOURCE
 from sari.data.building_address import apply_base_coordinates
 from sari.data.building_gis import apply_gis_coordinates
+from sari.data.building_inputs import (
+    CANDIDATE_INPUTS,
+    POINT_INPUTS,
+    input_fingerprints,
+    stage_digest,
+)
 from sari.data.guard import UnitPlan, plan_unit_replacements
 from sari.data.jibun import (
     TYPE_CODES,
@@ -479,8 +486,9 @@ def _replace_types(
     # 아파트 좌표를 붙인 단지 목록(apartments 체크섬)을 남긴다. 단지만 바뀌고 건물 적재가
     # 실패·보류되면 보고서가 apartments_stale로 알린다.
     apt = conn.execute(_APT_CHECKSUM).fetchone()
+    candidate_inputs = stage_digest(input_fingerprints(conn, CANDIDATE_INPUTS), CANDIDATE_INPUTS)
     for htype, count, checksum in conn.execute(_CHECKSUMS, (plan.replace,)).fetchall():
-        snapshot = f"rent_stats {period[0]}~{period[1]}"
+        snapshot = f"rent_stats {period[0]}~{period[1]}; candidate_inputs={candidate_inputs}"
 
         if htype == "아파트" and gis_sha256 is not None:
             snapshot += f"; gis-residential {gis_sha256}"
@@ -525,6 +533,11 @@ def load_buildings(
         # 건물 잠금: 다른 건물 적재·점수 계산과 겹치지 않는다. 순서는 늘 월세 → 건물이다.
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (RENT_SOURCE,))
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (SOURCE,))
+        # 후보 SELECT와 지문 COPY 사이에 주소·계약·통계 원천이 교체되지 않게 한다.
+        conn.execute(
+            "LOCK TABLE adm_dong, adm_beop_map, rent_contract, rent_stats, apt_complex "
+            "IN SHARE MODE"
+        )
         start, end = fetch_one(conn, "SELECT min(period_start), max(period_end) FROM rent_stats")
         if start is None:
             raise BuildingLoadError(
@@ -609,6 +622,7 @@ def _transit_json(t: TransitInputs) -> dict[str, Any]:
 
 def _store_points(
     conn: psycopg.Connection,
+    reader: psycopg.Connection,
     chunk: Sequence[tuple[str, float, float]],
     graph: Graph,
     graph_sha256: str,
@@ -616,7 +630,7 @@ def _store_points(
     version: str,
 ) -> None:
     walks = dong_station_walk({k: (lat, lon) for k, lon, lat in chunk}, graph.stations.values())
-    scores = score_points(conn, chunk, station_points(graph))
+    scores = score_points(reader, chunk, station_points(graph))
     keys = [k for k, _, _ in chunk]
     # 묶음 단위로 바꾼다. 실패한 묶음 뒤의 건물은 예전 값(graph_sha256·inputs_version)을 유지한다.
     # 역 도보와 점수를 같은 트랜잭션에서 쓰므로 그래프 버전은 building_score.graph_sha256 하나다.
@@ -685,7 +699,11 @@ def compute_building_points(
     if not locked:
         raise RuntimeError("다른 건물 적재나 점수 계산이 돌고 있다. 끝난 뒤 다시 실행한다")
     try:
-        result = _compute_points(conn, graph, graph_sha256, chunk_size)
+        # 원래 연결은 세션 잠금과 묶음별 쓰기 커밋을 유지한다. 읽기 연결 하나가
+        # 모든 묶음의 원천·건물 좌표와 지문에 같은 MVCC 스냅샷을 제공한다.
+        with psycopg.connect(conn.info.dsn, password=conn.info.password) as reader:
+            reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            result = _compute_points(conn, reader, graph, graph_sha256, chunk_size)
     finally:
         with conn.transaction():
             conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (SOURCE,))
@@ -694,24 +712,28 @@ def compute_building_points(
 
 
 def _compute_points(
-    conn: psycopg.Connection, graph: Graph, graph_sha256: str, chunk_size: int
+    conn: psycopg.Connection,
+    reader: psycopg.Connection,
+    graph: Graph,
+    graph_sha256: str,
+    chunk_size: int,
 ) -> PointsResult:
-    with conn.transaction():
-        stored = conn.execute("SELECT amenity_counts, inputs_version FROM dong_score").fetchall()
-        if not stored:
-            raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
-        points = conn.execute(
-            "SELECT building_key, ST_X(geom), ST_Y(geom) FROM building WHERE geom IS NOT NULL"
-            " ORDER BY building_key"
-        ).fetchall()
+    stored = reader.execute("SELECT amenity_counts, inputs_version FROM dong_score").fetchall()
+    if not stored:
+        raise ValueError("dong_score가 비어 있다. compute_dong_scores를 먼저 실행한다")
+    points = reader.execute(
+        "SELECT building_key, ST_X(geom), ST_Y(geom) FROM building WHERE geom IS NOT NULL"
+        " ORDER BY building_key"
+    ).fetchall()
+    point_inputs = stage_digest(input_fingerprints(reader, POINT_INPUTS), POINT_INPUTS)
     # dong_score처럼 서울 전체에 자료가 없는 카테고리는 개수를 null로 둔다(0은 "주변에 없음").
     active = {c for c in CATEGORIES if any(row[0].get(c) is not None for row in stored)}
     dong_version = ",".join(sorted({row[1] for row in stored}))
-    version = f"graph={graph_sha256};dong_score={dong_version}"
+    version = f"graph={graph_sha256};dong_score={dong_version};point_inputs_v2={point_inputs}"
     chunks = 0
     for chunk in itertools.batched(points, chunk_size):
         with conn.transaction():
-            _store_points(conn, chunk, graph, graph_sha256, active, version)
+            _store_points(conn, reader, chunk, graph, graph_sha256, active, version)
         chunks += 1
     with conn.transaction():  # 좌표를 잃은 건물의 값(건물을 지우면 CASCADE로 이미 지워진다)
         for table in ("building_station_walk", "building_score"):
@@ -801,7 +823,9 @@ def run_load(conn: psycopg.Connection, args: argparse.Namespace) -> None:
     단지 목록이 낡았거나 점수가 빠진 건물이 있으면 SystemExit(종료 코드 1)다.
     """
     _check_chunk_size(args.chunk_size)
-    graph, graph_sha256 = load_graph(args.graph), file_sha256(args.graph)
+    graph_bytes = args.graph.read_bytes()
+    graph = parse_graph(json.loads(graph_bytes.decode("utf-8")))
+    graph_sha256 = hashlib.sha256(graph_bytes).hexdigest()
     if not graph.stations:
         raise ValueError(f"그래프에 역이 없다: {args.graph}")
     _require_idle(conn)
