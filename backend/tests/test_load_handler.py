@@ -1517,6 +1517,14 @@ def test_safety_release_end_to_end(migrated_db, tmp_path, work, monkeypatch):
         ]
     )
 
+    # 타 원천의 점이 같은 대표점에 있어도 재발행 결과와 동 대체값은 같아야 한다.
+    with psycopg.connect(migrated_db) as conn:
+        conn.execute("""
+            INSERT INTO safety_facility(source,source_id,kind,purpose,geom,base_date)
+            SELECT 'other','extra','bell','fixture',rep_point,CURRENT_DATE
+            FROM adm_dong ORDER BY adm_cd10 LIMIT 1
+        """)
+
     second = load_object(
         FakeS3(objects),
         BUCKET,
@@ -1537,7 +1545,9 @@ def test_safety_release_end_to_end(migrated_db, tmp_path, work, monkeypatch):
             ORDER BY adm_cd10
         """).fetchall()
 
-        facility_count = conn.execute("SELECT count(*) FROM safety_facility").fetchone()[0]
+        facility_count = conn.execute(
+            "SELECT count(*) FROM safety_facility WHERE source = ANY(%s)", (list(safety.SOURCES),)
+        ).fetchone()[0]
 
     assert scores_before == scores_after
     assert facility_count == 54

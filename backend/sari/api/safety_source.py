@@ -6,6 +6,7 @@ from typing import Annotated, cast
 
 import psycopg
 from fastapi import Depends
+from psycopg import sql
 
 from sari.api.schemas import SafetyBand
 from sari.safety_scores import (
@@ -15,6 +16,21 @@ from sari.safety_scores import (
     safety_score,
     sort_safety_reference,
 )
+
+# 지도·동·건물은 같은 승인 이력과 두 적재 지문으로 현재 버전을 식별한다.
+PUBLISHED_SAFETY = sql.SQL("""
+WITH latest_release AS (
+    SELECT manifest_key, manifest_sha256 FROM safety_release
+    ORDER BY collected DESC LIMIT 1
+), published AS (
+    SELECT 'release=' || r.manifest_key || ':' || r.manifest_sha256 ||
+           ';cctv=' || c.snapshot || ':' || c.checksum ||
+           ';bell=' || b.snapshot || ':' || b.checksum AS version
+    FROM latest_release r
+    JOIN load_unit c ON c.source='safety-cctv' AND c.unit='cctv'
+    JOIN load_unit b ON b.source='safety-bell' AND b.unit='bell'
+)
+""")
 
 
 @dataclass(frozen=True)
@@ -36,13 +52,14 @@ class SafetySource:
         if not codes:
             return {}
         rows = conn.execute(
-            """
+            PUBLISHED_SAFETY
+            + sql.SQL("""
             SELECT adm_cd10, safety_score,
                    (facility_counts ->> 'cctv')::integer,
                    (facility_counts ->> 'bell')::integer
             FROM dong_safety_score
-            WHERE adm_cd10 = ANY(%s::char(10)[])
-            """,
+            WHERE inputs_version=(SELECT version FROM published) AND adm_cd10 = ANY(%s::char(10)[])
+            """),
             (list(codes),),
         )
         return {
@@ -56,18 +73,20 @@ class SafetySource:
         """발행된 동 기준 분포와 동일한 구별 결측 규칙으로 건물 좌표의 600m 개소 수를 평가한다."""
         if not points:
             return {}
-        rows = conn.execute("""
-            SELECT d.adm_cd10, d.sgg_cd5, s.facility_counts, s.inputs_version
-            FROM adm_dong d LEFT JOIN dong_safety_score s USING (adm_cd10)
-        """).fetchall()
-        versions = {row[3] for row in rows}
-        if len(versions) != 1 or not (rows[0][3] or "").startswith("release="):
+        rows = conn.execute(
+            PUBLISHED_SAFETY
+            + sql.SQL("""
+            SELECT d.adm_cd10, d.sgg_cd5, s.facility_counts
+            FROM adm_dong d LEFT JOIN dong_safety_score s
+                ON s.adm_cd10=d.adm_cd10 AND s.inputs_version=(SELECT version FROM published)
+            """)
+        ).fetchall()
+        # 건물 백분위에는 같은 발행본의 전체 동 분포가 필요하다.
+        if not rows or any(counts is None for _, _, counts in rows):
             return {}
-        reference = sort_safety_reference(row[2] for row in rows)
-        district = {dong: gu for dong, gu, _, _ in rows}
-        missing = {
-            kind: {gu for _, gu, counts, _ in rows if counts[kind] is None} for kind in KINDS
-        }
+        reference = sort_safety_reference(counts for _, _, counts in rows)
+        district = {dong: gu for dong, gu, _ in rows}
+        missing = {kind: {gu for _, gu, counts in rows if counts[kind] is None} for kind in KINDS}
         locations = [
             (key, district[dong], lon, lat)
             for key, (dong, lat, lon) in points.items()

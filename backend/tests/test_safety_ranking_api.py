@@ -14,6 +14,7 @@ import test_safety_contract as base
 from psycopg.types.json import Jsonb
 from s10b_cases import AREAS_URL, BUILDINGS_URL, DONGS
 from test_safety_contract import ZERO, dumps, strip_new_keys
+from test_safety_facilities_api import VERSION, load_units, publish
 
 from sari.api.main import app
 from sari.api.safety_ranking import DEFAULT_WEIGHTS
@@ -68,8 +69,16 @@ def _by_code(res) -> dict[str, dict]:
     return {a["adm_cd10"]: a for a in res["data"]["areas"]}
 
 
+@pytest.fixture(scope="module")
+def approved_version(seeded_dsn):
+    with psycopg.connect(seeded_dsn) as conn:
+        load_units(conn)
+        publish(conn)
+    return VERSION
+
+
 @pytest.fixture
-def stored_dong_safety(seeded_dsn):
+def stored_dong_safety(seeded_dsn, approved_version):
     scores = [
         (bx.CHEONGRYONG, 0.0, Jsonb({"cctv": 0, "bell": None})),
         (bx.NAKSEONGDAE, None, Jsonb({"cctv": None, "bell": 0})),
@@ -78,13 +87,13 @@ def stored_dong_safety(seeded_dsn):
         cur.executemany(
             """
             INSERT INTO dong_safety_score (adm_cd10, safety_score, facility_counts, inputs_version)
-            VALUES (%s, %s, %s, 'test/safety')
+            VALUES (%s, %s, %s, %s)
             """,
-            scores,
+            [(*row, approved_version) for row in scores],
         )
     yield
     with psycopg.connect(seeded_dsn) as conn:
-        conn.execute("DELETE FROM dong_safety_score WHERE inputs_version = 'test/safety'")
+        conn.execute("DELETE FROM dong_safety_score WHERE inputs_version = %s", (approved_version,))
 
 
 def test_areas_reads_stored_safety_and_keeps_zero_distinct_from_missing(api, stored_dong_safety):
@@ -346,13 +355,16 @@ def test_buildings_omitted_or_zero_safety_weight_ignores_known_values(api):
     assert all(s["band"] is not None for s in shown)  # 표시용 값은 중요도와 무관하게 늘 나온다
 
 
-def test_building_radius_reads_published_facilities(api, seeded_dsn):
+def test_building_radius_reads_published_facilities(api, seeded_dsn, approved_version, monkeypatch):
     with psycopg.connect(seeded_dsn) as conn:
-        conn.execute("""
+        conn.execute(
+            """
             INSERT INTO dong_safety_score (adm_cd10, safety_score, facility_counts, inputs_version)
-            SELECT adm_cd10, 50, '{"cctv":0,"bell":1}'::jsonb, 'release=fixture'
+            SELECT adm_cd10, 50, '{"cctv":0,"bell":1}'::jsonb, %s
             FROM adm_dong
-        """)
+        """,
+            (approved_version,),
+        )
         key = conn.execute(
             """
             SELECT building_key FROM building
@@ -365,7 +377,7 @@ def test_building_radius_reads_published_facilities(api, seeded_dsn):
         conn.execute(
             """
             INSERT INTO safety_facility (source, source_id, kind, purpose, geom, base_date)
-            SELECT 'fixture', 'merged-bell', 'bell', '방범', geom, CURRENT_DATE
+            SELECT 'safety-bell', 'merged-bell', 'bell', '방범', geom, CURRENT_DATE
             FROM building WHERE building_key = %s
         """,
             (key,),
@@ -388,7 +400,32 @@ def test_building_radius_reads_published_facilities(api, seeded_dsn):
         )
         assert building["safety"]["cctv_count"] is None
         assert building["safety"]["bell_count"] == 1
+        # 건물의 기준 분포를 읽은 직후 다른 연결이 시설과 지문을 교체한다.
+        # 진행 중인 응답은 이전 스냅샷, 다음 응답은 새 지문과 점수의 불일치를 본다.
+        from sari.api import safety_source
+
+        measure = safety_source.measure_safety_points
+
+        def replace_before_measure(conn, locations, missing):
+            with psycopg.connect(seeded_dsn) as writer:
+                writer.execute("DELETE FROM safety_facility WHERE source_id = 'merged-bell'")
+                writer.execute("UPDATE load_unit SET checksum='next' WHERE source='safety-bell'")
+            return measure(conn, locations, missing)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(safety_source, "measure_safety_points", replace_before_measure)
+            in_flight = _buildings(api, MIXED)
+        assert in_flight["data"] == payload["data"]
+        payload = _buildings(api, MIXED)
+        assert all(
+            b["safety"]["cctv_count"] is None and b["safety"]["bell_count"] is None
+            for d in payload["data"]["dongs"]
+            for b in d["buildings"]
+        )
     finally:
         with psycopg.connect(seeded_dsn) as conn:
-            conn.execute("DELETE FROM safety_facility WHERE source = 'fixture'")
-            conn.execute("DELETE FROM dong_safety_score WHERE inputs_version = 'release=fixture'")
+            conn.execute("UPDATE load_unit SET checksum='b-digest' WHERE source='safety-bell'")
+            conn.execute("DELETE FROM safety_facility WHERE source_id = 'merged-bell'")
+            conn.execute(
+                "DELETE FROM dong_safety_score WHERE inputs_version = %s", (approved_version,)
+            )
