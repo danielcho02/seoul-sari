@@ -7,8 +7,9 @@ import io
 import json
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, LiteralString
+from typing import Any, LiteralString, NamedTuple
 
 import psycopg
 from psycopg import sql
@@ -200,7 +201,12 @@ def input_fingerprints(
     return {name: _digest(conn, sql.SQL(query)) for name, query in INPUTS.items()}
 
 
-DONG_SCORE_TOLERANCE = Decimal("0.000001")
+DONG_SCORE_TOLERANCE = Fraction(1, 1_000_000)
+
+
+class _JsonNumber(NamedTuple):
+    # 허용 목록 밖에서는 숫자의 원문도 비교하고 JSON의 true/false와 구별한다.
+    text: str
 
 
 def _within_tolerance(
@@ -210,7 +216,12 @@ def _within_tolerance(
     if left is None or right is None:
         return left is right
 
-    return left.is_finite() and right.is_finite() and abs(left - right) <= DONG_SCORE_TOLERANCE
+    # JSONB numeric은 Decimal 기본 연산 정밀도(28자리)보다 긴 소수도 저장한다.
+    return (
+        left.is_finite()
+        and right.is_finite()
+        and abs(Fraction(left) - Fraction(right)) <= DONG_SCORE_TOLERANCE
+    )
 
 
 def equivalent_dong_scores(
@@ -240,8 +251,8 @@ def equivalent_dong_scores(
             return False
 
         # 교통 입력값 중 거리와 도보시간에만 오차를 허용한다.
-        ta = json.loads(a[4], parse_float=Decimal, parse_int=Decimal)
-        tb = json.loads(b[4], parse_float=Decimal, parse_int=Decimal)
+        ta = json.loads(a[4], parse_float=_JsonNumber, parse_int=_JsonNumber)
+        tb = json.loads(b[4], parse_float=_JsonNumber, parse_int=_JsonNumber)
 
         if not isinstance(ta, dict) or not isinstance(tb, dict):
             return False
@@ -253,13 +264,16 @@ def equivalent_dong_scores(
             va = ta.pop(key, None)
             vb = tb.pop(key, None)
 
-            if va is not None and not isinstance(va, Decimal):
+            if va is not None and not isinstance(va, _JsonNumber):
                 return False
 
-            if vb is not None and not isinstance(vb, Decimal):
+            if vb is not None and not isinstance(vb, _JsonNumber):
                 return False
 
-            if not _within_tolerance(va, vb):
+            if not _within_tolerance(
+                Decimal(va.text) if va is not None else None,
+                Decimal(vb.text) if vb is not None else None,
+            ):
                 return False
 
         if ta != tb:
