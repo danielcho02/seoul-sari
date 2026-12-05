@@ -29,7 +29,7 @@ class Outcome:
 class PersonaResult:
     persona: Persona
     arms: Mapping[str, Outcome | None]
-    top: Mapping[str, tuple[Outcome, ...]]
+    top: Mapping[str, tuple[str, ...]]
     eligible: frozenset[str]
     empty_reason: EmptyReason | None
 
