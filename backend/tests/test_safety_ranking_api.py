@@ -33,7 +33,7 @@ class FakeSafety(SafetySource):
     def dongs(self, conn, codes):
         return {c: self.by_dong.get(c, UNKNOWN) for c in codes}
 
-    def buildings(self, keys):
+    def buildings(self, conn, keys):
         return {k: self.by_building[k] for k in keys if k in self.by_building}
 
 
@@ -344,3 +344,51 @@ def test_buildings_omitted_or_zero_safety_weight_ignores_known_values(api):
     assert "safety_ranking" not in base["meta"]
     shown = [b["safety"] for d in base["data"]["dongs"] for b in d["buildings"]]
     assert all(s["band"] is not None for s in shown)  # 표시용 값은 중요도와 무관하게 늘 나온다
+
+
+def test_building_radius_reads_published_facilities(api, seeded_dsn):
+    with psycopg.connect(seeded_dsn) as conn:
+        conn.execute("""
+            INSERT INTO dong_safety_score (adm_cd10, safety_score, facility_counts, inputs_version)
+            SELECT adm_cd10, 50, '{"cctv":0,"bell":1}'::jsonb, 'release=fixture'
+            FROM adm_dong
+        """)
+        key = conn.execute(
+            """
+            SELECT building_key FROM building
+            WHERE geom IS NOT NULL AND building_key IN
+                (SELECT building_key FROM building_dong WHERE adm_cd10 = %s)
+            ORDER BY building_key LIMIT 1
+        """,
+            (bx.CHEONGRYONG,),
+        ).fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO safety_facility (source, source_id, kind, purpose, geom, base_date)
+            SELECT 'fixture', 'merged-bell', 'bell', '방범', geom, CURRENT_DATE
+            FROM building WHERE building_key = %s
+        """,
+            (key,),
+        )
+    try:
+        payload = _buildings(api, MIXED)
+        building = next(
+            b for d in payload["data"]["dongs"] for b in d["buildings"] if b["building_id"] == key
+        )
+        assert building["safety"]["basis"] == "building"
+        assert building["safety"]["bell_count"] == 1
+        assert building["safety"]["cctv_count"] == 0
+        assert building["safety"]["band"] is not None
+        with psycopg.connect(seeded_dsn) as conn:
+            conn.execute("""UPDATE dong_safety_score
+                            SET facility_counts = '{"cctv":null,"bell":1}'::jsonb""")
+        payload = _buildings(api, MIXED)
+        building = next(
+            b for d in payload["data"]["dongs"] for b in d["buildings"] if b["building_id"] == key
+        )
+        assert building["safety"]["cctv_count"] is None
+        assert building["safety"]["bell_count"] == 1
+    finally:
+        with psycopg.connect(seeded_dsn) as conn:
+            conn.execute("DELETE FROM safety_facility WHERE source = 'fixture'")
+            conn.execute("DELETE FROM dong_safety_score WHERE inputs_version = 'release=fixture'")

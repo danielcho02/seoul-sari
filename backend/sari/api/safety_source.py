@@ -1,6 +1,6 @@
 """S10b 순위용 원점수와 표시용 방범시설 구간·개소 수를 함께 조회한다."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, cast
 
@@ -8,7 +8,13 @@ import psycopg
 from fastapi import Depends
 
 from sari.api.schemas import SafetyBand
-from sari.safety_scores import safety_band
+from sari.safety_scores import (
+    KINDS,
+    measure_safety_points,
+    safety_band,
+    safety_score,
+    sort_safety_reference,
+)
 
 
 @dataclass(frozen=True)
@@ -44,9 +50,36 @@ class SafetySource:
             for code, score, cctv, bell in rows
         }
 
-    def buildings(self, keys: Sequence[str]) -> dict[str, SafetyValue]:
-        """좌표가 저장된 건물 키 → 건물 기준 값(basis: building). 없는 키는 모른다."""
-        return {}
+    def buildings(
+        self, conn: psycopg.Connection, points: Mapping[str, tuple[str, float, float]]
+    ) -> dict[str, SafetyValue]:
+        """발행된 동 기준 분포와 동일한 구별 결측 규칙으로 건물 좌표의 600m 개소 수를 평가한다."""
+        if not points:
+            return {}
+        rows = conn.execute("""
+            SELECT d.adm_cd10, d.sgg_cd5, s.facility_counts, s.inputs_version
+            FROM adm_dong d LEFT JOIN dong_safety_score s USING (adm_cd10)
+        """).fetchall()
+        versions = {row[3] for row in rows}
+        if len(versions) != 1 or not (rows[0][3] or "").startswith("release="):
+            return {}
+        reference = sort_safety_reference(row[2] for row in rows)
+        district = {dong: gu for dong, gu, _, _ in rows}
+        missing = {
+            kind: {gu for _, gu, counts, _ in rows if counts[kind] is None} for kind in KINDS
+        }
+        locations = [
+            (key, district[dong], lon, lat)
+            for key, (dong, lat, lon) in points.items()
+            if dong in district
+        ]
+        result = {}
+        for key, counts in measure_safety_points(conn, locations, missing).items():
+            score = safety_score(counts, reference)
+            result[key] = SafetyValue(
+                score, cast(SafetyBand | None, safety_band(score)), counts["cctv"], counts["bell"]
+            )
+        return result
 
 
 _source = SafetySource()
