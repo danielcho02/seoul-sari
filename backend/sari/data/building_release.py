@@ -19,6 +19,7 @@ from sari.data.building_inputs import (
     CANDIDATE_INPUTS,
     INPUTS,
     POINT_INPUTS,
+    V1_INPUTS,
     input_fingerprints,
     stage_digest,
 )
@@ -37,6 +38,7 @@ from sari.data.snapshot import (
 from sari.db.env import database_url
 
 SOURCE = "building-v1"
+V2_SOURCE_URL = "local-s6a-building-release-v2"
 
 # 삽입 순서: 부모 테이블 → 자식 테이블.
 # 파일이나 외부 입력으로 테이블·열 이름을 결정하지 않는다.
@@ -433,7 +435,7 @@ def _verify_build_inputs(
             "건물 후보 구축 입력이 다르거나 기록이 없다. buildings load를 다시 실행한다"
         )
 
-    point_mark = ";point_inputs=" + stage_digest(inputs, POINT_INPUTS)
+    point_mark = ";point_inputs_v2=" + stage_digest(inputs, POINT_INPUTS)
     stale = conn.execute(
         "SELECT EXISTS (SELECT 1 FROM building_score "
         "WHERE right(inputs_version, %s) IS DISTINCT FROM %s)",
@@ -468,7 +470,7 @@ def export_release(
         _verify_build_inputs(conn, inputs, units)
 
         metadata = {
-            "schema_version": 1,
+            "schema_version": 2,
             "period": list(period),
             "graph_sha256": graph_hash,
             "inputs": inputs,
@@ -490,7 +492,7 @@ def export_release(
         SOURCE,
         collected,
         files,
-        source_url="local-s6a-building-release",
+        source_url=V2_SOURCE_URL,
         base_date=period[1],
         row_count=counts["building"],
         area="derived",
@@ -519,8 +521,16 @@ def load_release(
 
     metadata = json.loads(files["release.json"])
 
-    if metadata["schema_version"] != 1:
+    version = metadata["schema_version"]
+    if type(version) is not int or version not in (1, 2):
         raise ValueError("지원하지 않는 건물 스냅샷 버전")
+    input_names = V1_INPUTS if version == 1 else tuple(INPUTS)
+    if set(metadata["inputs"]) != set(input_names):
+        raise ValueError("건물 스냅샷 버전과 입력 지문 구성이 다르다")
+    if (version == 2) != (manifest.get("source_url") == V2_SOURCE_URL) or (
+        version == 1 and b";point_inputs_v2=" in files["building_score.csv"]
+    ):
+        raise ValueError("건물 스냅샷 버전과 발행 정보가 다르다")
 
     graph_hash = file_sha256(graph_path)
 
@@ -583,7 +593,10 @@ def load_release(
             if old_date == collected and old_hash != manifest_hash:
                 raise ValueError("같은 날짜의 다른 발행본으로 교체할 수 없다")
 
-        actual_inputs = input_fingerprints(conn)
+        if version == 2:
+            # 신규 승인 행의 삽입과 승인 해제를 모두 결과 커밋까지 차단한다.
+            conn.execute("LOCK TABLE load_unit IN SHARE ROW EXCLUSIVE MODE")
+        actual_inputs = input_fingerprints(conn, input_names)
 
         observed_dong_scores = None
 
@@ -655,6 +668,9 @@ def load_release(
             raise ValueError("건물 발행본과 적재 행 수 불일치")
 
         _check_units(conn, units)
+        if version == 2:
+            # 허용된 동 점수 수치 차이가 있어도 행 안의 지문은 원천 DB 기준이다.
+            _verify_build_inputs(conn, metadata["inputs"], units)
 
         period = _validate(conn, graph_hash)
 

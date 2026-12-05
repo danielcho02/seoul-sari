@@ -3,6 +3,7 @@
 세계는 s6a_fixtures 설명을 본다. 후보는 아파트 6(A1~A6), 오피스텔 1(O1), 연립다세대 3(R1~R3)이다.
 """
 
+import hashlib
 import json
 import re
 import shutil
@@ -1592,22 +1593,159 @@ def test_existing_v1_can_be_restored_without_relabeling_its_build_inputs(scored)
     graph_file = w.tmp / "commute_graph_v1.json"
     current = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
     manifest, files = read_snapshot(current)
-    # 같은 v1 형식에서 옛 구축기가 남겼던 snapshot, inputs_version 문자열을 복원한다.
-    files["release.json"] = re.sub(rb"; candidate_inputs=[0-9a-f]{64}", b"", files["release.json"])
+    # 실제 v1 구조에는 HIRA 선택 지문이나 구축 시점 표식이 없었다.
+    meta = json.loads(re.sub(rb"; candidate_inputs=[0-9a-f]{64}", b"", files["release.json"]))
+    meta["schema_version"] = 1
+    del meta["inputs"]["preferred_hira_units"]
+    files["release.json"] = json.dumps(meta).encode()
     files["building_score.csv"] = re.sub(
-        rb";point_inputs=[0-9a-f]{64}", b"", files["building_score.csv"]
+        rb";point_inputs_v2=[0-9a-f]{64}", b"", files["building_score.csv"]
     )
     legacy = write_snapshot(
         w.tmp / "legacy",
         building_release.SOURCE,
         date(2026, 12, 5),
         files,
-        source_url=manifest["source_url"],
+        source_url="local-s6a-building-release",
         base_date=manifest["base_date"],
         row_count=manifest["row_count"],
         area="derived",
     )
     loaded = building_release.load_release(w.conn, legacy, graph_file)
     assert loaded["status"] == "loaded" and loaded["input_verification"] == "exact"
+    assert building_release.load_release(w.conn, legacy, graph_file) == loaded
     with pytest.raises(ValueError, match="후보 구축 입력"):
         building_release.export_release(w.conn, w.raw_root, date(2026, 12, 6), graph_file)
+
+
+@pytest.mark.parametrize("selector", ["citywide_verified", "row_count"])
+def test_hira_selection_controls_build_and_destination_validation(scored, selector):
+    w, graph, sha = scored
+    conn = w.conn
+    graph_file = w.tmp / "commute_graph_v1.json"
+    conn.execute(
+        """
+        INSERT INTO amenity (source, source_id, category, name, geom, base_date)
+        SELECT v.source, v.id, 'clinic', 'fixture', b.geom, DATE '2026-12-01'
+        FROM building b
+        CROSS JOIN (VALUES ('sbiz_store','s'), ('hira-hospital','h1'), ('hira-hospital','h2'))
+            AS v(source,id)
+        WHERE b.building_key = %s
+    """,
+        (A1,),
+    )
+    conn.execute(
+        """
+        INSERT INTO load_unit (source,unit,row_count,checksum,snapshot,citywide_verified)
+        VALUES ('hira-hospital','clinic',%s,'fixture','fixture',%s)
+    """,
+        (0 if selector == "row_count" else 2, selector == "row_count"),
+    )
+    compute_dong_scores(conn, station_points(graph), "fixture", expected_dongs=3)
+    _points(w, graph, sha)
+    count = "SELECT amenity_counts->>'clinic' FROM building_score WHERE building_key = %s"
+    assert conn.execute(count, (A1,)).fetchone() == ("1",)
+    conn.commit()
+    release = building_release.export_release(conn, w.raw_root, date(2026, 12, 5), graph_file)
+    _, files = read_snapshot(release)
+    original = json.loads(files["release.json"])["inputs"]
+    assert len(original) == 8
+    ref = building_release.inspect_dong_scores(conn)["csv"].encode()
+
+    with conn.transaction():
+        conn.execute("""UPDATE load_unit SET row_count=2, citywide_verified=true
+                        WHERE source='hira-hospital' AND unit='clinic'""")
+    current = building_release.input_fingerprints(conn)
+    assert {name for name in original if current[name] != original[name]} == {
+        "preferred_hira_units"
+    }
+    conn.commit()
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(conn, w.raw_root, date(2026, 12, 6), graph_file)
+    with pytest.raises(ValueError, match="preferred_hira_units"):
+        building_release.load_release(conn, release, graph_file, dong_score_reference=ref)
+    assert conn.execute(count, (A1,)).fetchone() == ("1",)
+    _points(w, graph, sha)
+    assert conn.execute(count, (A1,)).fetchone() == ("2",)
+    conn.commit()
+    updated = building_release.export_release(conn, w.raw_root, date(2026, 12, 6), graph_file)
+    # 양수 간 변화와 무관한 메타데이터는 유효 원천 집합을 바꾸지 않는다.
+    with conn.transaction():
+        conn.execute("""UPDATE load_unit SET row_count=3, checksum='other'
+                        WHERE source='hira-hospital' AND unit='clinic'""")
+    loaded = building_release.load_release(conn, updated, graph_file)
+    assert loaded["input_verification"] == "exact"
+
+
+def test_v2_missing_selector_or_downgraded_metadata_is_rejected(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    current = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    manifest, files = read_snapshot(current)
+    metadata = json.loads(files["release.json"])
+    del metadata["inputs"]["preferred_hira_units"]
+    for index, (version, source_url) in enumerate(
+        (
+            (2, manifest["source_url"]),
+            (1, manifest["source_url"]),
+            (1, "local-s6a-building-release"),
+        )
+    ):
+        metadata["schema_version"] = version
+        files["release.json"] = json.dumps(metadata).encode()
+        broken = write_snapshot(
+            w.tmp / str(index),
+            building_release.SOURCE,
+            date(2026, 12, 5),
+            files,
+            source_url=source_url,
+            base_date=manifest["base_date"],
+            row_count=manifest["row_count"],
+            area="derived",
+        )
+        with pytest.raises(ValueError, match="스냅샷 버전"):
+            building_release.load_release(w.conn, broken, graph_file)
+    # release.json만 바꾸고 기존 manifest 해시를 사용하면 파일 검증이 먼저 실패한다.
+    (current / "release.json").write_bytes(files["release.json"])
+    with pytest.raises(ValueError, match="SHA-256|sha256"):
+        building_release.load_release(w.conn, current, graph_file)
+
+
+def test_build_and_graph_hash_use_the_same_bytes_if_the_file_is_replaced(cli_world, monkeypatch):
+    w, path = cli_world
+    original_bytes = path.read_bytes()
+    replacement = json.loads(original_bytes)
+    replacement["stations"][0]["lat"] += 0.05
+    replacement_bytes = json.dumps(replacement).encode()
+    parse = buildings.parse_graph
+
+    def replace_after_parsing(data):
+        result = parse(data)
+        path.write_bytes(replacement_bytes)
+        return result
+
+    monkeypatch.setattr(buildings, "parse_graph", replace_after_parsing)
+    _cli_load(w, path)
+    hashes = w.conn.execute("SELECT DISTINCT graph_sha256 FROM building_score").fetchall()
+    assert hashes == [(hashlib.sha256(original_bytes).hexdigest(),)]
+    w.conn.commit()
+    with pytest.raises(ValueError, match="그래프 버전 불일치"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), path)
+    path.write_bytes(original_bytes)
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), path)
+
+
+def test_v2_destination_accepts_only_explicit_dong_score_tolerance(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    release = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    ref = building_release.inspect_dong_scores(w.conn)["csv"].encode()
+    with w.conn.transaction():
+        w.conn.execute("""UPDATE dong_score SET transit_score =
+            CASE WHEN transit_score > 50 THEN transit_score - 1e-7 ELSE transit_score + 1e-7 END""")
+    with pytest.raises(ValueError, match="입력 불일치"):
+        building_release.load_release(w.conn, release, graph_file)
+    result = building_release.load_release(w.conn, release, graph_file, dong_score_reference=ref)
+    assert result["input_verification"] == "dong_score_tolerance"
