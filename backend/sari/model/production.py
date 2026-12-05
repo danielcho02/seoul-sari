@@ -55,10 +55,7 @@ def prepare_frame(
     # 미래 계약의 건축연도를 과거 계약에 소급하지 않는다.
     features = features.assign(build_year=np.nan)
 
-    adm_by_key = {
-        key: adm
-        for key, adm, _ in rows
-    }
+    adm_by_key = {key: adm for key, adm, _ in rows}
 
     unique = dict(
         conn.execute("""
@@ -85,21 +82,17 @@ def prepare_frame(
     adm_codes: list[float] = []
     export_eligible: list[bool] = []
 
-    for key, beop, band in frame[
-        ["building_key", "beop_cd10", "area_band"]
-    ].itertuples(index=False, name=None):
+    for key, beop, band in frame[["building_key", "beop_cd10", "area_band"]].itertuples(
+        index=False, name=None
+    ):
         adm = adm_by_key.get(key)
 
         if adm is None:
             adm = unique.get(beop)
 
-        adm_codes.append(
-            float(adm) if adm is not None else np.nan
-        )
+        adm_codes.append(float(adm) if adm is not None else np.nan)
 
-        export_eligible.append(
-            (key, band) in eligible
-        )
+        export_eligible.append((key, band) in eligible)
 
     frame = frame.assign(
         adm_code=np.asarray(
@@ -113,10 +106,7 @@ def prepare_frame(
         "graph_sha256": graph_sha,
         "input_fingerprints": input_fingerprints(conn),
         "building_bands": len(eligible),
-        "building_walk_count": sum(
-            walk is not None
-            for _, _, walk in rows
-        ),
+        "building_walk_count": sum(walk is not None for _, _, walk in rows),
     }
 
     return frame
