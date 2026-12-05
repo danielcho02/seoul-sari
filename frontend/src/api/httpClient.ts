@@ -1,4 +1,4 @@
-import { badResponse, clientError, fromBuildingEnvelope, fromEnvelope } from './envelope'
+import { badResponse, clientError, fromBuildingEnvelope, fromEnvelope, fromSafetyFacilitiesEnvelope } from './envelope'
 import type { AreaClient, AreaRequest, AreaResult, BuildingRequest, BuildingResult, FailedResult } from './types'
 
 // S4 지역 추천(POST /v1/recommendations/areas)·S6b 건물 추천(POST /v1/recommendations/buildings)을 부르는 실제 클라이언트.
@@ -24,8 +24,7 @@ const abortError = () => new DOMException('요청이 취소되었습니다.', 'A
 export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS, fetch: doFetch }: Options = {}): AreaClient {
   const base = baseUrl.replace(/\/+$/, '')
 
-  // 두 엔드포인트가 같이 쓰는 POST. read가 봉투를 결과로 바꾼다.
-  async function post<R>(path: string, request: AreaRequest | BuildingRequest, read: (status: number, body: unknown) => R, signal?: AbortSignal): Promise<R | FailedResult> {
+  async function send<R>(path: string, init: RequestInit, read: (status: number, body: unknown) => R, signal?: AbortSignal): Promise<R | FailedResult> {
     if (signal?.aborted) throw abortError()
     // 호출한 쪽의 취소와 시간 제한을 한 신호로 묶는다. 둘 중 무엇으로 끝났는지는 timedOut으로 가른다.
     const controller = new AbortController()
@@ -48,9 +47,7 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     try {
       const res = await Promise.race([
         (doFetch ?? globalThis.fetch)(`${base}${path}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(request),
+          ...init,
           credentials: 'omit',
           cache: 'no-store',
           signal: controller.signal,
@@ -74,9 +71,16 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     }
   }
 
-  const recommend = (request: AreaRequest, signal?: AbortSignal): Promise<AreaResult> => post(AREAS_PATH, request, fromEnvelope, signal)
+  const jsonPost = (payload: AreaRequest | BuildingRequest): RequestInit => ({
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+  })
+  const getSafetyFacilities: AreaClient['getSafetyFacilities'] = (admCd10, signal) =>
+    send(`/v1/dongs/${encodeURIComponent(admCd10)}/safety-facilities`, { method: 'GET' },
+      (status, body) => fromSafetyFacilitiesEnvelope(status, body, admCd10), signal)
+
+  const recommend = (request: AreaRequest, signal?: AbortSignal): Promise<AreaResult> => send(AREAS_PATH, jsonPost(request), fromEnvelope, signal)
   const recommendBuildings = (request: BuildingRequest, signal?: AbortSignal): Promise<BuildingResult> =>
-    post(BUILDINGS_PATH, request, fromBuildingEnvelope, signal)
+    send(BUILDINGS_PATH, jsonPost(request), fromBuildingEnvelope, signal)
 
   // 조건 넓히기 칩의 후보 수. 후보 수(meta.candidates)는 limit와 상관없으므로 목록은 하나만 받는다.
   async function countCandidates(request: AreaRequest, signal?: AbortSignal): Promise<number> {
@@ -85,5 +89,5 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     return res.meta.candidates
   }
 
-  return { isSample: false, recommend, countCandidates, recommendBuildings }
+  return { isSample: false, getSafetyFacilities, recommend, countCandidates, recommendBuildings }
 }

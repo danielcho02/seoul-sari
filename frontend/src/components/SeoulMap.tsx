@@ -1,5 +1,8 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from 'react'
 import type { Area } from '../api/types'
+import type { FacilitiesState } from '../hooks/useSafetyFacilities'
+import { FACILITY_KINDS } from '../lib/safety'
+import FacilityLegend from './FacilityLegend'
 import { useDongMap } from '../hooks/useDongMap'
 import { useMapCamera } from '../hooks/useMapCamera'
 import { useReducedMotion } from '../hooks/useMotion'
@@ -25,6 +28,8 @@ export interface MapDestination {
 }
 
 export interface MapProps {
+  facilities?: FacilitiesState
+  isSample?: boolean
   areas: Area[]
   selectedId: string | null
   hoveredId: string | null
@@ -81,6 +86,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
 
   const layer = useMemo(() => (subway ? projectSubway(subway.geo, map) : null), [subway, map])
   const selected = areas.find((a) => a.adm_cd10 === selectedId)
+  const facilities = b.facilities?.status === 'ready' ? b.facilities.data : null
   const origin = selected && map.byCode.get(selected.adm_cd10)?.label
   const { lat, lng } = destination ?? {}
   const route = useMemo(() => {
@@ -215,6 +221,16 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
           </g>
         )}
         {route && <RouteLayer key={selectedId} route={route} unit={unit} drawing={!reduced} />}
+        {facilities && (
+          <g className="facility-points" aria-hidden="true" pointerEvents="none">
+            {FACILITY_KINDS.map((kind) => facilities[kind]?.map((point, index) => {
+              const [x, y] = map.project(point.lng, point.lat)
+              return kind === 'cctv'
+                ? <circle key={kind + index} className="facility-cctv" cx={x} cy={y} r={3 * unit} />
+                : <rect key={kind + index} className="facility-bell" x={x - 3 * unit} y={y - 3 * unit} width={6 * unit} height={6 * unit} />
+            }))}
+          </g>
+        )}
         {city && <GuLabels gus={map.gus} scale={1 / unit} />}
         {route && <StationLabels route={route} unit={unit} covers={labelCovers} />}
       </svg>
@@ -265,6 +281,7 @@ function MapCanvas({ map, areas, selectedId, hoveredId, focus, destination, onSe
       {/* 점수 색은 결과가 있을 때만 뜻이 있다. 경로를 그리면 도보·지하철 표시를 더한다(노선별 색 범례는 두지 않는다). */}
       {areas.length > 0 && (
         <div className="legend" role="group" aria-label="지도 범례">
+          <FacilityLegend state={b.facilities} isSample={b.isSample} />
           {route && (
             <ul className="legend-route">
               <li>

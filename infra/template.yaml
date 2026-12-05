@@ -134,6 +134,9 @@ Resources:
         "POST /v1/recommendations/buildings":
           ThrottlingBurstLimit: 4
           ThrottlingRateLimit: 2
+        "GET /v1/dongs/{adm_cd10}/safety-facilities":
+          ThrottlingBurstLimit: 4
+          ThrottlingRateLimit: 2
         "GET /health/db":
           ThrottlingBurstLimit: 2
           ThrottlingRateLimit: 1
@@ -189,6 +192,12 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /v1/recommendations/buildings
             Method: POST
+        SafetyFacilities:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/dongs/{adm_cd10}/safety-facilities
+            Method: GET
         Health:
           Type: HttpApi
           Properties:

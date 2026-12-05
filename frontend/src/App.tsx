@@ -303,6 +303,7 @@ export default function App({ client = mockClient }: Props) {
         />
       ) : (
         <Stage
+          getSafetyFacilities={client.getSafetyFacilities}
           state={state}
           areas={areas}
           sorted={sorted}
