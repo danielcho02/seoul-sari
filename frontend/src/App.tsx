@@ -49,9 +49,10 @@ interface Props {
 const placeName = (label: string) => label.replace(/\s*\(.*\)$/, '')
 
 // 결과에서 목적지와 예산 단위를 바로 읽을 수 있게 표시한다.
-function summary(v: FormValues): string {
-  const place = v.destination ? placeName(v.destination.label) : '목적지'
-  return `${place} · 보증금 ${Number(v.maxDeposit).toLocaleString('ko-KR')}만 · 월세 ${v.maxRent}만 · ${v.maxCommute}분`
+function summary(request: AreaRequest | null, destination: MapDestination | null): string {
+  if (!request || !destination) return '검색 조건'
+  const { budget, max_commute_min } = request
+  return `${destination.name} · 보증금 ${budget.max_deposit.toLocaleString('ko-KR')}만 · 월세 ${budget.max_rent}만 · ${max_commute_min}분`
 }
 
 // 다시 찾을지 비교하는 열쇠. 중요도도 넣는다: 서버가 가중합 순으로 자른 상위 N이 중요도에 따라 달라진다.
@@ -302,7 +303,7 @@ export default function App({ client = mockClient }: Props) {
           hoveredId={railHover ?? mapHover}
           focus={focus}
           level={preview ?? level}
-          summary={summary(values)}
+          summary={summary(sentRequest, sentDest)}
           destination={sentDest}
           suggestions={suggestions}
           isSample={client.isSample}

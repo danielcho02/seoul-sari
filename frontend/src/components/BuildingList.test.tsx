@@ -40,6 +40,8 @@ describe('BuildingList', () => {
     setup(state)
     expect(item('관악 청솔')).toHaveTextContent(/방범시설 보통.*건물 기준.*CCTV 모름.*안전비상벨 0개소/)
     expect(item('관악 청솔')).not.toHaveTextContent('96.7')
+    expect(screen.getAllByText(/대리지표.*범죄 발생 통계/)).toHaveLength(1)
+    expect(within(screen.getByRole('list', { name: '건물 후보 목록' })).getAllByText('방범시설 자료 없음').length).toBeGreaterThan(0)
     expect(item('관악 스카이뷰')).toHaveTextContent(/방범시설 적음.*동 기준.*CCTV 3개소.*안전비상벨 1개소/)
   })
 

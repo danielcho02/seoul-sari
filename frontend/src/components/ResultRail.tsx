@@ -21,6 +21,7 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
   const safetyId = useId()
   const list = useRef<HTMLOListElement>(null)
   const before = useRef(new Map<string, [number, number]>())
+  const hasKnownSafety = areas.some((area) => hasSafetyData(area.safety))
   const order = areas.map((a) => a.adm_cd10).join()
 
   useLayoutEffect(() => {
@@ -50,7 +51,7 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
             className="rail-item"
             aria-pressed={a.adm_cd10 === selectedId}
             aria-label={railLabel(a)}
-            aria-describedby={hasSafetyData(a.safety) ? `${safetyId}-${a.adm_cd10}` : undefined}
+            aria-describedby={hasKnownSafety ? `${safetyId}-${a.adm_cd10}` : undefined}
             onClick={() => onSelect(a.adm_cd10)}
             // 확대 미리보기는 포인터에만 붙인다. 키보드 초점은 순서대로 지나가며 지도를 흔들지 않는다.
             onPointerEnter={() => onHover(a.adm_cd10)}
@@ -74,7 +75,7 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
                 {isFarFromStation(a) && <span className="tag">역 1km+</span>}
               </span>
             )}
-            <SafetyInfo id={`${safetyId}-${a.adm_cd10}`} safety={a.safety} basis="dong" />
+            <SafetyInfo id={`${safetyId}-${a.adm_cd10}`} safety={a.safety} basis="dong" showMissing={hasKnownSafety} />
           </button>
         </li>
       ))}

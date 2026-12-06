@@ -12,7 +12,7 @@ import AreaMap from './AreaMap'
 import DetailPanel from './DetailPanel'
 import { Icon } from './Icon'
 import ResultRail from './ResultRail'
-import { hasSafetyData, SAFETY_RANKING_NOTES } from '../lib/safety'
+import { hasSafetyData, SAFETY_PROXY_NOTE, SAFETY_RANKING_NOTES } from '../lib/safety'
 import type { MapDestination } from './SeoulMap'
 
 // S4 meta.empty_reason → 화면 문구.
@@ -96,7 +96,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   // 열린 동의 건물만 지도에 찍는다. 저장 좌표가 없으면 브라우저에서 지오코딩해 표시만 한다(메모리에만).
   const dongBuildings =
     p.buildings.status === 'success' && selected ? (p.buildings.dongs.find((d) => d.adm_cd10 === selected.adm_cd10)?.buildings ?? null) : null
-  const noSafety = showRail && !areas.some((a) => hasSafetyData(a.safety)) && !dongBuildings?.some((b) => hasSafetyData(b.safety))
+  const hasAreaSafety = areas.some((a) => hasSafetyData(a.safety))
   const { pins: buildingPins, missing: missingPins } = useBuildingPins(dongBuildings)
 
   return (
@@ -129,7 +129,8 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         <p role="status" aria-live="polite" className="stage-status">
           {statusText(state, areas.length)}
           {safetyStatus && <span className="safety-ranking-note">{safetyStatus}</span>}
-          {noSafety && !safetyStatus && <span className="safety-availability">방범시설 자료 없음</span>}
+          {hasAreaSafety && <span className="safety-proxy">{SAFETY_PROXY_NOTE}</span>}
+          {showRail && !selected && !hasAreaSafety && !safetyStatus && <span className="safety-availability">방범시설 자료 없음</span>}
         </p>
         {areas.length > 1 && (
           <label className="sort">

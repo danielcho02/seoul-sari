@@ -187,9 +187,9 @@ describe('shell and input screen', () => {
 })
 
 describe('results (personas on the mock API)', () => {
-  it('renders P1 with a condition summary, ranked list and nine pins', async () => {
+  it('renders P1 with a formatted condition summary, ranked list and nine pins', async () => {
     const { user } = setup()
-    await search(user, P1)
+    await search(user, { ...P1, deposit: '1,000' })
 
     const items = await railItems()
     expect(items).toHaveLength(9)
@@ -369,6 +369,7 @@ describe('results interaction', () => {
     const sheet = screen.getByRole('dialog', { name: '조건' })
     const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
     await user.clear(rent)
+    expect(screen.getByRole('button', { name: /보증금 1,000만 · 월세 60만/, hidden: true })).toBeInTheDocument()
     await user.type(rent, '45')
     await waitFor(() => expect(recommend).toHaveBeenCalledTimes(2))
     expect(recommend.mock.calls[1][0].budget.max_rent).toBe(45)

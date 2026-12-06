@@ -16,7 +16,7 @@ import { AMENITY_LABELS, FALLBACK_LABELS } from '../lib/format'
 import { fieldErrorsFromApi } from '../lib/form'
 import './BuildingList.css'
 import { prefersReducedMotion } from '../lib/motion'
-import { SAFETY_RANKING_NOTES } from '../lib/safety'
+import { hasSafetyData, SAFETY_PROXY_NOTE, SAFETY_RANKING_NOTES } from '../lib/safety'
 import SafetyInfo from './SafetyInfo'
 
 interface Props {
@@ -105,6 +105,7 @@ interface CandidatesProps {
 }
 
 function Candidates({ dong, maxRent, meta, selectedId, missingPins, onSelect }: CandidatesProps) {
+  const hasKnownSafety = dong.buildings.some((building) => hasSafetyData(building.safety))
   const note = RENT_MODEL_NOTES[meta.sources.rent_model_status]
   const list = useRef<HTMLUListElement>(null)
   // 지도 핀으로 고르면 그 행이 보이게 스크롤한다(움직임 줄이기면 바로).
@@ -115,6 +116,7 @@ function Candidates({ dong, maxRent, meta, selectedId, missingPins, onSelect }: 
   return (
     <>
       {note && <p className="buildings-note">{note}</p>}
+      {hasKnownSafety && <p className="buildings-note safety-proxy">{SAFETY_PROXY_NOTE}</p>}
       {dong.shortage_reason && <Shortage dong={dong} minCandidates={meta.min_candidates} />}
       {dong.buildings.length === 0 ? (
         <p className="buildings-empty">조건에 맞는 건물 후보가 없어요.</p>
@@ -125,6 +127,7 @@ function Candidates({ dong, maxRent, meta, selectedId, missingPins, onSelect }: 
               key={b.building_id}
               building={b}
               maxRent={maxRent}
+              showMissingSafety={hasKnownSafety}
               dong={dong}
               selected={b.building_id === selectedId}
               noPin={!!missingPins?.has(b.building_id)}
@@ -158,6 +161,7 @@ function Shortage({ dong, minCandidates }: { dong: BuildingDong; minCandidates: 
 }
 
 interface ItemProps {
+  showMissingSafety: boolean
   maxRent?: number
   building: Building
   dong: BuildingDong
@@ -166,7 +170,7 @@ interface ItemProps {
   onSelect: (buildingId: string) => void
 }
 
-function BuildingItem({ building: b, dong, selected, noPin, onSelect, maxRent }: ItemProps) {
+function BuildingItem({ building: b, dong, selected, noPin, onSelect, maxRent, showMissingSafety }: ItemProps) {
   const estimate = b.expected.shown
   // 비교는 카드에 표시하는 소수 첫째 자리와 같은 정밀도를 사용한다.
   const overTenths = estimate != null && maxRent != null ? Math.round(estimate.rent * 10) - maxRent * 10 : 0
@@ -192,7 +196,7 @@ function BuildingItem({ building: b, dong, selected, noPin, onSelect, maxRent }:
         <div><dt>전용면적</dt><dd>{b.area_m2 == null ? '모름' : `${b.area_m2}㎡`}</dd></div>
       </dl>
       {overTenths > 0 && <p className="budget-over">예상 월세 {overText} 초과</p>}
-      <SafetyInfo safety={b.safety} basis={b.safety?.basis} />
+      <SafetyInfo safety={b.safety} basis={b.safety?.basis} showMissing={showMissingSafety} />
       <details className="basis building-basis">
         <summary aria-label={`추천 이유: ${b.rank}위 ${b.name}`}>추천 이유</summary>
         <Facts building={b} dong={dong} />
