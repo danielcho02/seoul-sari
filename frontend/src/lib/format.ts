@@ -22,6 +22,9 @@ export const AMENITY_LABELS: Record<string, string> = {
   convenience_store: '편의점',
   cafe: '카페',
   clinic: '병·의원',
+  pharmacy: '약국',
+  restaurant: '음식점',
+  supermarket: '마트',
 }
 
 // D4=A: 가장 가까운 역이 1km 넘게 먼 동에 버스 안내를 붙인다(API의 far_from_station).

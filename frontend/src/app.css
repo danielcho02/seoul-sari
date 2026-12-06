@@ -1848,11 +1848,12 @@ img.media {
 }
 
 .detail-close {
-  position: absolute;
+  position: sticky;
   top: 12px;
-  right: 12px;
+  z-index: 2;
+  display: grid;
+  margin: 0 12px -44px auto;
   box-shadow: var(--shadow-float);
-  scroll-margin-block: 8px;
 }
 
 .where {
@@ -2473,4 +2474,115 @@ img.media {
     transform: translateY(24px);
     opacity: 0;
   }
+}
+
+/* 시연 결과에서 비용과 후보 이동을 먼저 읽는다. */
+.safety-availability {
+  color: var(--muted);
+  padding-inline-start: 10px;
+  margin-inline-start: 10px;
+  border-inline-start: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.detail-media {
+  height: 140px;
+  overflow: hidden;
+  background: var(--accent-soft);
+}
+
+.detail-media .media,
+.detail-media .photo-layer {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: cover;
+}
+
+.detail-quick {
+  display: grid;
+  gap: 12px;
+  margin: 14px 20px 18px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+
+.detail-metric-label { margin: 0; color: var(--muted); font-size: 12px; font-weight: 650; }
+.detail-quick .big4 { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 0; gap: 6px; border: 0; }
+.detail-quick .big4 dd { font-size: clamp(15px, 3.8vw, 22px); }
+
+.detail-jump {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding-inline: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent, #102622);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.detail-jump:hover { filter: brightness(1.1); }
+
+.buildings h3 { scroll-margin-block-start: 14px; }
+.building-at-a-glance {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 8px;
+  margin: 12px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.building-at-a-glance dt { color: var(--muted); font-size: 11px; }
+.building-at-a-glance dd { margin: 3px 0 0; line-height: 1.35; font-size: 13px; font-weight: 650; }
+.building-at-a-glance .building-estimate {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr;
+  padding: 10px 12px;
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  background: var(--accent-soft);
+}
+
+.building-estimate strong { font-size: 24px; letter-spacing: -.03em; }
+.building-estimate small { display: inline-block; font-size: 11px; font-weight: 500; color: var(--muted); }
+.budget-over {
+  width: fit-content;
+  max-width: 100%;
+  margin: 8px 0 0;
+  padding: 4px 9px;
+  border-radius: 5px;
+  color: #553300;
+  background: #f7d58a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.building-basis[open] .building-facts { margin-block: 12px; }
+.building > .safety-info { margin: 8px 0 0; }
+
+@media (max-width: 767px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .topbar, .stage, .results-bar, .stage-head, .summary-chip { min-width: 0; }
+  .summary-chip { max-width: 100%; }
+  .summary-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .safety-availability {
+    display: block;
+    border: 0;
+    margin: 3px 0 0;
+    padding: 0;
+  }
+
+  .detail .detail-media { height: 92px; }
+  .detail-quick { margin-inline: 14px; }
 }

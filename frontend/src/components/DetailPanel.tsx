@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Area, AreaMeta } from '../api/types'
 import type { BuildingsState } from '../hooks/useBuildings'
 import { useDialog } from '../hooks/useDialog'
@@ -25,6 +25,7 @@ interface Props {
   onLock: (level: FocusLevel, pressed?: boolean) => void
   onClose: () => void
   buildings: BuildingsState
+  maxRent?: number
   selectedBuildingId: string | null
   onSelectBuilding: (buildingId: string) => void
   missingPins: ReadonlySet<string>
@@ -41,6 +42,17 @@ const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: 
 export default function DetailPanel({ area: a, meta, isSample, level, onPreview, onLock, onClose, ...b }: Props) {
   const root = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const buildingHeading = useRef<HTMLHeadingElement>(null)
+  const buildingHeadingId = useId()
+  const buildingCount = b.buildings.status === 'success'
+    ? b.buildings.dongs.find((dong) => dong.adm_cd10 === a.adm_cd10)?.buildings.length
+    : undefined
+  function jumpToBuildings() {
+    const target = buildingHeading.current
+    if (!target) return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView?.({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  }
   const closeButton = useRef<HTMLButtonElement>(null)
   // 위치 줄에서 Esc는 서울 전체로(이미 서울이면 닫기), 그 밖에서는 패널을 닫는다.
   const [closing, close] = useExit(onClose)
@@ -70,6 +82,9 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
   return (
     <section ref={root} className={closing ? 'detail is-closing' : 'detail'} aria-label={`${a.name} 상세`}>
+      <button ref={closeButton} type="button" className="icon-button detail-close" aria-label="닫기" onClick={close}>
+        <Icon name="close" />
+      </button>
       {/* 동 실루엣에서 그 동의 사진으로 넘어간다. 동 사진이 없으면 실루엣만 둔다(구 사진으로 대신하지 않는다).
           사진 밑 글은 두지 않는다(저작자·라이선스는 사진 출처 페이지에). */}
       <figure className={photo ? 'detail-media show-photo' : 'detail-media'}>
@@ -80,10 +95,6 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
           </span>
         )}
       </figure>
-      <button ref={closeButton} type="button" className="icon-button detail-close" aria-label="닫기" onClick={close}>
-        <Icon name="close" />
-      </button>
-
       <div className="where" role="group" aria-label="지도 범위">
         {segments.map(([lv, label]) => (
           <button
@@ -120,39 +131,45 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
         </p>
       )}
 
-      {/* 지도 경로의 글 대체: 도보 → 노선 배지와 역 → 환승 → 도보, 합계 */}
-      <RouteStrip commute={a.commute} />
+      <div className="detail-quick">
+        <p className="detail-metric-label">동네 시세와 이동 시간</p>
+        <dl className="big4" aria-label="동네 실거래 중앙값 및 이동 시간">
+          <div>
+            <dt>월세</dt>
+            <dd>
+              <Num value={a.rent.median_rent} />
+              <small>만</small>
+            </dd>
+          </div>
+          <div>
+            <dt>보증금</dt>
+            <dd>
+              <Num value={a.rent.median_deposit} />
+              <small>만</small>
+            </dd>
+          </div>
+          <div>
+            <dt>통근</dt>
+            <dd>
+              <Num value={a.commute.minutes} />
+              <small>분</small>
+            </dd>
+          </div>
+          <div>
+            <dt>역 도보</dt>
+            <dd>
+              <Num value={a.nearest_station.walk_min} />
+              <small>분</small>
+            </dd>
+          </div>
+        </dl>
+        <button type="button" className="detail-jump" aria-controls={buildingHeadingId} onClick={jumpToBuildings}>
+          {buildingCount ? `건물 ${buildingCount}곳 보기` : '건물 후보 보기'}
+          <span aria-hidden="true">↓</span>
+        </button>
+      </div>
 
-      <dl className="big4">
-        <div>
-          <dt>월세</dt>
-          <dd>
-            <Num value={a.rent.median_rent} />
-            <small>만</small>
-          </dd>
-        </div>
-        <div>
-          <dt>보증금</dt>
-          <dd>
-            <Num value={a.rent.median_deposit} />
-            <small>만</small>
-          </dd>
-        </div>
-        <div>
-          <dt>통근</dt>
-          <dd>
-            <Num value={a.commute.minutes} />
-            <small>분</small>
-          </dd>
-        </div>
-        <div>
-          <dt>역 도보</dt>
-          <dd>
-            <Num value={a.nearest_station.walk_min} />
-            <small>분</small>
-          </dd>
-        </div>
-      </dl>
+      <RouteStrip commute={a.commute} />
 
       <ul className="factors" aria-label="항목별 점수">
         {FACTORS.map((k) => (
@@ -213,6 +230,9 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
       <BuildingList
         state={b.buildings}
+        maxRent={b.maxRent}
+        headingId={buildingHeadingId}
+        headingRef={buildingHeading}
         admCd10={a.adm_cd10}
         selectedId={b.selectedBuildingId}
         onSelect={b.onSelectBuilding}

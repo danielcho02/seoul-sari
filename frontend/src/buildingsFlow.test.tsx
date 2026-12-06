@@ -51,10 +51,13 @@ const buildingRegion = () => screen.getByRole('region', { name: '건물 후보' 
 const areaRankingStatus = () => within(screen.getByRole('heading', { name: /^추천 동네/ }).parentElement!).getByRole('status')
 
 describe('safety in recommendations', () => {
-  it('opens the same area when the safety summary on its card is pressed', async () => {
+  it('shows one shared notice for unavailable safety data and still opens the area', async () => {
     const { user } = setup()
     const [first] = await searchP1(user)
-    await user.click(within(first).getByText(/^방범시설 /))
+    expect(screen.getAllByText('방범시설 자료 없음')).toHaveLength(1)
+    expect(within(first).queryByText(/^방범시설 /)).toBeNull()
+    await user.click(first)
+    expect(screen.getAllByText('방범시설 자료 없음')).toHaveLength(1)
     expect(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).toBeInTheDocument()
   })
 
@@ -105,7 +108,7 @@ describe('safety in recommendations', () => {
     const buildingStatus = within(buildingRegion()).getByRole('status')
     for (const status of [areaStatus, buildingStatus]) {
       if (note) expect(status).toHaveTextContent(note)
-      else expect(status).not.toHaveTextContent(/방범시설 자료|안심 중요도/)
+      else expect(status).not.toHaveTextContent(/추천 점수|안심 중요도/)
     }
   })
 
@@ -131,11 +134,11 @@ describe('safety in recommendations', () => {
       return result
     })
     const [card, unknown] = await searchP1(user)
-    expect(card).toHaveAccessibleDescription(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름.*대리지표/)
-    expect(unknown).toHaveAccessibleDescription(/방범시설 모름.*대리지표/)
+    expect(card).toHaveAccessibleDescription(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름/)
+    expect(unknown).not.toHaveAccessibleDescription()
     await user.click(card)
     const detail = screen.getByRole('region', { name: /상세$/ })
-    expect(detail).toHaveTextContent(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름.*대리지표/)
+    expect(detail).toHaveTextContent(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름/)
     expect(detail).not.toHaveTextContent('96.7')
   })
 })

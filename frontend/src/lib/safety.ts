@@ -1,4 +1,7 @@
-import type { AreaMeta } from '../api/types'
+import type { Area, AreaMeta } from '../api/types'
+
+export const hasSafetyData = (safety: Area['safety'] | undefined) =>
+  safety?.band != null || safety?.cctv_count != null || safety?.bell_count != null
 
 export const SAFETY_PROXY_NOTE = '방범시설(CCTV·안전비상벨) 분포로 만든 대리지표입니다. 범죄 발생 통계가 아닙니다.'
 
