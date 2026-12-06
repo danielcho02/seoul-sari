@@ -1,4 +1,4 @@
-"""#92 PRD 5.3 측정 코드: 부록 B 페르소나 3명 × 상위 3동, 동마다 예산 안 건물 후보 수.
+"""고정 추천 입력 세 건으로 건물 필터의 단계별 결과를 확인한다.
 
 고정 데이터(S4 행정동 12개 + S6b 건물)에서 후보 수를 손으로 센 값을 박는다. 건물 값(월세·보증금
 중앙값)은 s6b_fixtures의 Bld 정의에서 읽는다. 면적 구간 33to60은 월세 +15, 보증금 ×1.5이고
@@ -123,7 +123,6 @@ def test_shortage_reason_is_set_only_for_dongs_under_the_minimum(measured):
 
     assert reasons.pop(("P3", SAJIK)) == "FEW_BUILDINGS"
     assert set(reasons.values()) == {None}
-    assert bc.count_enough([d for _, _, dongs in measured for d in dongs]) == 8
 
 
 def test_an_unaffordable_budget_gives_no_dongs(seeded_dsn):
@@ -155,7 +154,7 @@ def test_counts_equal_the_buildings_api_for_the_same_request(seeded_dsn, monkeyp
         app.dependency_overrides.pop(get_commute_store, None)
 
 
-def test_main_prints_each_dong_and_the_total(seeded_dsn, monkeypatch, capsys):
+def test_main_prints_one_row_per_ranked_dong(seeded_dsn, monkeypatch, capsys):
     monkeypatch.setenv("DATABASE_URL", seeded_dsn)
     monkeypatch.setattr(bc, "CommuteStore", lambda: CommuteStore(COMMUTE))
 
@@ -164,7 +163,7 @@ def test_main_prints_each_dong_and_the_total(seeded_dsn, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "P1 관악구 서원동 1162064500: 후보 5개" in out
     assert "P3 종로구 사직동 1111053000: 후보 0개 (FEW_BUILDINGS)" in out
-    assert "8/9곳에서 후보 5개 이상" in out
+    assert len(out.splitlines()) == 9
 
 
 def test_main_fails_with_one_line_when_the_db_is_not_configured(monkeypatch, capsys):
@@ -172,11 +171,11 @@ def test_main_fails_with_one_line_when_the_db_is_not_configured(monkeypatch, cap
     monkeypatch.delenv("PGHOST", raising=False)
 
     assert bc.main() == 1
-    assert "측정 실패: DATABASE_URL" in capsys.readouterr().err
+    assert "후보 조회 실패: DATABASE_URL" in capsys.readouterr().err
 
 
 def test_main_fails_when_no_dong_is_ranked(monkeypatch, capsys):
-    monkeypatch.setattr(bc, "_measure_all", lambda: (0, 0))
+    monkeypatch.setattr(bc, "_print_dong_counts", lambda: 0)
 
     assert bc.main() == 1
     assert "상위 동이 0곳" in capsys.readouterr().err

@@ -21,7 +21,6 @@ from sari.commute import build
 from sari.commute.build import file_sha256, write_dong_walk
 from sari.eval import protocol, run
 from sari.eval.fare import FareConfig
-from sari.eval.kpi import summarize
 from sari.eval.personas import Persona, generate, resolve_destinations, seed_digest
 from sari.eval.protocol import Settings
 
@@ -33,12 +32,9 @@ FIXTURE_DESTINATIONS = ["서울대입구", "강남", "광화문", "낙성대", "
 SETTINGS = Settings(
     rate_pct={"le33": 6.0, "33to60": 5.0, "gt60": 4.0},
     rate_month="2026-07",
-    legal_cap_pct=4.5,
     max_commute_choices=(30, 45, 60),
-    kpi1_margin_man=5.0,
     fare=FareConfig(1000, 10.0, ((50.0, 5.0, 100), (None, 8.0, 100))),
     n_personas=12,
-    n_boot=200,
 )
 
 
@@ -150,20 +146,21 @@ def test_simulation_runs_end_to_end_with_all_arms(simulated):
     for r in results:
         for o in r.arms.values():
             if o is not None:
-                assert o.cost >= 0 and o.minutes >= 0 and 0 <= o.conditions <= 1
+                assert o.median_rent >= 0 and o.minutes >= 0 and 0 <= o.budget_fit_share <= 1
 
 
-def test_auxiliary_baselines_head_their_top5_lists(simulated):
+def test_auxiliary_baselines_head_their_top5_lists(simulated, world):
     # ⑤⑥은 월세 순·통근 순 상위 5의 1위다(두 값이 따로 놀지 않는다).
     _, results = simulated
 
     for r in results:
         assert set(r.top) == {"engine", "rent", "commute"}
         for arm, key in (("B5", "rent"), ("B6", "commute"), ("engine", "engine")):
-            first = r.top[key][0].adm_cd10 if r.top[key] else None
+            first = r.top[key][0] if r.top[key] else None
             assert first == (r.arms[arm] and r.arms[arm].adm_cd10)
             assert len(r.top[key]) <= 5
-        minutes = [o.minutes for o in r.top["commute"]]
+        batch = run.commute_minutes(world.graph, r.persona.lat, r.persona.lng, world.dongs)
+        minutes = [batch.dongs[code].minutes for code in r.top["commute"]]
         assert minutes == sorted(minutes)
     assert any(r.top["rent"] for r in results)  # 합성 DB에서도 예산 안 동이 있다
 
@@ -171,31 +168,133 @@ def test_auxiliary_baselines_head_their_top5_lists(simulated):
 def test_a_dong_without_a_fare_distance_is_left_out_of_the_auxiliary_lists(
     simulated, seeded_dsn, world, monkeypatch
 ):
-    # 가장 가까운 역이 승차역이 아니면 통근 값이 있어도 운임 거리가 없을 수 있다. 그런 동은
-    # ⑤⑥·상위 5 목록에서 빼고 실행을 멈추지 않는다(헤드라인 팔이 고르지 않은 동).
+    # B5·B6은 기준선이 실제 사용하는 운임 거리까지 계산할 수 있는 동만 고른다.
     _, results = simulated
-    headline = ("engine", "B1", "B2", "B3", "B4")
     persona, ghost = next(
-        (r.persona, o.adm_cd10)
+        (r.persona, code)
         for r in results
         for key in ("rent", "commute")
-        for o in r.top[key]
-        if o.fare_won > 0  # 열차를 타는 동(walk_only는 운임 거리를 보지 않는다)
-        and all(r.arms[a] is None or r.arms[a].adm_cd10 != o.adm_cd10 for a in headline)
+        for code in r.top[key]
+        if all(
+            r.arms[a] is None or r.arms[a].adm_cd10 != code
+            for a in ("engine", "B1", "B2", "B3", "B4")
+        )
     )
     real = run.commute_minutes
 
     def no_fare_station(*args, **kwargs):
         batch = real(*args, **kwargs)
-        batch.dongs[ghost] = dataclasses.replace(batch.dongs[ghost], nearest_station="NOWHERE")
+        batch.dongs[ghost] = dataclasses.replace(
+            batch.dongs[ghost], mode="subway", nearest_station="NOWHERE"
+        )
         return batch
 
     monkeypatch.setattr(run, "commute_minutes", no_fare_station)
     with psycopg.connect(seeded_dsn) as conn:
         [r] = run.evaluate(conn, world, [persona], SETTINGS)
 
-    assert ghost not in {o.adm_cd10 for key in ("engine", "rent", "commute") for o in r.top[key]}
+    assert ghost not in r.top["rent"] and ghost not in r.top["commute"]
     assert all(r.arms[a] is None or r.arms[a].adm_cd10 != ghost for a in ("B5", "B6"))
+
+
+def test_engine_rankings_keep_api_order_when_a_lower_pick_has_no_fare_distance(
+    simulated, seeded_dsn, world, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
+    monkeypatch.setitem(app.dependency_overrides, get_commute_store, lambda: CommuteStore(COMMUTE))
+    client = TestClient(app)
+    for result in simulated[1]:
+        p = result.persona
+        expected = _api_top_codes(client, p)
+        required_picks = {
+            o.adm_cd10
+            for arm, o in result.arms.items()
+            if arm in ("engine", "B1", "B2", "B3", "B4") and o
+        }
+        affected = [code for code in expected[1:] if code not in required_picks]
+        if affected:
+            break
+    else:
+        pytest.fail("운임 경로가 없는 2~5위 동을 검증할 합성 입력이 필요하다")
+    missing = affected[0]
+    original = run.commute_minutes
+
+    def missing_fare(*args, **kwargs):
+        batch = original(*args, **kwargs)
+        batch.dongs[missing] = dataclasses.replace(
+            batch.dongs[missing], mode="subway", nearest_station="NOWHERE"
+        )
+        return batch
+
+    monkeypatch.setattr(run, "commute_minutes", missing_fare)
+    with psycopg.connect(seeded_dsn) as conn:
+        [actual] = run.evaluate(conn, world, [p], SETTINGS)
+    out = tmp_path / "run"
+    run.write_results(out, [p], [actual], {}, {})
+    [ranking] = json.loads((out / "diagnostics.json").read_text(encoding="utf-8"))["rankings"]
+    assert ranking["engine"] == expected
+    assert missing not in ranking["rent"] and missing not in ranking["commute"]
+
+
+@pytest.mark.parametrize(
+    ("code", "station", "rent_cap", "affected_arms"),
+    [
+        ("1162058500", "GN", 65, {"engine", "B1"}),
+        ("1162064500", "SNU", 55, {"engine", "B2", "B3", "B4"}),
+    ],
+)
+def test_selected_dong_keeps_api_rank_and_conditions_without_a_fare_route(
+    seeded_dsn, monkeypatch, tmp_path, code, station, rent_cap, affected_arms
+):
+    # 대표점 바로 옆의 역은 고립되어 있고, 다른 인근 역에서는 목적지까지 탈 수 있다.
+    dong = next(d for d in fx.DONGS if d.adm_cd10 == code)
+    monkeypatch.setattr(
+        fx, "STATIONS", [*fx.STATIONS, ("ISO", "고립역", dong.lat, dong.lng, ["2"])]
+    )
+    graph = fx.build_graph()
+    data = CommuteData(graph, fx.build_dong_walk(graph))
+    dest = graph.stations[station]
+    p = Persona("tuning-902", station, dest.name, dest.lat, dest.lng, 1000, rent_cap, 50, "le33")
+    commute = run.commute_minutes(graph, p.lat, p.lng, data.dongs).dongs[code]
+    assert (commute.nearest_station, commute.mode) == ("ISO", "subway")
+    assert "ISO" not in run.shortest_km_to(graph, station)
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
+    monkeypatch.setitem(app.dependency_overrides, get_commute_store, lambda: CommuteStore(data))
+    expected = _api_top_codes(TestClient(app), p)
+    assert expected[0] == code
+    with psycopg.connect(seeded_dsn) as conn:
+        [result] = run.evaluate(conn, run.load_world(conn, data), [p], SETTINGS)
+        facts, _ = run.fetch_area_facts(
+            conn, p.area_band, run.ALL_HOUSING_TYPES, p.max_deposit, p.max_rent
+        )
+    rent = facts[code].rent
+    assert rent is not None
+    out = tmp_path / "run"
+    run.write_results(out, [p], [result], {}, {})
+    diagnostics = json.loads((out / "diagnostics.json").read_text(encoding="utf-8"))
+    [ranking] = diagnostics["rankings"]
+    assert ranking["engine"] == expected
+    assert code not in ranking["rent"] and code not in ranking["commute"]
+    selected = [row for row in diagnostics["outcomes"] if row.get("adm_cd10") == code]
+    assert {row["arm"] for row in selected} == affected_arms
+    for row in selected:
+        assert (row["empty"], row["engine_filter_passed"], row["met_commute"]) == (0, 1, 1)
+        assert row["minutes"] == commute.minutes
+        assert row["met_deposit"] == int(rent.median_deposit <= p.max_deposit)
+        assert row["met_rent"] == int(rent.median_rent <= p.max_rent)
+        assert row["has_dong_rent_stats"] == int(rent.fallback == "dong")
+        assert row["fare_km"] is None and row["fare_won"] is None
+    with (out / "outcomes.csv").open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 7
+    for row in rows:
+        if row["arm"] in affected_arms:
+            assert (row["empty"], row["adm_cd10"], row["fare_km"], row["fare_won"]) == (
+                "0",
+                code,
+                "",
+                "",
+            )
 
 
 class _Rows:
@@ -216,50 +315,52 @@ def test_engine_picks_meet_the_commute_cap(simulated):
             assert engine.met[2] is True
 
 
+def _api_top_codes(client, persona):
+    body = {
+        "destination": {"lat": persona.lat, "lng": persona.lng},
+        "budget": {"max_deposit": persona.max_deposit, "max_rent": persona.max_rent},
+        "max_commute_min": persona.max_commute_min,
+        "weights": protocol.ENGINE_WEIGHTS,
+        "area_band": persona.area_band,
+        "limit": protocol.TOP_N,
+    }
+    response = client.post("/v1/recommendations/areas", json=body)
+    assert response.status_code == 200
+    return [area["adm_cd10"] for area in response.json()["data"]["areas"]]
+
+
 def test_engine_arm_equals_the_api_top_result(simulated, seeded_dsn, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", seeded_dsn)
-    app.dependency_overrides[get_commute_store] = lambda: CommuteStore(COMMUTE)
-    try:
-        client = TestClient(app)
-        for r in simulated[1]:
-            p = r.persona
-            body = {
-                "destination": {"lat": p.lat, "lng": p.lng},
-                "budget": {"max_deposit": p.max_deposit, "max_rent": p.max_rent},
-                "max_commute_min": p.max_commute_min,
-                "weights": protocol.ENGINE_WEIGHTS,
-                "area_band": p.area_band,
-                "limit": 1,
-            }
-            areas = client.post("/v1/recommendations/areas", json=body).json()["data"]["areas"]
-            engine = r.arms["engine"]
-            assert (areas[0]["adm_cd10"] if areas else None) == (engine and engine.adm_cd10)
-    finally:
-        app.dependency_overrides.clear()
+    monkeypatch.setitem(app.dependency_overrides, get_commute_store, lambda: CommuteStore(COMMUTE))
+    client = TestClient(app)
+    for r in simulated[1]:
+        codes = _api_top_codes(client, r.persona)
+        engine = r.arms["engine"]
+        assert (codes[0] if codes else None) == (engine and engine.adm_cd10)
+        assert list(r.top["engine"]) == codes
 
 
-def test_empty_recommendation_is_a_failure_in_the_denominator(seeded_dsn, world, tmp_path):
+def test_empty_recommendation_keeps_filter_reason_and_input_fingerprints(
+    seeded_dsn, world, tmp_path
+):
     broke = Persona("tuning-900", "SNU", "서울대입구", 37.4812, 126.9527, 0, 1, 30, "le33")
     with psycopg.connect(seeded_dsn) as conn:
         [result] = run.evaluate(conn, world, [broke], SETTINGS)
 
     assert result.arms["engine"] is None
-    summary = summarize([result], SETTINGS)
-    assert summary["engine_empty"] == 1
-    assert summary["rone"]["all"]["dominance"] == {"n": 1, "mean": 0.0, "ci": [0.0, 0.0]}
-
     hashes = {
         "graph_sha256": "1" * 64,
         "dong_walk_sha256": "2" * 64,
         "db_snapshot_sha256": "3" * 64,
     }
-    summary["data"] = hashes
-    summary["settings"] |= {"split": "tuning", "git_sha": "a" * 40, "seed": 1}
+    metadata = {"split": "tuning", "git_sha": "a" * 40, "seed": 1}
     out = tmp_path / "empty"
-    run.write_results(out, [broke], [result], summary)
+    run.write_results(out, [broke], [result], hashes, metadata)
     with (out / "outcomes.csv").open(encoding="utf-8-sig", newline="") as f:
         engine = next(row for row in csv.DictReader(f) if row["arm"] == "engine")
     assert engine["empty"] == "1" and engine["adm_cd10"] == ""
+    assert engine["empty_reason"] == result.empty_reason and engine["empty_reason"]
+    assert engine["engine_filter_passed"] == ""
     assert {key: engine[key] for key in hashes} == hashes
     assert (engine["split"], engine["git_sha"], engine["seed"]) == ("tuning", "a" * 40, "1")
 
@@ -267,9 +368,8 @@ def test_empty_recommendation_is_a_failure_in_the_denominator(seeded_dsn, world,
 def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
     tmp_path = tmp_path / "out"
     personas, results = simulated
-    summary = summarize(results, SETTINGS)
 
-    run.write_results(tmp_path, personas, results, summary)
+    run.write_results(tmp_path, personas, results, {}, {})
 
     with (tmp_path / "personas.csv").open(encoding="utf-8-sig", newline="") as f:
         persona_rows = list(csv.DictReader(f))
@@ -281,8 +381,26 @@ def test_results_are_exported_as_csv_and_json(simulated, tmp_path):
     assert {r["arm"] for r in outcome_rows} == ALL_ARMS
     empty = [r for r in outcome_rows if r["empty"] == "1"]
     assert all(r["adm_cd10"] == "" for r in empty)
-    assert json.loads((tmp_path / "summary.json").read_text(encoding="utf-8")) == summary
-    assert {p.name for p in tmp_path.iterdir()} == {"personas.csv", "outcomes.csv", "summary.json"}
+    document = json.loads((tmp_path / "diagnostics.json").read_text(encoding="utf-8"))
+    assert set(document) == {"outcomes", "rankings", "data", "settings"}
+    assert len(document["outcomes"]) == len(outcome_rows)
+    selected = [r for r in document["outcomes"] if not r["empty"]]
+    assert selected and all(
+        row["engine_filter_passed"] for row in selected if row["arm"] == "engine"
+    )
+    assert any(row["median_rent"] > 0 and row["median_deposit"] >= 0 for row in selected)
+    assert document["rankings"] == [
+        {
+            "persona_id": r.persona.id,
+            **{key: list(values) for key, values in r.top.items()},
+        }
+        for r in results
+    ]
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "personas.csv",
+        "outcomes.csv",
+        "diagnostics.json",
+    }
 
 
 def test_serialization_failure_leaves_no_output_directory(simulated, tmp_path, monkeypatch):
@@ -291,7 +409,7 @@ def test_serialization_failure_leaves_no_output_directory(simulated, tmp_path, m
     monkeypatch.setattr(run, "_json_text", lambda *a: 1 / 0)
 
     with pytest.raises(ZeroDivisionError):
-        run.write_results(tmp_path / "out", personas, results, summarize(results, SETTINGS))
+        run.write_results(tmp_path / "out", personas, results, {}, {})
 
     assert not (tmp_path / "out").exists()
 
@@ -307,7 +425,7 @@ def test_csv_write_failure_leaves_no_output_directory(simulated, tmp_path, monke
 
     monkeypatch.setattr(Path, "write_text", fail_second_csv)
     with pytest.raises(OSError, match="disk failure"):
-        run.write_results(tmp_path / "out", personas, results, summarize(results, SETTINGS))
+        run.write_results(tmp_path / "out", personas, results, {}, {})
     assert not list(tmp_path.iterdir())
 
 
@@ -345,13 +463,10 @@ def cli(seeded_dsn, monkeypatch, tmp_path):
     filled = {
         "RONE_RATE_PCT": {band: fx.CONVERSION[size] for band, size in run.SIZE_BAND.items()},
         "RONE_RATE_MONTH": "2026-07",
-        "BOK_BASE_RATE_PCT": 2.5,
         "MAX_COMMUTE_CHOICES": (30, 45),
         "HELDOUT_SEED_SHA256": seed_digest(HELD),
-        "KPI1_MARGIN_MAN": 5.0,
         "DESTINATIONS": tuple(FIXTURE_DESTINATIONS),
         "N_PERSONAS": 6,
-        "N_BOOT": 100,
     }
     for name, value in filled.items():
         monkeypatch.setattr(protocol, name, value)
@@ -369,7 +484,6 @@ def test_protocol_uses_the_agreed_september_rone_settings():
     assert settings.rate_pct == {"le33": 4.63, "33to60": 4.56, "gt60": 4.55}
     assert settings.rate_month == "2026-09"
     assert settings.max_commute_choices == (40, 45, 50)
-    assert settings.kpi1_margin_man == 3.0
 
 
 def test_cli_runs_a_tuning_split_and_records_the_data_vintage(cli, capsys):
@@ -377,8 +491,8 @@ def test_cli_runs_a_tuning_split_and_records_the_data_vintage(cli, capsys):
 
     assert run.main(["--split", "tuning", "--seed", "1", "--out", str(out)]) == 0
 
-    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
-    assert summary["n_personas"] == 6
+    summary = json.loads((out / "diagnostics.json").read_text(encoding="utf-8"))
+    assert len(summary["rankings"]) == 6
     assert summary["settings"]["split"] == "tuning" and summary["settings"]["seed"] == 1
     assert summary["settings"]["git_sha"] == run.git_sha()
     # 페르소나 예산은 DB 내용에 달려 있어 어떤 데이터로 돌렸는지 함께 남긴다.
@@ -432,7 +546,7 @@ def test_cli_records_matching_csv_metadata_and_hashes_the_commute_files_it_loade
     if split == "heldout":
         args += ["--commit", run.git_sha()]
     assert run.main(args) == 0
-    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    summary = json.loads((out / "diagnostics.json").read_text(encoding="utf-8"))
     data = summary["data"]
     assert data["graph_sha256"] == graph_hash != file_sha256(graph)
     assert data["dong_walk_sha256"] == walk_hash != file_sha256(walk)
@@ -478,7 +592,7 @@ def test_cli_uses_the_legacy_commute_pair_with_no_paths_configured(cli, monkeypa
     monkeypatch.delenv("SARI_DONG_WALK")
     out = cli / "tuning-1"
     assert run.main(["--split", "tuning", "--seed", "1", "--out", str(out)]) == 0
-    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    summary = json.loads((out / "diagnostics.json").read_text(encoding="utf-8"))
     assert summary["data"]["graph_sha256"] == file_sha256(graph)
 
 
@@ -568,7 +682,10 @@ def test_tuning_cannot_overwrite_heldout_results(cli):
     assert {p.name: p.read_bytes() for p in out.iterdir()} == before
 
 
-def test_record_only_recovers_completed_files_without_reopening_the_database(cli, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_record_only_recovers_completed_files_without_reopening_the_database(
+    cli, monkeypatch, legacy
+):
     out = cli / "heldout"
     log = cli / "heldout-runs.tsv"
     original = Path.replace
@@ -583,6 +700,11 @@ def test_record_only_recovers_completed_files_without_reopening_the_database(cli
         with pytest.raises(PermissionError, match="log failure"):
             run.main(_heldout_args(out))
     assert not log.exists()
+    if legacy:
+        completion = out / "diagnostics.json"
+        settings = json.loads(completion.read_text(encoding="utf-8"))["settings"]
+        (out / "summary.json").write_text(json.dumps({"settings": settings}), encoding="utf-8")
+        completion.unlink()
     before = {p.name: p.read_bytes() for p in out.iterdir()}
     monkeypatch.delenv("DATABASE_URL")
 
@@ -699,7 +821,7 @@ def test_heldout_run_verifies_commit_before_claiming_and_publishing(cli, monkeyp
     assert run.main(_heldout_args(out, "b" * 40)) == 0
 
     assert calls == [False, True]
-    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    summary = json.loads((out / "diagnostics.json").read_text(encoding="utf-8"))
     [line] = (cli / "heldout-runs.tsv").read_text(encoding="utf-8").splitlines()
     assert summary["settings"]["git_sha"] == line.split("\t")[3] == "b" * 40
 
@@ -735,7 +857,7 @@ def test_a_heldout_run_leaves_its_start_marker(cli):
 
 
 def test_cli_refuses_to_run_with_empty_placeholders(cli, monkeypatch):
-    monkeypatch.setattr(protocol, "KPI1_MARGIN_MAN", None)
+    monkeypatch.setattr(protocol, "RONE_RATE_MONTH", None)
 
-    with pytest.raises(ValueError, match="KPI1_MARGIN_MAN"):
+    with pytest.raises(ValueError, match="RONE_RATE_MONTH"):
         run.main(["--split", "tuning", "--seed", "1", "--out", str(cli / "x")])

@@ -1,4 +1,4 @@
-"""#92 PRD 5.3 측정: 부록 B 페르소나 3명 × 상위 3동, 동마다 예산 안 건물 후보 수.
+"""고정 입력 P1~P3의 상위 행정동에서 건물 필터의 단계별 후보 수를 확인한다.
 
 규칙은 새로 만들지 않는다. 상위 동은 S4 엔진(fetch_area_facts → commute_minutes → hard_filter →
 rank)이, 후보 수는 S6b 퍼널(fetch_building_rows → run_funnel)이 정한다. "예산 안 후보"는 하드
@@ -29,7 +29,6 @@ from sari.recommend import (
 )
 from sari.recommend_buildings import (
     BUILDING_TYPES,
-    MIN_CANDIDATES,
     Filters,
     FunnelCounts,
     ShortageReason,
@@ -39,8 +38,7 @@ from sari.recommend_buildings import (
 )
 
 TOP_DONGS = 3
-TARGET = 7  # PRD 5.3 측정 목표: 9곳 가운데 7곳 이상
-# docs/plan.md 부록 B: (id, 목적지 역, 보증금, 월세, 최대 통근, 면적, 중요도 주거비/통근/역/편의)
+# 고정 회귀 입력: (id, 목적지 역, 보증금, 월세, 최대 통근, 면적, 중요도 주거비/통근/역/편의)
 _APPENDIX_B = (
     ("P1", "서울대입구", 1000, 60, 40, "le33", (40, 35, 15, 10)),
     ("P2", "강남", 3000, 80, 45, "33to60", (20, 50, 20, 10)),
@@ -56,7 +54,7 @@ class DongCount(NamedTuple):
 
 
 def appendix_b(graph: Graph) -> list[tuple[Persona, dict[str, int]]]:
-    """부록 B 페르소나와 중요도. 목적지는 통근 그래프의 역 좌표다."""
+    """고정 입력 P1~P3의 조건과 중요도. 목적지는 통근 그래프의 역 좌표다."""
     stations = resolve_destinations(graph, [row[1] for row in _APPENDIX_B])
     return [
         (
@@ -98,13 +96,8 @@ def measure_persona(
     return out
 
 
-def count_enough(dongs: list[DongCount]) -> int:
-    """후보가 MIN_CANDIDATES개 이상인 동 수."""
-    return sum(d.reason is None for d in dongs)
-
-
-def _measure_all() -> tuple[int, int]:
-    enough = total = 0
+def _print_dong_counts() -> int:
+    total = 0
     with connect_read_only() as conn:
         data = CommuteStore().get(conn)
         for persona, weights in appendix_b(data.graph):
@@ -116,24 +109,19 @@ def _measure_all() -> tuple[int, int]:
                     f" [건물 {d.counts.buildings} → 면적 {d.counts.area_band}"
                     f" → 예산 {d.counts.budget}]"
                 )
-            enough += count_enough(dongs)
             total += len(dongs)
-    return enough, total
+    return total
 
 
 def main() -> int:
     try:
-        enough, total = _measure_all()
+        total = _print_dong_counts()
     except (AppError, psycopg.Error, RuntimeError, ValueError) as e:
-        print(f"측정 실패: {e}", file=sys.stderr)
+        print(f"후보 조회 실패: {e}", file=sys.stderr)
         return 1
     if total == 0:
-        # 상위 동이 없는 것과 데이터가 없는 것을 0/0으로 섞지 않는다.
         print("상위 동이 0곳이다. DB 적재 여부를 확인한다", file=sys.stderr)
         return 1
-    print(f"{enough}/{total}곳에서 후보 {MIN_CANDIDATES}개 이상 (목표 {TARGET}/9)")
-    if total != 9:
-        print(f"주의: 상위 동이 9곳이 아니라 {total}곳이다(분모를 채우지 않는다)")
     return 0
 
 
