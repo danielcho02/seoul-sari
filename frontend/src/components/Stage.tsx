@@ -132,7 +132,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
           {statusText(state, areas.length)}
           {safetyStatus && <span className="safety-ranking-note">전체 동 후보 기준 · {safetyStatus}</span>}
           {hasAreaSafety && <span className="safety-proxy">{SAFETY_PROXY_NOTE}</span>}
-          {showRail && !selected && !hasAreaSafety && !rankingAlreadyExplainsMissing && (
+          {showRail && (!selected || safetyStatus) && !hasAreaSafety && !rankingAlreadyExplainsMissing && (
             <span className="safety-availability">{safetyStatus ? '표시된 동의 방범시설 자료 없음' : '방범시설 자료 없음'}</span>
           )}
         </p>

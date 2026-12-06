@@ -47,7 +47,9 @@ describe('BuildingList', () => {
 
   it('announces an entirely missing safety dataset once for the displayed buildings', () => {
     const state = success()
-    for (const building of state.dongs[0].buildings) delete building.safety
+    for (const building of state.dongs[0].buildings) {
+      building.safety = { basis: 'building', band: null, cctv_count: null, bell_count: null }
+    }
     setup(state)
     expect(screen.getAllByText('표시된 건물의 방범시설 자료 없음')).toHaveLength(1)
     expect(within(screen.getByRole('list', { name: '건물 후보 목록' })).queryByText(/방범시설 자료 없음/)).toBeNull()

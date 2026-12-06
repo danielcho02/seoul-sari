@@ -57,7 +57,7 @@ export default function BuildingList({ state, announceMissingSafety = true, maxR
       </h3>
       <p role="status" aria-live="polite" className="buildings-status">
         {state.status === 'loading' ? '건물 후보를 찾는 중…' : dong ? `예산은 최근 실거래 중앙값으로 판정 · 후보 ${dong.candidates}곳` : ''}
-        {safetyStatus && <span className="safety-ranking-note">전체 건물 후보 기준 · {safetyStatus}</span>}
+        {safetyStatus && <span className="safety-ranking-note">검색한 모든 동의 건물 후보 기준 · {safetyStatus}</span>}
       </p>
       {state.status === 'error' && <BuildingsError error={state.error} onRetry={retry} onEditConditions={onEditConditions} />}
       {state.status === 'success' && !dong && (
