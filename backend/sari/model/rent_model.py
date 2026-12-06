@@ -35,6 +35,7 @@ from sari.model.dataset import (
     TARGET,
     Periods,
     Rates,
+    attach_lot_kinds,
     build_frame,
     building_match,
     load_contracts,
@@ -48,6 +49,7 @@ from sari.model.dataset import (
     split,
     split_periods,
 )
+from sari.model.production import prepare_frame
 from sari.model.synthetic import make_synthetic
 
 logger = logging.getLogger(__name__)
@@ -108,13 +110,15 @@ def fit_model(
         random_state=config.seed,
     ).set_params(early_stopping=False)  # 조기 종료는 무작위 검증 분할이라 끈다
     # 월세는 오른쪽 꼬리가 길어 log1p로 배운다. 증가 변환이라 보증금 단조 제약이 그대로 남는다.
-    return model.fit(model_matrix(train), np.log1p(train[TARGET]))
+    matrix = model_matrix(train).dropna(axis=1, how="all")
+    return model.fit(matrix, np.log1p(train[TARGET]))
 
 
 def predict_model(
     model: HistGradientBoostingRegressor, frame: pd.DataFrame, *, clip: bool = True
 ) -> np.ndarray:
-    pred = np.expm1(model.predict(model_matrix(frame)))
+    matrix = model_matrix(frame).loc[:, list(model.feature_names_in_)]
+    pred = np.expm1(model.predict(matrix))
     return np.clip(pred, 0, None) if clip else pred
 
 
@@ -246,6 +250,7 @@ def evaluate(
     config: ModelConfig = DEFAULT_CONFIG,
     *,
     rates: Rates,
+    verify_monotonic: bool = False,
 ) -> Evaluation:
     """학습 기간으로 모델·기준선을 학습해 시험 기간 MAE·MAPE를 재고 결정 규칙을 적용한다.
 
@@ -266,7 +271,24 @@ def evaluate(
     if len(gate) < MIN_TEST_ROWS:
         raise ValueError(f"결정에 쓸 시험 건수 {len(gate)}가 {MIN_TEST_ROWS}보다 적다")
     y = gate[TARGET].to_numpy(dtype="float64")
-    by_model = predict_model(fit_model(train, config), gate)
+    model = fit_model(train, config)
+    by_model = predict_model(model, gate)
+
+    if verify_monotonic:
+        sample = gate.sample(100, random_state=config.seed)
+        steps = (0, 300, *DEPOSIT_STEPS, 10000, 30000)
+        values = np.column_stack(
+            [
+                predict_model(
+                    model,
+                    sample.assign(deposit_man=d),
+                )
+                for d in steps
+            ]
+        )
+
+        if not np.isfinite(values).all() or (np.diff(values, axis=1) > 0).any():
+            raise ValueError("Real-data monotonicity check failed")
     baseline = fit_baseline(train, periods.train_end, config.baseline_min_n, rates=rates)
     by_baseline = baseline.predict(gate)
     scored = gate.assign(model=np.abs(y - by_model), baseline=np.abs(y - by_baseline))
@@ -293,7 +315,13 @@ def evaluate(
 
 def _fingerprint(full: pd.DataFrame) -> dict[str, object]:
     """다시 학습에 쓴 입력의 지문. rent_contract는 바뀌므로 같은 입력이었는지 나중에 확인한다."""
-    cols = [*CONTRACT_COLUMNS, "rate_pct", "station_walk_min"]
+    cols = [
+        *CONTRACT_COLUMNS,
+        "building_key",
+        "adm_code",
+        "rate_pct",
+        "station_walk_min",
+    ]
     data = full.loc[:, cols].to_csv(index=False, lineterminator="\n").encode()
     return {
         "rows": len(full),
@@ -310,11 +338,15 @@ def _grid(full: pd.DataFrame, as_of: date) -> pd.DataFrame:
     """
     start, end = stats_period(as_of, EXCLUDE_RECENT_MONTHS, WINDOW_MONTHS)
     recent = full[(full["contract_date"] >= pd.Timestamp(start)) & full["building_key"].notna()]
+    if "export_eligible" in recent:
+        recent = recent.loc[recent["export_eligible"]]
+
     rep = (
         recent.groupby(["building_key", "area_band"])
         .agg(
             beop_cd10=("beop_cd10", "first"),
             gu=("gu", "first"),
+            adm_code=("adm_code", "first"),
             beop_code=("beop_code", "first"),
             housing_type=("housing_type", "first"),
             area_m2=("area_m2", "median"),
@@ -389,7 +421,22 @@ def export(
     extrapolated, 기준선 예측은 대체 수준(baseline_level)을 함께 쓴다.
     같은 폴더에 내용이 다른 스냅샷이 있으면 force 없이는 덮어쓰지 않는다(적재기가 읽었을 수 있다).
     """
-    result = evaluate(frame, as_of, config, rates=rates)
+    production = frame.attrs.get("production")
+
+    result = evaluate(
+        frame,
+        as_of,
+        config,
+        rates=rates,
+        verify_monotonic=production is not None,
+    )
+
+    if production is not None:
+        repeated = evaluate(frame, as_of, config, rates=rates)
+
+        if result != repeated:
+            raise ValueError("Repeated evaluation produced different metrics")
+
     full = _recent(frame, result.periods.test_end)
     require_rates(full)
     grid = _grid(full, as_of)
@@ -434,6 +481,18 @@ def export(
             "pandas": pd.__version__,
         },
     }
+    if production is not None:
+        expected_rows = production["building_bands"] * len(DEPOSIT_STEPS)
+
+        if len(out) != expected_rows:
+            raise ValueError("Prediction grid does not cover current building statistics")
+
+        report["production"] = production
+        report["verification"] = {
+            "same_seed_metrics": True,
+            "monotonic_samples": 100,
+        }
+
     files = {
         "predictions.csv": csv.encode(),
         "evaluation.json": json.dumps(report, ensure_ascii=False, indent=2, default=str).encode(),
@@ -460,13 +519,30 @@ def _load(args: argparse.Namespace) -> tuple[pd.DataFrame, Rates]:
     if args.synthetic is not None:
         data = make_synthetic(args.synthetic, as_of=args.as_of)
         return build_frame(data.contracts, data.rates, data.buildings), data.rates
-    # shortcut: S6a 건물 표(역 도보시간)가 아직 없어 buildings 없이 읽는다. S6a 병합 뒤 붙인다.
+
     url = os.environ.get("DATABASE_URL")
-    if not url:  # 빈 값이면 libpq 기본값(PGHOST 등)으로 엉뚱한 DB에 붙을 수 있다
+
+    if not url:
         raise RuntimeError("DATABASE_URL이 없다. 학습할 DB를 지정하거나 --synthetic을 쓴다")
+
     with psycopg.connect(url) as conn:
-        contracts, rates = load_contracts(conn), load_rates(conn)
-    return build_frame(contracts, rates), rates
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+
+        contracts = load_contracts(conn)
+        rates = load_rates(conn)
+
+        if not rates:
+            raise ValueError("전환율(conversion_rate)이 비었다. R-ONE 전환율을 먼저 적재한다")
+
+        contracts = attach_lot_kinds(
+            conn,
+            contracts,
+            args.rent_raw,
+        )
+
+        frame = prepare_frame(conn, contracts, rates, args.as_of)
+
+    return frame, rates
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -476,6 +552,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--synthetic", type=int, metavar="SEED", help="DB 대신 합성 데이터")
     parser.add_argument("--seed", type=int, default=DEFAULT_CONFIG.seed)
     parser.add_argument("--root", type=Path, default=REPO_ROOT / "data")
+    parser.add_argument(
+        "--rent-raw",
+        type=Path,
+        default=Path(__file__).resolve().parents[2] / "data",
+        help="전월세 원본 raw/ 디렉터리가 있는 데이터 루트",
+    )
     parser.add_argument("--force", action="store_true", help="다른 내보내기를 덮어쓴다")
     args = parser.parse_args(argv)
     config = replace(DEFAULT_CONFIG, seed=args.seed)
