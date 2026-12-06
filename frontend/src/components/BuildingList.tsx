@@ -21,6 +21,7 @@ import SafetyInfo from './SafetyInfo'
 
 interface Props {
   state: BuildingsState
+  announceMissingSafety?: boolean
   maxRent?: number
   headingId?: string
   headingRef?: RefObject<HTMLHeadingElement | null>
@@ -36,7 +37,7 @@ interface Props {
 }
 
 // 동 상세의 건물 후보(S6b). 목록은 순위 순서의 진짜 목록이고, 행의 버튼으로 고르면 지도 핀이 같이 강조된다.
-export default function BuildingList({ state, maxRent, headingId, headingRef, admCd10, selectedId, onSelect, missingPins, onRetry, onEditConditions }: Props) {
+export default function BuildingList({ state, announceMissingSafety = true, maxRent, headingId, headingRef, admCd10, selectedId, onSelect, missingPins, onRetry, onEditConditions }: Props) {
   const fallbackId = useId()
   const localHeading = useRef<HTMLHeadingElement>(null)
   const id = headingId ?? fallbackId
@@ -67,7 +68,7 @@ export default function BuildingList({ state, maxRent, headingId, headingRef, ad
           </button>
         </div>
       )}
-      {state.status === 'success' && dong && <Candidates dong={dong} maxRent={maxRent} meta={state.meta} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
+      {state.status === 'success' && dong && <Candidates dong={dong} announceMissingSafety={announceMissingSafety} maxRent={maxRent} meta={state.meta} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
     </section>
   )
 }
@@ -96,6 +97,7 @@ function BuildingsError({ error, onRetry, onEditConditions }: { error: ApiError;
 }
 
 interface CandidatesProps {
+  announceMissingSafety: boolean
   maxRent?: number
   dong: BuildingDong
   meta: BuildingMeta
@@ -104,7 +106,7 @@ interface CandidatesProps {
   onSelect: (buildingId: string) => void
 }
 
-function Candidates({ dong, maxRent, meta, selectedId, missingPins, onSelect }: CandidatesProps) {
+function Candidates({ dong, announceMissingSafety, maxRent, meta, selectedId, missingPins, onSelect }: CandidatesProps) {
   const hasKnownSafety = dong.buildings.some((building) => hasSafetyData(building.safety))
   const note = RENT_MODEL_NOTES[meta.sources.rent_model_status]
   const list = useRef<HTMLUListElement>(null)
@@ -117,6 +119,9 @@ function Candidates({ dong, maxRent, meta, selectedId, missingPins, onSelect }: 
     <>
       {note && <p className="buildings-note">{note}</p>}
       {hasKnownSafety && <p className="buildings-note safety-proxy">{SAFETY_PROXY_NOTE}</p>}
+      {announceMissingSafety && dong.buildings.length > 0 && !hasKnownSafety && (
+        <p className="buildings-note">표시된 건물의 방범시설 자료 없음</p>
+      )}
       {dong.shortage_reason && <Shortage dong={dong} minCandidates={meta.min_candidates} />}
       {dong.buildings.length === 0 ? (
         <p className="buildings-empty">조건에 맞는 건물 후보가 없어요.</p>

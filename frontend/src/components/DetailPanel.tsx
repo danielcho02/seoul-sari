@@ -50,6 +50,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
     : undefined
   const buildingCount = candidates?.length
   const hasDongSafety = hasSafetyData(a.safety)
+  const allDisplayedSafetyMissing = !!candidates?.length && !candidates.some(({ safety }) => hasSafetyData(safety))
   function jumpToBuildings() {
     const target = buildingHeading.current
     if (!target) return
@@ -211,7 +212,12 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
       </details>
 
       <div className="detail-safety">
-        <SafetyInfo safety={a.safety} basis="dong" showMissing />
+        <SafetyInfo
+          safety={a.safety}
+          basis="dong"
+          showMissing
+          missingLabel={allDisplayedSafetyMissing ? '동·표시 건물 방범시설 자료 없음' : '동 방범시설 자료 없음'}
+        />
         {hasDongSafety && <p className="safety-proxy">{SAFETY_PROXY_NOTE}</p>}
       </div>
 
@@ -234,6 +240,7 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
       <BuildingList
         state={b.buildings}
+        announceMissingSafety={hasDongSafety}
         maxRent={b.maxRent}
         headingId={buildingHeadingId}
         headingRef={buildingHeading}

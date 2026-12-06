@@ -45,6 +45,14 @@ describe('BuildingList', () => {
     expect(item('관악 스카이뷰')).toHaveTextContent(/방범시설 적음.*동 기준.*CCTV 3개소.*안전비상벨 1개소/)
   })
 
+  it('announces an entirely missing safety dataset once for the displayed buildings', () => {
+    const state = success()
+    for (const building of state.dongs[0].buildings) delete building.safety
+    setup(state)
+    expect(screen.getAllByText('표시된 건물의 방범시설 자료 없음')).toHaveLength(1)
+    expect(within(screen.getByRole('list', { name: '건물 후보 목록' })).queryByText(/방범시설 자료 없음/)).toBeNull()
+  })
+
   it('is a real list of headed items, one per candidate', () => {
     const state = success()
     setup(state)
