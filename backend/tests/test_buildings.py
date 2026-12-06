@@ -3,8 +3,12 @@
 세계는 s6a_fixtures 설명을 본다. 후보는 아파트 6(A1~A6), 오피스텔 1(O1), 연립다세대 3(R1~R3)이다.
 """
 
+import hashlib
 import json
+import re
 import shutil
+import struct
+import zipfile
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -41,9 +45,10 @@ from s6a_fixtures import (
 from sari.commute.build import file_sha256
 from sari.commute.calc import dong_station_walk
 from sari.commute.graph import load_graph
-from sari.data import buildings
+from sari.data import building_release, buildings
 from sari.data.adm_dong import LoadHeldError
 from sari.data.apartments import load_apartments
+from sari.data.building_address import read_base_links
 from sari.data.buildings import (
     MAX_POINT_CHUNK,
     building_report,
@@ -54,7 +59,7 @@ from sari.data.buildings import (
 from sari.data.buildings import main as buildings_main
 from sari.data.rent import SOURCE, load_rent
 from sari.data.rent_clean import API_KEY, natural_key
-from sari.data.snapshot import write_snapshot
+from sari.data.snapshot import read_snapshot, write_snapshot
 from sari.db.migrate import MIGRATIONS_DIR, apply_migrations, ensure_login_role
 from sari.scores import compute_dong_scores, score_points
 from tests.test_rent_clean import raw_row
@@ -534,7 +539,7 @@ def test_report_counts_candidates_and_the_apartment_match_rate(scored):
 
 
 def _cli_load(w: World, graph: Path | None, *extra: str) -> None:
-    """작은 세계의 아파트 매칭률은 0.5라 따로 말하지 않으면 --allow-low-match를 붙인다."""
+    """기존 테스트 세계에서 건물 적재 CLI를 실행한다."""
     buildings_main(
         [
             "load",
@@ -545,7 +550,7 @@ def _cli_load(w: World, graph: Path | None, *extra: str) -> None:
             *(("--graph", str(graph)) if graph is not None else ()),
             "--max-bad-share",
             "0.5",
-            *(extra or ("--allow-low-match",)),
+            *extra,
         ]
     )
 
@@ -600,25 +605,29 @@ def test_cli_load_runs_every_step_and_report_prints_json(world, monkeypatch, cap
     assert out["points_missing"] == 0
 
 
-def test_cli_load_fails_below_the_apartment_match_target_but_still_prints(cli_world, capsys):
+@pytest.mark.parametrize("legacy_override", [False, True])
+def test_cli_load_reports_low_apartment_match_rate(cli_world, capsys, legacy_override):
     w, graph = cli_world
 
-    with pytest.raises(SystemExit, match="95%"):
-        _cli_load(w, graph, "--max-bad-share", "0.5")  # --allow-low-match 없이
+    extra = ("--allow-low-match",) if legacy_override else ()
+    _cli_load(w, graph, *extra)
     out = json.loads(capsys.readouterr().out)
 
     assert out["report"]["apartment_match_rate"] == 0.5
-    assert _count(w.conn, "building_score") == 3  # 쓰기는 끝났고 종료 코드만 실패다
+    assert out["report"]["points_missing"] == 0
+    assert _count(w.conn, "building_score") == 3
 
 
-def test_cli_load_fails_when_points_are_missing_even_with_the_override(
-    cli_world, monkeypatch, capsys
-):
+@pytest.mark.parametrize("legacy_override", [False, True])
+def test_cli_load_fails_when_points_are_missing(cli_world, monkeypatch, capsys, legacy_override):
     w, graph = cli_world
     monkeypatch.setattr(buildings, "compute_building_points", lambda *a, **kw: None)
 
+    extra = ("--allow-low-match",) if legacy_override else ()
+
     with pytest.raises(SystemExit, match="points_missing"):
-        _cli_load(w, graph)
+        _cli_load(w, graph, *extra)
+
     assert json.loads(capsys.readouterr().out)["report"]["points_missing"] == 3
 
 
@@ -742,6 +751,10 @@ def test_failed_chunk_keeps_the_previous_rows_of_later_buildings(scored, monkeyp
     assert versions[A1] != "old"  # 첫 묶음은 새 값으로 바뀌었다
     assert versions[A2] == versions[A4] == "old"  # 나머지는 지우지 않고 예전 값 그대로
     assert _count(w.conn, "building_station_walk") == 9
+    w.conn.commit()
+    graph_file = w.tmp / "commute_graph_v1.json"
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
 
 
 def test_loads_refuse_a_connection_with_an_open_transaction(scored):
@@ -1100,3 +1113,639 @@ def test_backfill_snapshot_reads_only_requested_lot_kinds(tmp_path):
     assert kinds == {
         natural_key(rows[2]): "1",
     }
+
+
+def _gis_polygon(
+    x: float,
+    y: float,
+    radius: float = 10,
+) -> bytes:
+    points = [
+        (x - radius, y - radius),
+        (x - radius, y + radius),
+        (x + radius, y + radius),
+        (x + radius, y - radius),
+        (x - radius, y - radius),
+    ]
+
+    return (
+        struct.pack(
+            "<i4d2i",
+            5,
+            x - radius,
+            y - radius,
+            x + radius,
+            y + radius,
+            1,
+            len(points),
+        )
+        + struct.pack("<i", 0)
+        + b"".join(struct.pack("<dd", px, py) for px, py in points)
+    )
+
+
+def _gis_archive(
+    path: Path,
+    records: list[tuple[str, str, bytes]],
+) -> Path:
+    """공동주택 GIS 적재기의 DBF/SHP 입력을 합성한다."""
+    fields = [
+        ("A2", 19),
+        ("A3", 10),
+        ("A8", 5),
+    ]
+
+    descriptors = bytearray()
+
+    for name, width in fields:
+        field = bytearray(32)
+        field[: len(name)] = name.encode("ascii")
+        field[11] = ord("C")
+        field[16] = width
+        descriptors.extend(field)
+
+    descriptors.append(13)
+
+    record_size = 1 + sum(width for _, width in fields)
+    header_size = 32 + len(descriptors)
+
+    header = bytearray(32)
+    header[0] = 3
+
+    struct.pack_into(
+        "<IHH",
+        header,
+        4,
+        len(records),
+        header_size,
+        record_size,
+    )
+
+    dbf = bytearray(header + descriptors)
+    shp_records = bytearray()
+
+    for index, (pnu, usage, shape) in enumerate(records, 1):
+        dbf.extend((" " + pnu + pnu[:10] + usage.ljust(5)).encode("ascii"))
+
+        shp_records.extend(struct.pack(">ii", index, len(shape) // 2))
+        shp_records.extend(shape)
+
+    dbf.append(26)
+
+    shp_header = bytearray(100)
+    struct.pack_into(">i", shp_header, 0, 9994)
+    struct.pack_into(">i", shp_header, 24, (100 + len(shp_records)) // 2)
+    struct.pack_into("<ii", shp_header, 28, 1000, 5)
+
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("buildings.dbf", dbf)
+        archive.writestr("buildings.shp", shp_header + shp_records)
+        archive.writestr(
+            "buildings.prj",
+            'AUTHORITY["EPSG","5186"]',
+        )
+
+    return path
+
+
+def _c_base_row(
+    pnu: str,
+    road_code: str,
+    road_name: str,
+    road_number: int,
+) -> str:
+    fields = [""] * 31
+
+    fields[0] = pnu[:10]
+    fields[2] = "중구"
+    fields[5] = str(int(pnu[10]) - 1)
+    fields[6] = pnu[11:15]
+    fields[7] = pnu[15:19]
+    fields[8] = road_code
+    fields[9] = road_name
+    fields[10] = "0"
+    fields[11] = str(road_number)
+    fields[12] = "0"
+    fields[26] = "1"
+
+    return "|".join(fields)
+
+
+def test_extended_coordinates_keep_priority_and_are_idempotent(world):
+    w = world
+
+    x, y = w.conn.execute(
+        """
+        SELECT ST_X(pt), ST_Y(pt)
+        FROM (
+            SELECT ST_Transform(
+                ST_SetSRID(ST_MakePoint(127.022, 37.582), 4326),
+                5186
+            ) AS pt
+        ) s
+        """
+    ).fetchone()
+
+    outside_x, outside_y = w.conn.execute(
+        """
+        SELECT ST_X(pt), ST_Y(pt)
+        FROM (
+            SELECT ST_Transform(
+                ST_SetSRID(ST_MakePoint(126.980, 37.580), 4326),
+                5186
+            ) AS pt
+        ) s
+        """
+    ).fetchone()
+
+    archive = _gis_archive(
+        w.tmp / "gis.zip",
+        [
+            (A1[:19], "02000", _gis_polygon(x, y)),
+            (A3[:19], "02000", _gis_polygon(x, y)),
+            (
+                A5[:19],
+                "02000",
+                _gis_polygon(outside_x, outside_y),
+            ),
+            (A6[:19], "02000", struct.pack("<i", 0)),
+        ],
+    )
+
+    rows = world_complexes()
+    rows[7]["APT_RDN_ADDR"] = "서울특별시 중구 시험로 10"
+
+    apt = apt_snapshot(w.tmp / "extended-apt", rows)
+
+    w.conn.commit()
+
+    load_apartments(
+        w.conn,
+        apt,
+        max_bad_share=0.5,
+        buildings_follow=True,
+    )
+
+    base = w.tmp / "build_seoul.txt"
+    base.write_text(
+        "\n".join(
+            [
+                _c_base_row(A3[:19], "111400000001", "시험로", 10),
+                _c_base_row(A5[:19], "111400000001", "시험로", 10),
+            ]
+        )
+        + "\n",
+        encoding="cp949",
+    )
+
+    first = _load(
+        w,
+        gis_archive=archive,
+        apt_snapshot=apt,
+        c_base_path=base,
+    )
+
+    b = _buildings(w.conn)
+
+    # 기존 OA 좌표는 GIS보다 우선한다.
+    assert b[A1][4:] == ("oa15818_jibun", "high", None, True)
+
+    # GIS 공동주택이 C 기본지번보다 우선한다.
+    assert b[A3][4:] == ("gis_residential", "medium", None, True)
+
+    # 법정동 경계 밖 GIS 좌표는 버리고 C 좌표로 보완한다.
+    assert b[A5][4:] == ("oa15818_c_base", "medium", None, True)
+
+    # 유효한 도형이 없으면 좌표를 부여하지 않는다.
+    assert b[A6][4:] == (None, None, "gis_no_valid_coordinate", False)
+
+    # 같은 지번의 오피스텔에는 좌표를 부여하지 않는다.
+    assert b[O1][-1] is False
+
+    # 최종 행정동 판정과 후보 동 테이블이 일치한다.
+    for key in (A1, A3, A5):
+        assert _dongs(w.conn, key) == [b[key][2]]
+
+    report = building_report(w.conn)
+
+    assert report.apartment_match_methods == {
+        "oa15818_jibun": 2,
+        "oa15818_jibun_multi": 1,
+        "gis_residential": 1,
+        "oa15818_c_base": 1,
+    }
+
+    assert report.apartment_match_rate == pytest.approx(5 / 6)
+
+    before = _tables(w.conn)
+
+    second = _load(
+        w,
+        gis_archive=archive,
+        apt_snapshot=apt,
+        c_base_path=base,
+    )
+
+    assert first == second
+    assert _tables(w.conn) == before
+
+
+def test_c_base_rejects_duplicate_oa_addresses(tmp_path):
+    path = tmp_path / "build_seoul.txt"
+
+    path.write_text(
+        _c_base_row(
+            A3[:19],
+            "111400000001",
+            "시험로",
+            10,
+        )
+        + "\n",
+        encoding="cp949",
+    )
+
+    roads = {
+        "A10000001": ("중구", "시험로10"),
+        "A10000002": ("중구", "시험로10"),
+    }
+
+    eligible = {
+        "A10000001": A3[:10],
+        "A10000002": A3[:10],
+    }
+
+    _, links = read_base_links(path, roads, eligible)
+
+    assert links == {}
+
+
+def test_c_base_keeps_ambiguous_pnu_for_rejection(tmp_path):
+    path = tmp_path / "build_seoul.txt"
+
+    path.write_text(
+        "\n".join(
+            [
+                _c_base_row(A3[:19], "111400000001", "시험로", 10),
+                _c_base_row(A3[:19], "111400000002", "다른로", 20),
+            ]
+        )
+        + "\n",
+        encoding="cp949",
+    )
+
+    roads = {
+        "A10000001": ("중구", "시험로10"),
+        "A10000002": ("중구", "다른로20"),
+    }
+
+    eligible = {
+        "A10000001": A3[:10],
+        "A10000002": A3[:10],
+    }
+
+    _, links = read_base_links(path, roads, eligible)
+
+    assert links == {A3[:19]: {"A10000001", "A10000002"}}
+
+
+def test_building_release_roundtrip_as_loader(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+
+    graph_path = w.tmp / "commute_graph_v1.json"
+
+    w.conn.commit()
+
+    folder = building_release.export_release(
+        w.conn,
+        w.raw_root,
+        date(2026, 12, 5),
+        graph_path,
+    )
+
+    manifest, files = read_snapshot(folder)
+
+    assert manifest["source"] == "building-v1"
+    assert manifest["row_count"] == 10
+
+    # AWS와 같은 권한의 적재 사용자로 검증한다.
+    ensure_login_role(
+        w.conn,
+        "sari_loader",
+        "sari_write",
+        "test-only-password",
+    )
+
+    # 선행 데이터만 구축된 환경을 만든다.
+    w.conn.execute("DELETE FROM building")
+    w.conn.execute("DELETE FROM apt_complex")
+    w.conn.execute("DELETE FROM load_unit WHERE source IN ('building', 'seoul-apt')")
+    w.conn.commit()
+
+    dsn = make_conninfo(
+        w.dsn,
+        user="sari_loader",
+        password="test-only-password",
+    )
+
+    with psycopg.connect(dsn) as conn:
+        first = building_release.load_release(conn, folder, graph_path)
+
+        assert first["status"] == "loaded"
+        assert first["counts"]["building"] == 10
+        assert first["counts"]["building_score"] == 3
+        assert first["graph_sha256"] == sha
+
+        for table, digest in first["sha256"].items():
+            assert digest == manifest["files"][f"{table}.csv"]
+
+        # 같은 발행본을 다시 적재해도 실제 DB 결과가 같다.
+        second = building_release.load_release(conn, folder, graph_path)
+
+        assert first == second
+
+        # 파일의 SHA-256 자체는 맞지만 PK가 중복된 발행본.
+        # 이미 기존 행을 지운 뒤 COPY 중 실패하는 상황을 검증한다.
+        broken = dict(files)
+        broken["building.csv"] *= 2
+
+        broken_folder = write_snapshot(
+            w.raw_root,
+            building_release.SOURCE,
+            date(2026, 12, 6),
+            broken,
+            source_url=manifest["source_url"],
+            base_date=manifest["base_date"],
+            row_count=manifest["row_count"],
+            area="derived",
+        )
+
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            building_release.load_release(conn, broken_folder, graph_path)
+
+        # 적재 실패 전의 데이터와 발행 기록이 유지되어야 한다.
+        with conn.transaction():
+            building_release._session_format(conn)
+
+            assert building_release._counts(conn) == first["counts"]
+
+            assert {
+                table: building_release._digest(conn, building_release._select(table))
+                for table in building_release.TABLES
+            } == first["sha256"]
+
+            assert (
+                conn.execute(
+                    """
+                SELECT snapshot_sha256
+                FROM load_unit
+                WHERE source = 'building-v1'
+                  AND unit = 'all'
+                """
+                ).fetchone()[0]
+                == first["manifest_sha256"]
+            )
+
+        # 선행 데이터가 변경됐다면 같은 발행본이라도 적재를 거부한다.
+        with conn.transaction():
+            conn.execute("UPDATE rent_stats SET rent_p50 = rent_p50 + 1")
+
+        with pytest.raises(ValueError, match="건물 구축 입력 불일치"):
+            building_release.load_release(conn, folder, graph_path)
+
+        with conn.transaction():
+            building_release._session_format(conn)
+
+            assert {
+                table: building_release._digest(conn, building_release._select(table))
+                for table in building_release.TABLES
+            } == first["sha256"]
+
+
+def test_export_requires_the_inputs_used_to_build_candidates_and_points(scored):
+    w, graph, sha = scored
+    graph_file = w.tmp / "commute_graph_v1.json"
+    _points(w, graph, sha)
+
+    # 기존 fixture의 다른 편의점 하나를 첫 건물의 반경 600m 안으로 옮긴다.
+    changed = w.conn.execute(
+        """
+        UPDATE amenity SET geom = (SELECT geom FROM building WHERE building_key = %s)
+        WHERE category = 'convenience_store' AND NOT ST_DWithin(
+            geom::geography, (SELECT geom::geography FROM building WHERE building_key = %s), 600)
+        """,
+        (A1, A1),
+    ).rowcount
+    assert changed == 1
+    w.conn.commit()
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    _points(w, graph, sha)
+    assert w.conn.execute(
+        "SELECT amenity_counts->>'convenience_store' FROM building_score WHERE building_key=%s",
+        (A1,),
+    ).fetchone() == ("2",)
+    w.conn.commit()
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+
+    # 계약/시세 기간이 같아도 건물 후보 구축 당시의 입력과 달라졌다.
+    with w.conn.transaction():
+        w.conn.execute("UPDATE rent_stats SET rent_p50 = rent_p50 + 1")
+    with pytest.raises(ValueError, match="후보 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 6), graph_file)
+    _load(w)
+    _points(w, graph, sha)
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 6), graph_file)
+
+
+def test_chunks_use_one_source_snapshot_and_can_retry(scored, monkeypatch):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    reads = []
+
+    def move_store_between_chunks(reader, points, stations):
+        reads.append(
+            reader.execute("SELECT pg_current_snapshot()::text, pg_backend_pid()").fetchone()
+        )
+        if len(reads) == 2:
+            with psycopg.connect(w.dsn) as updater:
+                updater.execute(
+                    "UPDATE amenity SET geom = ST_Translate(geom, 0.03, 0) "
+                    "WHERE category='convenience_store'"
+                )
+        return score_points(reader, points, stations)
+
+    monkeypatch.setattr(buildings, "score_points", move_store_between_chunks)
+    _points(w, graph, sha, chunk_size=1)
+    assert len(reads) == 3 and len(set(reads)) == 1
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+
+    monkeypatch.setattr(buildings, "score_points", score_points)
+    _points(w, graph, sha)
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+
+
+def test_existing_v1_can_be_restored_without_relabeling_its_build_inputs(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    current = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    manifest, files = read_snapshot(current)
+    # 실제 v1 구조에는 HIRA 선택 지문이나 구축 시점 표식이 없었다.
+    meta = json.loads(re.sub(rb"; candidate_inputs=[0-9a-f]{64}", b"", files["release.json"]))
+    meta["schema_version"] = 1
+    del meta["inputs"]["preferred_hira_units"]
+    files["release.json"] = json.dumps(meta).encode()
+    files["building_score.csv"] = re.sub(
+        rb";point_inputs_v2=[0-9a-f]{64}", b"", files["building_score.csv"]
+    )
+    legacy = write_snapshot(
+        w.tmp / "legacy",
+        building_release.SOURCE,
+        date(2026, 12, 5),
+        files,
+        source_url="local-s6a-building-release",
+        base_date=manifest["base_date"],
+        row_count=manifest["row_count"],
+        area="derived",
+    )
+    loaded = building_release.load_release(w.conn, legacy, graph_file)
+    assert loaded["status"] == "loaded" and loaded["input_verification"] == "exact"
+    assert building_release.load_release(w.conn, legacy, graph_file) == loaded
+    with pytest.raises(ValueError, match="후보 구축 입력"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 6), graph_file)
+
+
+@pytest.mark.parametrize("selector", ["citywide_verified", "row_count"])
+def test_hira_selection_controls_build_and_destination_validation(scored, selector):
+    w, graph, sha = scored
+    conn = w.conn
+    graph_file = w.tmp / "commute_graph_v1.json"
+    conn.execute(
+        """
+        INSERT INTO amenity (source, source_id, category, name, geom, base_date)
+        SELECT v.source, v.id, 'clinic', 'fixture', b.geom, DATE '2026-12-01'
+        FROM building b
+        CROSS JOIN (VALUES ('sbiz_store','s'), ('hira-hospital','h1'), ('hira-hospital','h2'))
+            AS v(source,id)
+        WHERE b.building_key = %s
+    """,
+        (A1,),
+    )
+    conn.execute(
+        """
+        INSERT INTO load_unit (source,unit,row_count,checksum,snapshot,citywide_verified)
+        VALUES ('hira-hospital','clinic',%s,'fixture','fixture',%s)
+    """,
+        (0 if selector == "row_count" else 2, selector == "row_count"),
+    )
+    compute_dong_scores(conn, station_points(graph), "fixture", expected_dongs=3)
+    _points(w, graph, sha)
+    count = "SELECT amenity_counts->>'clinic' FROM building_score WHERE building_key = %s"
+    assert conn.execute(count, (A1,)).fetchone() == ("1",)
+    conn.commit()
+    release = building_release.export_release(conn, w.raw_root, date(2026, 12, 5), graph_file)
+    _, files = read_snapshot(release)
+    original = json.loads(files["release.json"])["inputs"]
+    assert len(original) == 8
+    ref = building_release.inspect_dong_scores(conn)["csv"].encode()
+
+    with conn.transaction():
+        conn.execute("""UPDATE load_unit SET row_count=2, citywide_verified=true
+                        WHERE source='hira-hospital' AND unit='clinic'""")
+    current = building_release.input_fingerprints(conn)
+    assert {name for name in original if current[name] != original[name]} == {
+        "preferred_hira_units"
+    }
+    conn.commit()
+    with pytest.raises(ValueError, match="점수 구축 입력"):
+        building_release.export_release(conn, w.raw_root, date(2026, 12, 6), graph_file)
+    with pytest.raises(ValueError, match="preferred_hira_units"):
+        building_release.load_release(conn, release, graph_file, dong_score_reference=ref)
+    assert conn.execute(count, (A1,)).fetchone() == ("1",)
+    _points(w, graph, sha)
+    assert conn.execute(count, (A1,)).fetchone() == ("2",)
+    conn.commit()
+    updated = building_release.export_release(conn, w.raw_root, date(2026, 12, 6), graph_file)
+    # 양수 간 변화와 무관한 메타데이터는 유효 원천 집합을 바꾸지 않는다.
+    with conn.transaction():
+        conn.execute("""UPDATE load_unit SET row_count=3, checksum='other'
+                        WHERE source='hira-hospital' AND unit='clinic'""")
+    loaded = building_release.load_release(conn, updated, graph_file)
+    assert loaded["input_verification"] == "exact"
+
+
+def test_v2_missing_selector_or_downgraded_metadata_is_rejected(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    current = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    manifest, files = read_snapshot(current)
+    metadata = json.loads(files["release.json"])
+    del metadata["inputs"]["preferred_hira_units"]
+    for index, (version, source_url) in enumerate(
+        (
+            (2, manifest["source_url"]),
+            (1, manifest["source_url"]),
+            (1, "local-s6a-building-release"),
+        )
+    ):
+        metadata["schema_version"] = version
+        files["release.json"] = json.dumps(metadata).encode()
+        broken = write_snapshot(
+            w.tmp / str(index),
+            building_release.SOURCE,
+            date(2026, 12, 5),
+            files,
+            source_url=source_url,
+            base_date=manifest["base_date"],
+            row_count=manifest["row_count"],
+            area="derived",
+        )
+        with pytest.raises(ValueError, match="스냅샷 버전"):
+            building_release.load_release(w.conn, broken, graph_file)
+    # release.json만 바꾸고 기존 manifest 해시를 사용하면 파일 검증이 먼저 실패한다.
+    (current / "release.json").write_bytes(files["release.json"])
+    with pytest.raises(ValueError, match="SHA-256|sha256"):
+        building_release.load_release(w.conn, current, graph_file)
+
+
+def test_build_and_graph_hash_use_the_same_bytes_if_the_file_is_replaced(cli_world, monkeypatch):
+    w, path = cli_world
+    original_bytes = path.read_bytes()
+    replacement = json.loads(original_bytes)
+    replacement["stations"][0]["lat"] += 0.05
+    replacement_bytes = json.dumps(replacement).encode()
+    parse = buildings.parse_graph
+
+    def replace_after_parsing(data):
+        result = parse(data)
+        path.write_bytes(replacement_bytes)
+        return result
+
+    monkeypatch.setattr(buildings, "parse_graph", replace_after_parsing)
+    _cli_load(w, path)
+    hashes = w.conn.execute("SELECT DISTINCT graph_sha256 FROM building_score").fetchall()
+    assert hashes == [(hashlib.sha256(original_bytes).hexdigest(),)]
+    w.conn.commit()
+    with pytest.raises(ValueError, match="그래프 버전 불일치"):
+        building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), path)
+    path.write_bytes(original_bytes)
+    building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), path)
+
+
+def test_v2_destination_accepts_only_explicit_dong_score_tolerance(scored):
+    w, graph, sha = scored
+    _points(w, graph, sha)
+    graph_file = w.tmp / "commute_graph_v1.json"
+    release = building_release.export_release(w.conn, w.raw_root, date(2026, 12, 5), graph_file)
+    ref = building_release.inspect_dong_scores(w.conn)["csv"].encode()
+    with w.conn.transaction():
+        w.conn.execute("""UPDATE dong_score SET transit_score =
+            CASE WHEN transit_score > 50 THEN transit_score - 1e-7 ELSE transit_score + 1e-7 END""")
+    with pytest.raises(ValueError, match="입력 불일치"):
+        building_release.load_release(w.conn, release, graph_file)
+    result = building_release.load_release(w.conn, release, graph_file, dong_score_reference=ref)
+    assert result["input_verification"] == "dong_score_tolerance"

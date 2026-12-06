@@ -31,7 +31,7 @@ from sari.commute.build import SOURCES as _GRAPH_SOURCES
 from sari.commute.graph import load_graph
 from sari.commute.national_snapshot import SOURCE as NATIONAL_TIMETABLE_SOURCE
 from sari.commute.snapshot import GRAPH, WALK
-from sari.data import adm_dong, amenity, kikmix, rent, rone, safety
+from sari.data import adm_dong, amenity, building_release, kikmix, rent, rone, safety
 from sari.data.rent_source import RAW_BACKFILL_RE
 from sari.data.snapshot import (
     FILE_RE,
@@ -257,6 +257,72 @@ def publish_rone_rates(source: str) -> dict[str, Any]:
     }
 
 
+def load_building_release(
+    collected: date,
+    expected_sha256: str,
+    *,
+    allow_dong_score_tolerance: bool = False,
+) -> dict[str, Any]:
+    """승인된 건물 가공 스냅샷을 기존 적재 Lambda로 반영한다."""
+    bucket = os.environ.get("SARI_DATA_BUCKET", "")
+
+    if not bucket:
+        raise ValueError("SARI_DATA_BUCKET이 설정되지 않았다")
+
+    source = building_release.SOURCE
+    day = collected.isoformat()
+    prefix = f"derived/{source}/{day}"
+
+    s3 = cast(S3Client, boto3.client("s3"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp, prefix)
+
+        _download(
+            s3,
+            bucket,
+            prefix,
+            folder,
+            source,
+            day,
+            expected_manifest_sha256=expected_sha256,
+        )
+
+        graph_path, _ = build.commute_paths()
+
+        reference = None
+
+        if allow_dong_score_tolerance:
+            reference_path = Path(tmp, "dong_score_reference.csv")
+
+            _fetch(
+                s3,
+                bucket,
+                f"{prefix}/dong_score_reference.csv",
+                reference_path,
+            )
+
+            reference = reference_path.read_bytes()
+
+        with _connect() as conn:
+            if reference is None:
+                result = building_release.load_release(
+                    conn,
+                    folder,
+                    graph_path,
+                )
+            else:
+                result = building_release.load_release(
+                    conn,
+                    folder,
+                    graph_path,
+                    dong_score_reference=reference,
+                )
+
+    logger.info("building release loaded: %r", result)
+    return result
+
+
 def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
     """허용된 내부 명령과 정확한 입력 형식만 받는다."""
     action = event.get("action")
@@ -302,6 +368,52 @@ def _internal_action(event: dict[str, Any]) -> dict[str, Any]:
 
         return publish_rone_rates(source)
 
+    if action == "inspect_dong_scores":
+        if set(event) != {"action"}:
+            raise ValueError("행정동 점수 검증 명령의 입력 필드 오류")
+
+        with _connect() as conn:
+            return building_release.inspect_dong_scores(conn)
+
+    if action == "load_building_release":
+        required = {"action", "collected", "manifest_sha256"}
+
+        if set(event) not in (
+            required,
+            required | {"allow_dong_score_tolerance"},
+        ):
+            raise ValueError("건물 발행본 적재 명령의 입력 필드 오류")
+
+        if (
+            "allow_dong_score_tolerance" in event
+            and event["allow_dong_score_tolerance"] is not True
+        ):
+            raise ValueError("동 점수 오차 허용 설정은 true여야 한다")
+
+        collected = event["collected"]
+        digest = event["manifest_sha256"]
+
+        if not isinstance(collected, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+            collected,
+        ):
+            raise ValueError("건물 발행일은 YYYY-MM-DD 형식이어야 한다")
+
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("건물 manifest SHA-256 형식 오류")
+
+        if event.get("allow_dong_score_tolerance") is True:
+            return load_building_release(
+                date.fromisoformat(collected),
+                digest,
+                allow_dong_score_tolerance=True,
+            )
+
+        return load_building_release(
+            date.fromisoformat(collected),
+            digest,
+        )
+
     raise ValueError("허용되지 않은 내부 명령")
 
 
@@ -329,7 +441,7 @@ def _download(
         expected_manifest_sha256 is not None
         and hashlib.sha256(raw_manifest).hexdigest() != expected_manifest_sha256
     ):
-        raise ValueError("설정에서 승인한 안심 발행 manifest의 SHA-256과 일치하지 않는다")
+        raise ValueError("승인한 발행 manifest의 SHA-256과 일치하지 않는다")
     manifest = json.loads(raw_manifest.decode("utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError(f"{prefix}/{MANIFEST}이 JSON 객체가 아니다")

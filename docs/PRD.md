@@ -140,7 +140,7 @@
 - 후보가 기준(`backend/sari/recommend_buildings.py`의 `MIN_CANDIDATES`, 지금 5개)보다 적은 동에는 부족 이유를 붙인다. 확인: `backend/tests/test_buildings_api.py`의 `test_dong_with_fewer_than_five_candidates_gets_a_reason`.
 - 같은 행정동 안에서 다시 검색하는 조건은 건축연도 하한이다. 이것만 바꾸면 지역 추천 없이 건물만 다시 찾는다. 확인: `frontend/src/buildingsFlow.test.tsx`의 "asks for buildings again with min_build_year when only the build year changes, without a new area search".
 - 면적 구간을 바꾸면 면적이 지역 요청에 들어가므로 지역 추천부터 다시 한다. 주거유형은 화면에서 고르지 않는다(건물 후보는 아파트·오피스텔·연립다세대, D2 B안).
-- 저장 좌표(OA-15818 아파트)가 있으면 그 좌표로, 없으면 브라우저 지오코딩 결과로 지도에 핀을 찍는다(지오코딩 결과는 저장하지 않는다, D1). 저장 좌표가 없는 건물 가운데 지도 키가 없거나 지오코딩에 실패한 건물은 목록에만 두고 '지도 핀 없음'을 붙인다. 확인: `frontend/src/buildingsFlow.test.tsx`의 "pins stored coordinates with accessible names and syncs the selection with the list both ways", "geocodes address-only buildings, pins them as named buttons and drops the ones that fail", "keeps address-only buildings in the list and says they have no pin".
+- 저장 좌표(D1에서 허용한 아파트 좌표)가 있으면 그 좌표로, 없으면 브라우저 지오코딩 결과로 지도에 핀을 찍는다(지오코딩 결과는 저장하지 않는다, D1). 저장 좌표가 없는 건물 가운데 지도 키가 없거나 지오코딩에 실패한 건물은 목록에만 두고 '지도 핀 없음'을 붙인다. 확인: `frontend/src/buildingsFlow.test.tsx`의 "pins stored coordinates with accessible names and syncs the selection with the list both ways", "geocodes address-only buildings, pins them as named buttons and drops the ones that fail", "keeps address-only buildings in the list and says they have no pin".
 
 건물 추천 검증은 고정 입력 P1~P3의 상위 동에서 건물·면적·예산·통근 단계별 후보 수를 대조한다. 후보가 5개 미만이면 화면에 첫 부족 단계와 API가 반환한 사유를 표시한다.
 

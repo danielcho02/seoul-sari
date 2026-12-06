@@ -2561,3 +2561,128 @@ def test_out_of_order_monthly_refresh_corrects_only_eligible_month_without_rewin
             ).fetchall()
             != stats_before
         )
+
+
+def test_building_release_handler_checks_manifest(tmp_path, monkeypatch):
+    folder = write_snapshot(
+        tmp_path,
+        "building-v1",
+        date(2026, 12, 5),
+        {"building.csv": b"test"},
+        source_url="local-s6a-building-release",
+        base_date="2026-10-31",
+        row_count=1,
+        area="derived",
+    )
+
+    digest = hashlib.sha256((folder / "manifest.json").read_bytes()).hexdigest()
+
+    s3 = FakeS3(_objects(folder))
+    conn = FakeConn()
+
+    graph_path = tmp_path / "graph.json"
+
+    loader = Mock(return_value={"status": "loaded"})
+    connect = Mock(return_value=conn)
+
+    monkeypatch.setenv("SARI_DATA_BUCKET", BUCKET)
+
+    monkeypatch.setattr(
+        load_handler.boto3,
+        "client",
+        lambda *args, **kwargs: s3,
+    )
+
+    monkeypatch.setattr(
+        load_handler.build,
+        "commute_paths",
+        lambda: (graph_path, tmp_path / "walk.json"),
+    )
+
+    monkeypatch.setattr(
+        load_handler.building_release,
+        "load_release",
+        loader,
+    )
+
+    monkeypatch.setattr(
+        load_handler,
+        "_connect",
+        connect,
+    )
+
+    event = {
+        "action": "load_building_release",
+        "collected": "2026-12-05",
+        "manifest_sha256": digest,
+    }
+
+    result = load_handler.handler(event, None)
+
+    assert result == {"status": "loaded"}
+    assert conn.entered
+    assert conn.exited
+
+    loader.assert_called_once()
+    args = loader.call_args.args
+
+    assert args[0] is conn
+    assert args[2] == graph_path
+
+    assert s3.downloaded == [
+        "derived/building-v1/2026-12-05/manifest.json",
+        "derived/building-v1/2026-12-05/building.csv",
+    ]
+
+    # 승인한 해시가 다르면 manifest 외에는 내려받지 않는다.
+    loader.reset_mock()
+    connect.reset_mock()
+    s3.downloaded.clear()
+
+    with pytest.raises(ValueError, match="발행 manifest의 SHA-256"):
+        load_handler.handler(
+            {
+                **event,
+                "manifest_sha256": "0" * 64,
+            },
+            None,
+        )
+
+    assert s3.downloaded == [
+        "derived/building-v1/2026-12-05/manifest.json",
+    ]
+
+    loader.assert_not_called()
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"manifest_sha256": "invalid"},
+        {"collected": "2026-13-01"},
+        {"collected": "2026-12-05/other"},
+        {"bucket": "other-bucket"},
+        {"sql": "SELECT 1"},
+    ],
+)
+def test_building_release_handler_rejects_invalid_input(changes, monkeypatch):
+    loader = Mock()
+
+    monkeypatch.setattr(
+        load_handler,
+        "load_building_release",
+        loader,
+    )
+
+    event = {
+        "action": "load_building_release",
+        "collected": "2026-12-05",
+        "manifest_sha256": "a" * 64,
+        **changes,
+    }
+
+    with pytest.raises(ValueError):
+        load_handler.handler(event, None)
+
+    loader.assert_not_called()
