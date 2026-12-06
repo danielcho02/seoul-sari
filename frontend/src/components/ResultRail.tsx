@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import type { Area } from '../api/types'
 import { dongName, isFarFromStation } from '../lib/format'
 import { MOTION, prefersReducedMotion } from '../lib/motion'
+import { hasSafetyData } from '../lib/safety'
 import { Num } from './Icon'
 import RouteStrip from './RouteStrip'
 import SafetyInfo from './SafetyInfo'
@@ -49,7 +50,7 @@ export default function ResultRail({ areas, selectedId, onSelect, onHover }: Pro
             className="rail-item"
             aria-pressed={a.adm_cd10 === selectedId}
             aria-label={railLabel(a)}
-            aria-describedby={`${safetyId}-${a.adm_cd10}`}
+            aria-describedby={hasSafetyData(a.safety) ? `${safetyId}-${a.adm_cd10}` : undefined}
             onClick={() => onSelect(a.adm_cd10)}
             // 확대 미리보기는 포인터에만 붙인다. 키보드 초점은 순서대로 지나가며 지도를 흔들지 않는다.
             onPointerEnter={() => onHover(a.adm_cd10)}

@@ -19,11 +19,11 @@ function success(req: BuildingRequest = REQ): Extract<BuildingsState, { status: 
   return { status: 'success', dongs: res.data.dongs, meta: res.meta }
 }
 
-function setup(state: BuildingsState, admCd10 = CHEONGNYONG, selectedId: string | null = null) {
+function setup(state: BuildingsState, admCd10 = CHEONGNYONG, selectedId: string | null = null, maxRent?: number) {
   const onSelect = vi.fn()
   const onRetry = vi.fn()
   const user = userEvent.setup()
-  render(<BuildingList state={state} admCd10={admCd10} selectedId={selectedId} onSelect={onSelect} onRetry={onRetry} />)
+  render(<BuildingList state={state} maxRent={maxRent} admCd10={admCd10} selectedId={selectedId} onSelect={onSelect} onRetry={onRetry} />)
   return { onSelect, onRetry, user }
 }
 
@@ -38,9 +38,9 @@ describe('BuildingList', () => {
     building.breakdown.safety = 96.7
     dong.safety = { band: 'low', cctv_count: 3, bell_count: 1, basis: 'dong' }
     setup(state)
-    expect(item('관악 청솔')).toHaveTextContent(/방범시설 보통.*건물 기준.*CCTV 모름.*안전비상벨 0개소.*대리지표/)
+    expect(item('관악 청솔')).toHaveTextContent(/방범시설 보통.*건물 기준.*CCTV 모름.*안전비상벨 0개소/)
     expect(item('관악 청솔')).not.toHaveTextContent('96.7')
-    expect(item('관악 스카이뷰')).toHaveTextContent(/방범시설 적음.*동 기준.*CCTV 3개소.*안전비상벨 1개소.*대리지표/)
+    expect(item('관악 스카이뷰')).toHaveTextContent(/방범시설 적음.*동 기준.*CCTV 3개소.*안전비상벨 1개소/)
   })
 
   it('is a real list of headed items, one per candidate', () => {
@@ -58,7 +58,7 @@ describe('BuildingList', () => {
     for (const text of ['아파트', '최근 실거래', '전용면적', '29.8㎡', '건축', '2016년', '통근', '편의점', '카페', '적합도']) expect(li).toHaveTextContent(text)
     // 값까지 본다: 실거래(월세·보증금·사분위·표본), 예상 월세와 출처, 역 이름·도보·직선거리, 적합도 점수.
     expect(li).toHaveTextContent(/최근 실거래월세 \d+만 · 보증금 [\d,]+만 \(월세 \d+~\d+만 · 표본 18건/)
-    expect(li).toHaveTextContent(/예상 월세월 \d+만 \(보증금 [\d,]+만\) 학습 모델/)
+    expect(li).toHaveTextContent(/예상 월세\d+만 보증금 [\d,]+만 · 학습 모델/)
     expect(li).toHaveTextContent('서울대입구역 도보 3분 · 210m')
     expect(li).toHaveTextContent(/적합도[\d.]+점/)
     // 주소와 통근 분도 값으로 본다(santa 3라운드).
@@ -75,12 +75,25 @@ describe('BuildingList', () => {
     building.expected.shown = { deposit: 1000.25, rent: 60 }
     const { unmount } = render(<BuildingList state={state} admCd10={CHEONGNYONG} selectedId={null} onSelect={vi.fn()} onRetry={vi.fn()} />)
     const row = within(item('관악 청솔')).getByText('예상 월세', { selector: 'dt' }).nextElementSibling
-    expect(row).toHaveTextContent('월 60만 (보증금 1,000.3만) 학습 모델')
+    expect(row).toHaveTextContent('60만 보증금 1,000.3만 · 학습 모델')
     unmount()
     building.expected.shown = null
     setup(state)
     expect(within(item('관악 청솔')).queryByText('예상 월세')).toBeNull()
   })
+
+  it.each([[150.8, '8천'], [152.3, '2.3만'], [150, null], [149.9, null], [null, null]])(
+    'compares a displayed estimate of %s with the submitted monthly budget',
+    (rent, excess) => {
+      const state = success()
+      const building = state.dongs[0].buildings.find((b) => b.name === '관악 청솔')!
+      building.expected.shown = rent === null ? null : { deposit: 1000, rent }
+      setup(state, CHEONGNYONG, null, 150)
+      const warning = within(item('관악 청솔')).queryByText(/^예상 월세 .* 원 초과$/)
+      if (excess) expect(warning).toHaveTextContent(`예상 월세 ${excess} 원 초과`)
+      else expect(warning).toBeNull()
+    },
+  )
 
   it('labels each expected-rent source in words', () => {
     setup(success())

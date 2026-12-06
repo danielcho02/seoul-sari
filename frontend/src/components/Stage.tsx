@@ -12,7 +12,7 @@ import AreaMap from './AreaMap'
 import DetailPanel from './DetailPanel'
 import { Icon } from './Icon'
 import ResultRail from './ResultRail'
-import { SAFETY_RANKING_NOTES } from '../lib/safety'
+import { hasSafetyData, SAFETY_RANKING_NOTES } from '../lib/safety'
 import type { MapDestination } from './SeoulMap'
 
 // S4 meta.empty_reason → 화면 문구.
@@ -57,6 +57,7 @@ interface Props {
   onApply: (suggestion: Suggestion) => void
   // 동 상세의 건물 후보(결과 동 전체를 한 요청으로 받은 상태)
   buildings: BuildingsState
+  maxRent?: number
   onRetryBuildings: () => void
   // 지도를 포커스로 다시 맞추는 신호(위치 줄·전체 보기·새 검색)
   refocusKey: number
@@ -95,6 +96,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   // 열린 동의 건물만 지도에 찍는다. 저장 좌표가 없으면 브라우저에서 지오코딩해 표시만 한다(메모리에만).
   const dongBuildings =
     p.buildings.status === 'success' && selected ? (p.buildings.dongs.find((d) => d.adm_cd10 === selected.adm_cd10)?.buildings ?? null) : null
+  const noSafety = showRail && !areas.some((a) => hasSafetyData(a.safety)) && !dongBuildings?.some((b) => hasSafetyData(b.safety))
   const { pins: buildingPins, missing: missingPins } = useBuildingPins(dongBuildings)
 
   return (
@@ -127,6 +129,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         <p role="status" aria-live="polite" className="stage-status">
           {statusText(state, areas.length)}
           {safetyStatus && <span className="safety-ranking-note">{safetyStatus}</span>}
+          {noSafety && !safetyStatus && <span className="safety-availability">방범시설 자료 없음</span>}
         </p>
         {areas.length > 1 && (
           <label className="sort">
@@ -180,6 +183,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
           onLock={p.onLockLevel}
           onClose={p.onCloseDetail}
           buildings={p.buildings}
+          maxRent={p.maxRent}
           selectedBuildingId={selectedBuildingId}
           onSelectBuilding={selectBuilding}
           missingPins={missingPins}
