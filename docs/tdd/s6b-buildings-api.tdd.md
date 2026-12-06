@@ -20,7 +20,7 @@
 |---|---|
 | `backend/sari/recommend_buildings.py` | 하드 필터 퍼널, 모자란 동 이유 코드, 후보 안 백분위 가중합, 템플릿 문장(순수 함수), 건물·동 SQL(읽기 전용) |
 | `backend/sari/api/buildings.py` | 라우트(얇게), `PredictionStore`(S7a 예측 지연 로드), 응답 조립 |
-| `backend/sari/api/predictions.py` | S7a `predictions.csv` 읽기(표준 라이브러리 csv, manifest sha256 확인), S6a → S7a 키 변환 |
+| `backend/sari/api/predictions.py` | S7a `predictions.csv` 읽기(표준 라이브러리 csv, manifest sha256 확인), 기존 CSV 키를 일반 지번 PNU로 변환, DB 발행본 조회 |
 | `backend/sari/api/schemas.py` | `BuildingRequest(AreaRequest)`와 응답 모델 |
 | `backend/sari/api/bench_buildings.py` | 합성 서울 규모 벤치 |
 | `backend/sari/db/migrations/202611031300_building_dong_adm_cover.sql` | S6a MEDIUM 7: `building_dong_adm_idx`를 `(adm_cd10, building_key)`로 |
@@ -40,7 +40,10 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 5. **모자란 동**: 후보가 `MIN_CANDIDATES = 5` 미만이면 처음으로 5 밑이 된 단계(`FEW_BUILDINGS`·`FEW_IN_AREA_BAND`·`FEW_IN_BUDGET`·`FEW_IN_BUILD_YEAR`·`FEW_IN_COMMUTE`)를 붙인다. 요청 유형이 단독다가구뿐이면 `NO_BUILDING_TYPE`이고 동 시세는 단독다가구로 보인다(D2).
 6. **점수**: 같은 요청의 모든 후보 건물 안 중간 순위 백분위(S4와 같다). 주거비 = 환산월세(월세 중앙값 + 보증금 중앙값 × 전환율 / 12, 전환율이 없으면 월세 중앙값)가 낮을수록, 통근 = 짧을수록, 교통·생활편의 = 건물 기준(위 2의 그래프 버전이 맞을 때)이면 `building_score`, 아니면 `dong_score`(모르면 null → 총점에 50). 동 안에서 점수 순, 같으면 건물 키 순, 동마다 `limit`개.
 7. **표본**: 건물 통계 표본이 `SMALL_SAMPLE = 10` 미만이면 `small_sample`이고, 이유 문장에 같은 유형·면적 구간의 동 시세(S1b `rent_stats`, 대체 수준이 구·서울이면 "구 시세"·"서울 시세")를 함께 적는다.
-8. **예상 월세**: `SARI_RENT_MODEL_DIR`(S7a `derived/rent-model/<수집일>/`)가 있으면 처음 쓸 때 읽어 둔다. 건물 × 요청 구간 예측이 있으면 `source = model | baseline`과 보증금 단계 5개, 없으면 `recent_median`(최근 중앙값 한 단계)이다. S7a 키에는 산 여부가 없어 산 지번 건물에는 붙이지 않는다. 내보내기는 열 이름으로 읽어 7열·9열(S7a `extrapolated`·`baseline_level`)을 모두 받고, `extrapolated` 단계와 0만원 예측은 건너뛴다(남는 단계가 없으면 `recent_median`). 파일이 없거나 깨지면(sha256·열·출처·숫자) 오류 로그를 남기고 모두 `recent_median`으로 답한다(`meta.sources.rent_model = null`). 상태는 `meta.sources.rent_model_status`(`ok`·`not_configured`·`unavailable`)로 구분한다.
+8. **예상 월세**는 `SARI_RENT_MODEL_DIR`(S7a `derived/rent-model/<수집일>/`)가 설정돼 있으면 해당 CSV에서 읽고, 설정이 없으면 DB의 활성 발행본에서 조회한다.
+   - 현재 건물 키는 일반·산 지번을 구분하는 PNU 19자리와 주택유형 코드로 구성한다. 기존 CSV의 `법정동코드-본번-부번-한글 주택유형` 키는 일반 지번에만 연결한다. 같은 건물·면적 구간에 두 키가 모두 있으면 PNU 행을 쓴다.
+   - CSV는 열 이름으로 읽어 7열·9열을 모두 받는다. 보증금 단계 중 `extrapolated`와 0만원 예측을 제외한다. 예측이 남으면 출처(`model` 또는 `baseline`)와 단계를 반환하고, 없으면 `recent_median` 한 단계를 반환한다.
+   - 설정된 CSV가 없거나 깨지면(sha256·열·출처·숫자) 오류 로그를 남기고 최근 중앙값으로 답한다. 이때 `meta.sources.rent_model`은 `null`이고 `rent_model_status`는 `unavailable`이다.
 9. **지도 핀(규칙 1)**: 서버는 지오코딩하지 않는다. 저장된 좌표(`location`, 아파트만)와 지번 주소(`address`, 우리 데이터로 만든 문자열)만 준다. 좌표 없는 건물의 핀은 S6b 화면이 브라우저에서 카카오 JS SDK로 그때그때 찍는다.
 
 ## 5. 수락 기준 ↔ 테스트
@@ -60,7 +63,8 @@ S4 코드는 복사하지 않고 나눠 쓴다: `fetch_source_meta`(출처 기�
 | 후보 5개 미만 동에 이유 코드(첫 미달 단계), 퍼널은 줄기만 한다 | 수락 기준 1 | `test_shortage_reason_is_the_first_stage_below_the_minimum`(7가지), `test_dong_with_fewer_than_five_candidates_gets_a_reason`(6가지, `FEW_IN_AREA_BAND` 포함) |
 | 표본이 작으면 표본 수와 동 시세를 함께 낸다 | 위험 항목 | `test_small_sample_buildings_show_the_count_next_to_the_dong_rent` |
 | 최근 실거래 수준·전용면적·건축연도가 `building_stats` 그대로다 | PRD 5.3 | `test_recent_values_come_from_building_stats`, `test_stats_keep_the_median_exclusive_area_for_the_s6b_response`(S6a 적재기) |
-| S7a가 없으면 `recent_median`, 있으면 `model`·단계 5개(보증금이 오르면 월세가 내림)·`meta.sources.rent_model`, 다른 구간·산 지번에는 붙지 않음 | 요구 1 | `test_without_an_s7a_export_*`, `test_s7a_export_is_used_when_present`, `test_s7a_prediction_for_another_band_is_not_used`, `test_s7a_prediction_is_not_attached_to_a_san_lot` |
+| S7a 유무에 따른 출처·보증금 단계, 면적 구간과 일반·산 지번 구분 | 요구 1 | `test_without_an_s7a_export_*`, `test_s7a_export_is_used_when_present`, `test_s7a_prediction_for_another_band_is_not_used`, `test_s7a_prediction_is_attached_only_to_the_correct_san_lot` |
+| 기존 CSV 일반 지번 호환, 같은 구간의 PNU 행 우선 | 형식 호환 | `test_legacy_export_from_env_matches_general_lots_only`, `test_prediction_parser_prefers_pnu_per_band_even_if_all_its_steps_are_hidden` |
 | S7a 키·열이 모델 내보내기와 같다 | 형식 고정 | `test_s7a_key_matches_the_model_export_key` |
 | S7a 파일은 한 번 읽고, 깨지면(5가지) 500이 아니라 `recent_median` + 오류 로그 | 견고성 | `test_prediction_file_from_env_loads_once`, `test_broken_s7a_export_falls_back_to_the_median_and_is_logged`, `test_prediction_parser_*` |
 | 목록 상한(11개)·빈 목록·중복·형식·서울 밖 코드 등 잘못된 입력 → 봉투 422, S4 규칙 그대로 | 수락 기준 4 | `test_invalid_input_returns_enveloped_422`(15가지), `test_missing_target_dongs_is_422`, `test_request_reuses_the_s4_validator` |
@@ -143,8 +147,6 @@ Python·DB·보안 리뷰를 따로 받았다(각각 코드만 주고 내 결론
 ## 10. 남은 일
 
 - S6b 화면(S5b 병합 뒤): 동 상세 건물 목록, `location`이 있으면 그 좌표, 없으면 `address`를 브라우저에서 지오코딩해 표시만(실패하면 핀 없이 목록에만). `basis = dong`은 "동 기준"으로 표시.
-- S7a 예측을 Lambda에 싣는 방법(`SARI_RENT_MODEL_DIR`는 로컬 경로만 읽는다). 통근 그래프 파일과 같은 방식으로 인프라에서 정한다.
-- S7a 키에 산 여부를 넣으면(`rent_contract`에 `LOTNO_SE`) 산 지번 건물에도 예측을 붙인다.
 - 예산 필터는 건물 통계의 중앙값 기준이다. 실데이터에서 후보가 너무 적으면 25분위 기준이나 S7a 보증금 단계별 예상 월세 기준을 검토한다(설정값 `MIN_CANDIDATES`·`SMALL_SAMPLE`도).
 - 이미 적재된 `building_stats`의 `area_m2_p50`은 다음 건물 적재 전까지 null이다.
 - 배포 순서: 이 PR을 배포할 때는 마이그레이션 Lambda를 먼저 돌린다(새 열이 없으면 건물 요청이 503). `docs/deploy.md` 순서 정리는 별도로.

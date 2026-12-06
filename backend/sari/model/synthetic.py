@@ -173,6 +173,7 @@ def _contracts(
             "housing_type": np.array(_TYPES)[x["type_i"]],
             "jibun_main": np.where(detached, None, b["jibun_main"]),
             "jibun_sub": np.where(detached, None, b["jibun_sub"]),
+            "lot_kind": [None if d else "1" for d in detached],
             # 정제(rent_clean)는 못 읽은 층·건축연도를 빈 값으로 둔다. 2~3%를 비운다.
             "floor": np.where(rng.random(n) < 0.02, np.nan, x["floor"]),
             "building_name": [
@@ -200,7 +201,10 @@ def _building_features(beops: pd.DataFrame, buildings: pd.DataFrame) -> pd.DataF
             "station_walk_min": np.where(types == "아파트", buildings["walk"], np.nan),
             "build_year": buildings["build_year"].to_numpy(),
         },
-        index=pd.Index([building_key(*p) for p in parts], name="building_key"),
+        index=pd.Index(
+            [building_key(*p, "1") for p in parts],
+            name="building_key",
+        ),
     )
 
 
