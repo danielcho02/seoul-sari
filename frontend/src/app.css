@@ -2575,8 +2575,9 @@ img.media {
 @media (max-width: 767px) {
   .app { grid-template-columns: minmax(0, 1fr); }
   .topbar, .stage, .results-bar, .stage-head, .summary-chip { min-width: 0; }
-  .summary-chip { max-width: 100%; }
-  .summary-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .summary-chip { max-width: 100%; padding-block: 8px; text-align: start; }
+  .summary-chip > svg { flex-shrink: 0; }
+  .summary-chip > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
   .safety-availability {
     display: block;
