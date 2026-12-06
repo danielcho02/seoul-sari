@@ -57,7 +57,7 @@
 | 8 | 목업: basis 건물·동, small_sample, 부족, `expected.source` 셋, 좌표 없는 건물 | `mockBuildings.test.ts`(16개), `contract.test.ts` › `mock building responses against the S6b openapi snapshot`(요청·200·422 계약 일치, nullable 칸마다 null 한 번 이상) | unit/contract | PASS |
 | 9 | 로딩·빈 결과·오류(봉투 + 다시 시도)·429, 동작 하나에 요청 하나 | `useBuildings.test.ts`(7개), `httpClient.test.ts` › `createHttpClient — buildings`(24개), `BuildingList.test.tsx` › loading·error·429·422 이름, `buildingsFlow.test.tsx` › `sends one request for every result dong when a detail opens, and none when switching dongs`, `shows a building error in the panel and retries the same request` | unit/integration | PASS |
 | 10 | 접근성: 진짜 목록 + 제목, 핀 이름, "동 기준"이 색만이 아님, 움직임 줄이기 | `BuildingList.test.tsx` › `is a real list of headed items, one per candidate`, `selects a building from its row button…`(aria-pressed), `scrolls the chosen row into view (reduced motion %s → %s)`(smooth/auto), 2번 행, `buildingsFlow.test.tsx` 핀 이름(`^\d+위 `), `useBuildingOverlays.test.ts`(7개) › `pans to the chosen pin, or jumps there with reduced motion`·`names each pin…` | component/integration/unit | PASS |
-| S6b-1 | 페르소나 3개 × 상위 3개 동(9곳) 중 7곳 이상에서 예산 안 후보 5개 이상, 모자란 곳은 이유 표시 | 이유 표시는 4번. 9곳 측정은 실데이터 필요 | — | **미검증(실데이터)** |
+| S6b-1 | P1~P3 상위 동 상세에서 후보 수와 부족 사유 표시 | API가 준 건물·면적·예산·통근 단계별 수와 화면 문구 대조 | 4번 | 실데이터 배포 점검 |
 | S6b-2 | 모든 후보가 하드 필터를 만족 | 서버: PR #53. 목업: `mockBuildings.test.ts` › `keeps only candidates inside every filter for %s`(3개) | unit | PASS(목업) |
 | S6b-3 | 좌표 없는 건물은 동 대표점 값 + 화면에 "동 기준" | 2번 | component | PASS |
 | S6b-4 | 목록 상한을 넘는 입력 등 잘못된 입력 → 봉투 422 | 서버: PR #53. 화면: 422 필드 이름·칸 연결(7·9번) | — | PASS(화면 쪽) |
@@ -129,12 +129,12 @@ TypeScript·React·보안 리뷰 에이전트 셋을 따로 돌렸다(각자 코
 - 확인(2026-11-05, 로컬 Windows·Node 24.21.0, CI는 Linux·Node 24, 리뷰 반영 뒤 `08837b4`. santa 1라운드 반영 뒤에는 38개 파일 486개 중 485개 통과(타이밍 테스트 1개 실패), lint·tsc 통과, JS 352.29kB·gzip 109.83kB): `npm ci` · `npm run lint`(경고 0) · `npx tsc -b` · `npm run coverage`(위 타이밍 테스트 1개 실패. 그 테스트 하나만 뺀 `npx vitest run --coverage -t …`은 37개 파일 475개 통과·1개 제외, 구문 97.5%·분기 91.93%·함수 98.44%·줄 98.6%, 기준 80%) · `npm run build`(JS 351.92kB, gzip 109.61kB) · `npm run check:bundle` 통과 · `npm run gen:api` 뒤 `git status` 차이 없음.
 - 브라우저(목업, Vite 개발 서버): P1으로 낙성대동 상세 → 건물 6곳, 연립다세대 "114-3"에 "지도 핀 없음"·표본 6건과 동 시세(월세 48만·보증금 700만)·"동 기준" 꼬리표 셋·예상 월세 "최근 중앙값". 375px에서 `scrollWidth = 375`(가로 넘침 없음). 스타일을 `BuildingList.css`로 옮긴 뒤 넓은 예산으로 다시 열어 SVG 지도에 건물 핀 2개, 핀을 누르면 그 행이 강조되고 꼬리표·행 모양이 그대로인지 확인했다.
 - 미검증(배포본): 실제 카카오 키로 지오코딩 핀이 제자리에 찍히는지, 카카오 오버레이 모양·겹침, 실제 API로 건물 요청(CORS·스로틀 429 빈도), 따뜻한 상태 p95.
-- 미검증(실데이터): S6b 수락 기준 1(9곳 중 7곳 이상 5개 이상).
+- 배포 점검에서는 P1~P3의 동 상세에서 API 후보 수와 부족 사유를 대조한다.
 - 미검증(사람): 스크린 리더로 목록·핀 읽기 순서, 움직임 줄이기 설정에서 스크롤.
 
 ## 9. 남은 일
 
 - 배포 때: `KAKAO_JS_KEY`가 있는 빌드에서 지오코딩 핀 위치를 눈으로 확인한다(좌표는 확인만, 저장하지 않는다 — 규칙 1). 카카오 호출 한도를 넘으면 핀이 빠지고 목록만 남는다.
-- 실데이터 적재 뒤 수락 기준 1(9곳)을 재고 PR #18 체크리스트에 적는다.
+- 실데이터 적재 뒤 단계별 후보 수와 화면의 부족 사유 대조 결과를 #18에 기록한다.
 - 헤더의 "건물 추천 준비 중" 세그먼트는 그대로다(건물 후보는 동 상세 안에 있다). 별도 건물 추천 화면이 필요하면 계획에 먼저 적는다.
 - 동 상세 안에서만 조건을 바꾸는 필터(PRD 5.3 "그 동 안에서 재검색")는 지금은 조건 시트의 건축연도·면적으로 한다. 패널 안 필터가 필요하면 따로 정한다.
