@@ -15,7 +15,7 @@ Parameters:
   DevOrigin:
     Type: String
     Default: ""
-    Description: 개발 스택에서만 http://localhost:5173 을 넣는다. 시연 스택은 비워 둔다.
+    Description: 개발 스택에서만 http://localhost:5173 을 넣는다. 배포 스택은 비워 둔다.
   # 비밀번호 세 개는 .env에만 두고 배포 때 --parameter-overrides로 넘긴다(docs/deploy.md).
   DbMasterPassword:
     Type: String
