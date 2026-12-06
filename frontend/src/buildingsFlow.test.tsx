@@ -103,6 +103,9 @@ describe('safety in recommendations', () => {
 
     const rail = await searchP1(user)
     const areaStatus = areaRankingStatus()
+    if (safety_ranking === 'partial' || safety_ranking === 'fallback_partial') {
+      expect(areaStatus).toHaveTextContent('표시된 동의 방범시설 자료 없음')
+    }
     await user.click(rail[0])
     await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
     const buildingStatus = within(buildingRegion()).getByRole('status')

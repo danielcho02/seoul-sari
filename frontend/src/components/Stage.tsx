@@ -79,7 +79,9 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { state, areas, sorted, selected } = p
   const success = state.status === 'success'
   const empty = success && !areas.length
-  const safetyStatus = success && state.meta.safety_ranking ? SAFETY_RANKING_NOTES[state.meta.safety_ranking] : ''
+  const safetyRanking = success ? state.meta.safety_ranking : undefined
+  const safetyStatus = safetyRanking ? SAFETY_RANKING_NOTES[safetyRanking] : ''
+  const rankingAlreadyExplainsMissing = safetyRanking === 'unavailable' || safetyRanking === 'fallback_unavailable'
   const showRail = success && areas.length > 0
   const showSuggestions = success && !!p.suggestions?.length
   const showFooter = showRail || state.status === 'loading'
@@ -128,9 +130,11 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         {/* 상태(계산 중·결과 수·빈 결과 사유)는 정중히, 오류는 아래 경고 줄이 끼어들어 읽는다. */}
         <p role="status" aria-live="polite" className="stage-status">
           {statusText(state, areas.length)}
-          {safetyStatus && <span className="safety-ranking-note">{safetyStatus}</span>}
+          {safetyStatus && <span className="safety-ranking-note">전체 동 후보 기준 · {safetyStatus}</span>}
           {hasAreaSafety && <span className="safety-proxy">{SAFETY_PROXY_NOTE}</span>}
-          {showRail && !selected && !hasAreaSafety && !safetyStatus && <span className="safety-availability">방범시설 자료 없음</span>}
+          {showRail && !selected && !hasAreaSafety && !rankingAlreadyExplainsMissing && (
+            <span className="safety-availability">{safetyStatus ? '표시된 동의 방범시설 자료 없음' : '방범시설 자료 없음'}</span>
+          )}
         </p>
         {areas.length > 1 && (
           <label className="sort">
