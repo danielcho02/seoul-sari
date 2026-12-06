@@ -10,13 +10,10 @@ from sari.recommend import SIZE_BAND
 AREA_BANDS = tuple(SIZE_BAND)  # le33, 33to60, gt60 (rent_contract.area_band와 같다)
 
 # ── 고정값(추천 엔진 검증) ─────────────────────────────────────
-COMMUTE_DAYS = 22  # 월 교통비 = 왕복 운임 × 22일
 N_PERSONAS = 100
-N_BOOT = 10_000  # 부트스트랩 재표본 수
-BOOT_SEED = 20261019  # 부트스트랩 시드(페르소나 시드와 따로 둔다)
 FARE = SEOUL_METRO_ADULT_CARD
 # 페르소나에는 선호 가중치를 주지 않는다. 엔진은 모든 페르소나에 화면 기본 중요도 하나만 쓴다
-# (S5a INITIAL_FORM과 같은 값). 화면 기본값이 바뀌어도 이 실험은 이 값으로 고정한다.
+# (S5a INITIAL_FORM과 같은 값). 화면 기본값이 바뀌어도 회귀 입력은 이 값으로 고정한다.
 ENGINE_WEIGHTS = {"cost": 40, "commute": 35, "station": 15, "amenity": 10}
 # 목적지: 서울 주요 대학 15곳·업무지구 15곳에서 가장 가까운 역. 역사마스터(OA-21232)로 만든
 # 통근 그래프의 역 이름으로 푼다(카카오 좌표를 쓰지 않는다). 신촌(연세대)은 2호선·경의중앙선의
@@ -80,35 +77,27 @@ DESTINATION_CLUSTERS = {
 }
 HELDOUT_CLUSTERS = ("강남", "G밸리", "동북권 대학", "마곡")
 HELDOUT_MIN_GAP_KM = 2.0
-# 민감도: 주택임대차보호법 제7조의2·시행령 제9조의 월차임 전환 상한 = 기준금리 + 연 2%p
-LEGAL_CAP_ADD_PCT = 2.0
 # 최대 통근 후보는 API 입력 범위(AreaRequest.max_commute_min) 안이어야 한다
 COMMUTE_RANGE = (10, 120)
-# 보조표: 엔진·월세 순·통근 순 상위 몇 개를 견주나(개발 검증용)
+# 회귀 진단에 보관할 정렬 방식별 상위 동 개수
 TOP_N = 5
 
-# ── 사전 등록 값(계획서의 실행 전 확인 목록) ──────────────────
+# ── 스냅샷과 대조할 회귀 설정 ──────────────────
 # R-ONE 서울 연립·다세대 A_2024_00160. 모든 지원 유형에 공통 적용하고 le33에는 le30을 쓴다.
 RONE_RATE_PCT: dict[str, float] | None = {"le33": 4.63, "33to60": 4.56, "gt60": 4.55}
 RONE_RATE_MONTH: str | None = "2026-09"
-BOK_BASE_RATE_PCT: float | None = 3.25  # 한국은행 2026-11-26 변경, 2026-12-01 조회(%)
 MAX_COMMUTE_CHOICES: tuple[int, ...] | None = (40, 45, 50)
 HELDOUT_SEED_SHA256: str | None = "bd3f1d4f91916cdbdc036526fdbc6a0a9fe2379a8441bbbfe47744bf875183a5"
-KPI1_MARGIN_MAN: float | None = 3.0  # X1, KPI 1 허용 폭(만원/월)
 
 
 @dataclass(frozen=True)
 class Settings:
-    rate_pct: Mapping[str, float]  # 면적 구간 → KPI 1 전환율(%)
+    rate_pct: Mapping[str, float]  # 면적 구간별 엔진 전환율(%)
     rate_month: str
-    legal_cap_pct: float  # 민감도 전환율(%)
     max_commute_choices: tuple[int, ...]
-    kpi1_margin_man: float
     fare: FareConfig = FARE
     weights: Mapping[str, int] = field(default_factory=lambda: dict(ENGINE_WEIGHTS))
     n_personas: int = N_PERSONAS
-    n_boot: int = N_BOOT
-    boot_seed: int = BOOT_SEED
 
 
 def settings() -> Settings:
@@ -116,23 +105,14 @@ def settings() -> Settings:
     placeholders = {
         "RONE_RATE_PCT": RONE_RATE_PCT,
         "RONE_RATE_MONTH": RONE_RATE_MONTH,
-        "BOK_BASE_RATE_PCT": BOK_BASE_RATE_PCT,
         "MAX_COMMUTE_CHOICES": MAX_COMMUTE_CHOICES,
         "HELDOUT_SEED_SHA256": HELDOUT_SEED_SHA256,
-        "KPI1_MARGIN_MAN": KPI1_MARGIN_MAN,
     }
     missing = [name for name, value in placeholders.items() if value is None]
-    rates, month, bok = RONE_RATE_PCT, RONE_RATE_MONTH, BOK_BASE_RATE_PCT
-    choices, margin = MAX_COMMUTE_CHOICES, KPI1_MARGIN_MAN
-    if (
-        missing
-        or rates is None
-        or month is None
-        or bok is None
-        or choices is None
-        or margin is None
-    ):
-        raise ValueError(f"계획서에서 아직 정하지 않은 값: {', '.join(missing)}")
+    rates, month = RONE_RATE_PCT, RONE_RATE_MONTH
+    choices = MAX_COMMUTE_CHOICES
+    if missing or rates is None or month is None or choices is None:
+        raise ValueError(f"설정에 필요한 값: {', '.join(missing)}")
     if set(rates) != set(AREA_BANDS):
         raise ValueError(f"전환율은 면적 구간 {AREA_BANDS} 모두에 있어야 한다: {sorted(rates)}")
     # 대문자·공백이 섞이면 조정용 경로의 해시 비교가 조용히 꺼진다
@@ -144,12 +124,8 @@ def settings() -> Settings:
     return Settings(
         rate_pct=dict(rates),
         rate_month=month,
-        legal_cap_pct=bok + LEGAL_CAP_ADD_PCT,
         max_commute_choices=tuple(choices),
-        kpi1_margin_man=margin,
         fare=FARE,
         weights=dict(ENGINE_WEIGHTS),
         n_personas=N_PERSONAS,
-        n_boot=N_BOOT,
-        boot_seed=BOOT_SEED,
     )

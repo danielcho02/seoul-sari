@@ -2,7 +2,7 @@
 
 uv run python -m sari.eval.run --split tuning --seed 1 --out data/eval/tuning-1
     DATABASE_URL·SARI_COMMUTE_GRAPH·SARI_DONG_WALK는 API와 같다(읽기 전용 연결로만 읽는다).
-    protocol.py의 빈 값(TODO)을 모두 채워야 돈다. 검증용(--split heldout)은 한 번만
+    protocol.py에서 고정 입력을 읽는다. 검증용(--split heldout)은 한 번만
     돈다. 전용 작업 트리의 --commit과 사전 등록 시드가 필요하다. 출력 폴더는 매번 새로 만든다.
 
 엔진은 API(_recommend)와 같은 함수(fetch_area_facts → commute_minutes → hard_filter → rank)를
@@ -36,6 +36,7 @@ from sari.commute.calc import CommuteResult, DongWalk, commute_minutes
 from sari.commute.graph import Graph
 from sari.eval import protocol
 from sari.eval.baselines import (
+    COMMUTE_PROXY_KMH,
     cheapest_near_gu,
     cheapest_on_line,
     cheapest_within_commute_radius,
@@ -43,8 +44,8 @@ from sari.eval.baselines import (
     nearest_in_budget,
     rent_sorted,
 )
+from sari.eval.diagnostics import ARMS, Outcome, PersonaResult, outcome
 from sari.eval.fare import shortest_km_to
-from sari.eval.kpi import ARMS, Outcome, PersonaResult, outcome, summarize
 from sari.eval.personas import Budget, Persona, generate, resolve_destinations, seed_digest
 from sari.eval.protocol import TOP_N, Settings
 from sari.recommend import (
@@ -52,6 +53,7 @@ from sari.recommend import (
     MIN_BUDGET_SHARE,
     SIZE_BAND,
     AreaFacts,
+    EmptyReason,
     fetch_area_facts,
     hard_filter,
     rank,
@@ -62,7 +64,7 @@ GU_TOUCH_DEG = 1e-5  # 경계 단순화로 생긴 약 1m 틈은 맞닿은 구로
 _CODE_DIR = Path(__file__).resolve().parent
 # 검증용 실행 기록(추가만 한다). 저장소에 커밋해 다른 폴더·클론에서 다시 돌리는 것도 막는다.
 HELDOUT_LOG = _CODE_DIR.parents[2] / "docs" / "eval" / "heldout-runs.tsv"
-RESULT_FILES = ("personas.csv", "outcomes.csv", "summary.json")
+RESULT_FILES = ("personas.csv", "outcomes.csv", "diagnostics.json")
 _SNAPSHOT_COLUMNS = ("graph_sha256", "dong_walk_sha256", "db_snapshot_sha256")
 _RUN_COLUMNS = ("split", "git_sha", "seed")
 
@@ -163,10 +165,10 @@ def engine_ranking(
     commutes: Mapping[str, CommuteResult],
     p: Persona,
     weights: Mapping[str, float],
-) -> list[str]:
-    """API와 같은 하드 필터·가중합 순위(1위가 엔진 팔). 통과한 동이 없으면 빈 목록(실패)."""
-    candidates, _ = hard_filter(facts, commutes, p.max_commute_min, MIN_BUDGET_SHARE)
-    return [r.candidate.facts.adm_cd10 for r in rank(candidates, weights)] if candidates else []
+) -> tuple[list[str], EmptyReason | None]:
+    """API 하드 필터를 통과한 동의 순위와 빈 결과의 사유."""
+    candidates, reason = hard_filter(facts, commutes, p.max_commute_min, MIN_BUDGET_SHARE)
+    return [r.candidate.facts.adm_cd10 for r in rank(candidates, weights)], reason
 
 
 def _line_dongs(world: World, station: str) -> set[str]:
@@ -195,17 +197,15 @@ def evaluate(
             raise ValueError(f"엔진 전환율이 없다({p.area_band}). R-ONE 전환율을 먼저 적재한다")
         dest_gu = world.station_dong[p.station][0][:5]
         km = shortest_km_to(world.graph, p.station)
-        # ⑤⑥·상위 5 목록은 통근 값과 운임 거리가 다 나오는 동만 본다. 가장 가까운 역은 승차역이
-        # 아니라 통근 값이 있어도 운임 거리가 없을 수 있다. 보조 계산 하나로 (검증용) 실행이 멈추지
-        # 않게 한다. 헤드라인 팔(엔진 1위, ①~④)은 지금처럼 값이 없으면 멈춘다.
+        # B5·B6은 운임을 계산할 수 있는 후보만 정렬한다. 엔진 순위는 API 하드 필터를 따른다.
         minutes = {
             c: r.minutes
             for c, r in batch.dongs.items()
             if math.isfinite(r.minutes) and (r.mode == "walk_only" or r.nearest_station in km)
         }
-        ranking = engine_ranking(facts, batch.dongs, p, s.weights)
+        ranking, empty_reason = engine_ranking(facts, batch.dongs, p, s.weights)
         lists = {
-            "engine": [c for c in ranking if c in minutes],
+            "engine": ranking,
             "rent": rent_sorted(p, facts, minutes),
             "commute": commute_sorted(p, facts, minutes),
         }
@@ -227,21 +227,15 @@ def evaluate(
                 arms[arm] = None
             else:
                 arms[arm] = outcome(code, p, rent, batch.dongs[code], km, s)
-        top = {
-            key: tuple(
-                outcome(code, p, rent, batch.dongs[code], km, s)
-                for code in codes[:TOP_N]
-                if (rent := facts[code].rent) is not None  # 세 목록 모두 시세가 있는 동만 담는다
-            )
-            for key, codes in lists.items()
-        }
-        results.append(PersonaResult(p, arms, top))
+        top = {key: tuple(codes[:TOP_N]) for key, codes in lists.items()}
+        results.append(PersonaResult(p, arms, top, frozenset(ranking), empty_reason))
     return results
 
 
 _OUTCOME_COLUMNS = [
-    "persona_id", "arm", "empty", "adm_cd10", "cost", "cost_cap", "minutes", "conditions",
-    "met_deposit", "met_rent", "met_commute", "met_area", "fare_km", "fare_won",
+    "persona_id", "arm", "empty", "adm_cd10", "median_rent", "median_deposit", "budget_fit_share",
+    "engine_filter_passed", "empty_reason", "minutes",
+    "met_deposit", "met_rent", "met_commute", "has_dong_rent_stats", "fare_km", "fare_won",
 ]  # fmt: skip
 
 
@@ -251,14 +245,24 @@ def _outcome_rows(results: Iterable[PersonaResult]) -> list[dict[str, Any]]:
         for arm in ARMS:
             o = r.arms[arm]
             row: dict[str, Any] = {"persona_id": r.persona.id, "arm": arm, "empty": int(o is None)}
+            if arm == "engine" and r.empty_reason is not None:
+                row["empty_reason"] = r.empty_reason
             if o is not None:
-                deposit, rent, commute, area = (int(v) for v in o.met)
+                deposit, rent, commute, dong_stats = (int(v) for v in o.met)
                 row |= {
-                    "adm_cd10": o.adm_cd10, "cost": o.cost, "cost_cap": o.cost_cap,
-                    "minutes": o.minutes, "conditions": o.conditions, "met_deposit": deposit,
-                    "met_rent": rent, "met_commute": commute, "met_area": area,
-                    "fare_km": o.fare_km, "fare_won": o.fare_won,
-                }  # fmt: skip
+                    "adm_cd10": o.adm_cd10,
+                    "median_rent": o.median_rent,
+                    "median_deposit": o.median_deposit,
+                    "budget_fit_share": o.budget_fit_share,
+                    "engine_filter_passed": int(o.adm_cd10 in r.eligible),
+                    "minutes": o.minutes,
+                    "met_deposit": deposit,
+                    "met_rent": rent,
+                    "met_commute": commute,
+                    "has_dong_rent_stats": dong_stats,
+                    "fare_km": o.fare_km,
+                    "fare_won": o.fare_won,
+                }
             rows.append(row)
     return rows
 
@@ -279,17 +283,20 @@ def write_results(
     out: Path,
     personas: Sequence[Persona],
     results: Sequence[PersonaResult],
-    summary: Mapping[str, Any],
+    data: Mapping[str, Any],
+    settings: Mapping[str, Any],
 ) -> None:
-    """personas.csv · outcomes.csv(페르소나 × 7방법) · summary.json.
-
-    임시 폴더에 모두 쓴 뒤 새 출력 폴더를 확보한다. 완료를 나타내는 summary.json은 마지막에 옮긴다.
-    """
-    data = summary.get("data", {})
-    settings = summary.get("settings", {})
+    """입력과 결과를 모두 직렬화한 뒤 diagnostics.json을 마지막에 게시한다."""
     metadata_columns = (*_SNAPSHOT_COLUMNS, *_RUN_COLUMNS)
     metadata = {key: data.get(key) for key in _SNAPSHOT_COLUMNS}
     metadata.update({key: settings.get(key) for key in _RUN_COLUMNS})
+    rows = _outcome_rows(results)
+    diagnostics = {
+        "data": data,
+        "settings": settings,
+        "outcomes": rows,
+        "rankings": [{"persona_id": r.persona.id, **r.top} for r in results],
+    }
     files = {
         "personas.csv": _csv_text(
             [*(f.name for f in fields(Persona)), *metadata_columns],
@@ -297,9 +304,9 @@ def write_results(
         ),
         "outcomes.csv": _csv_text(
             [*_OUTCOME_COLUMNS, *metadata_columns],
-            (row | metadata for row in _outcome_rows(results)),
+            (row | metadata for row in rows),
         ),
-        "summary.json": _json_text(summary),
+        "diagnostics.json": _json_text(diagnostics),
     }
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".sari-eval-", dir=out.parent) as tmp:
@@ -401,7 +408,10 @@ def _recover_record(marker: Path, out: Path, sha: str, seed: int) -> None:
     """같은 실행의 완료된 파일만 확인하고 TSV 기록을 복구한다."""
     try:
         claim = json.loads(marker.read_text(encoding="utf-8"))
-        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        completion = out / "diagnostics.json"
+        if not completion.exists():
+            completion = out / "summary.json"  # 이전 형식의 완료 기록
+        summary = json.loads(completion.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         raise SystemExit(f"시작 표식과 완료된 요약을 읽을 수 없다: {err}") from err
     expected = {"split": "heldout", "seed": seed, "git_sha": sha}
@@ -410,7 +420,7 @@ def _recover_record(marker: Path, out: Path, sha: str, seed: int) -> None:
         claim != _claim_details(out, sha)
         or not isinstance(settings, dict)
         or any(settings.get(k) != v for k, v in expected.items())
-        or not all((out / name).is_file() for name in RESULT_FILES)
+        or not all((out / name).is_file() for name in ("personas.csv", "outcomes.csv"))
     ):
         raise SystemExit("시작 표식과 완료된 결과의 경로·시드·커밋이 일치해야 한다")
     _log_heldout(seed_digest(seed), out.resolve(), sha)
@@ -506,11 +516,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.db_snapshot_sha256 is not None:
         data["db_snapshot_sha256"] = args.db_snapshot_sha256
-    summary = summarize(results, s) | {"data": data}
-    summary["settings"] |= {"split": args.split, "seed": args.seed, "git_sha": sha}
+    settings = asdict(s) | {
+        "split": args.split,
+        "seed": args.seed,
+        "git_sha": sha,
+        "min_budget_share": MIN_BUDGET_SHARE,
+        "commute_proxy_kmh": COMMUTE_PROXY_KMH,
+        "top_n": TOP_N,
+    }
     if heldout and git_sha() != sha:
         raise SystemExit("검증 중 Git 작업 트리 또는 실행 커밋이 바뀌어 결과를 게시하지 않았다")
-    write_results(args.out, personas, results, summary)
+    write_results(args.out, personas, results, data, settings)
     if first_heldout:
         _log_heldout(digest, args.out.resolve(), sha)
     print(f"{args.split} seed={args.seed}: 페르소나 {len(personas)}명 → {args.out}")

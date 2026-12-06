@@ -57,7 +57,7 @@ def _check_seed(split: str, seed: int, heldout_sha256: str | None) -> None:
     digest = seed_digest(seed)
     if split == "tuning":
         if digest == heldout_sha256:
-            raise ValueError("검증용 시드는 조정에 쓸 수 없다(결과 보고 때 한 번만 쓴다)")
+            raise ValueError("검증용 시드는 조정에 쓸 수 없다(독립 검증에 한 번만 쓴다)")
     elif split == "heldout":
         if seed < HELDOUT_MIN_SEED:  # 작은 정수는 해시를 무차별 대입으로 되돌릴 수 있다
             raise ValueError("검증용 시드는 2**40 이상이어야 한다(secrets.randbits(64)로 고른다)")
