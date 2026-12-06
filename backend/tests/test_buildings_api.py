@@ -493,6 +493,23 @@ def test_s7a_export_is_used_when_present(api, tmp_path):
     assert "예상 월세" in got["reason"]["text"]
 
 
+def test_legacy_export_from_env_matches_general_lots_only(api, tmp_path, monkeypatch):
+    rows = [
+        "1162059500-0010-0000-아파트,1162059500,아파트,le33,500,63,baseline",
+        "1162059500-0010-0000-연립다세대,1162059500,연립다세대,le33,500,75,model",
+    ]
+    monkeypatch.setenv("SARI_RENT_MODEL_DIR", str(bx.write_predictions(tmp_path, rows)))
+
+    res = _post(api, body())
+
+    assert res.json()["meta"]["sources"]["rent_model_status"] == "ok"
+    apt = _building(res, bx.CHEONGRYONG, "1162059500100100000-apt")
+    assert apt["expected"]["source"] == "baseline"
+    assert apt["expected"]["steps"] == [{"deposit": 500, "rent": 63}]
+    san = _building(res, bx.CHEONGRYONG, bx.SAN_ROW.key)
+    assert san["expected"]["source"] == "recent_median"
+
+
 def test_s7a_prediction_for_another_band_is_not_used(api, tmp_path):
     apt = bx.BY_KEY["1162059500100100000-apt"]
     _with_predictions(api, bx.write_predictions(tmp_path, bx.prediction_rows(apt, "33to60")))
@@ -502,15 +519,28 @@ def test_s7a_prediction_for_another_band_is_not_used(api, tmp_path):
     assert _building(res, bx.CHEONGRYONG, apt.key)["expected"]["source"] == "recent_median"
 
 
-def test_s7a_prediction_is_not_attached_to_a_san_lot(api, tmp_path):
-    # S7a 키에는 산 여부가 없어 산 10과 일반 10이 같은 키다. 산 건물에는 붙이지 않는다.
-    _with_predictions(api, bx.write_predictions(tmp_path, bx.prediction_rows(bx.SAN_ROW)))
+def test_s7a_prediction_is_attached_only_to_the_correct_san_lot(api, tmp_path):
+    rows = bx.prediction_rows(bx.SAN_ROW)
+    general_key = bx.SAN_ROW.key[:10] + "1" + bx.SAN_ROW.key[11:]
+    general_rows = [row.replace(bx.SAN_ROW.key, general_key) for row in rows]
+
+    _with_predictions(
+        api,
+        bx.write_predictions(tmp_path / "general", general_rows),
+    )
 
     res = _post(api, body())
-
     got = _building(res, bx.CHEONGRYONG, bx.SAN_ROW.key)
     assert got["expected"]["source"] == "recent_median"
-    assert got["address"].endswith("산10")
+
+    _with_predictions(
+        api,
+        bx.write_predictions(tmp_path / "san", rows),
+    )
+
+    res = _post(api, body())
+    got = _building(res, bx.CHEONGRYONG, bx.SAN_ROW.key)
+    assert got["expected"]["source"] == "model"
 
 
 def test_s7a_key_matches_the_model_export_key():
@@ -518,9 +548,11 @@ def test_s7a_key_matches_the_model_export_key():
     rent_model = pytest.importorskip("sari.model.rent_model")
 
     assert s7a_key("1162059500", False, 12, 3, "아파트") == model.building_key(
-        "1162059500", "0012", "0003", "아파트"
+        "1162059500", "0012", "0003", "아파트", "1"
     )
-    assert s7a_key("1162059500", True, 12, 3, "아파트") is None
+    assert s7a_key("1162059500", True, 12, 3, "아파트") == model.building_key(
+        "1162059500", "0012", "0003", "아파트", "2"
+    )
     # 열 이름으로 읽는다: API가 쓰는 열은 모델 내보내기 열의 부분집합이어야 한다(7열·9열 모두).
     assert set(COLUMNS) <= set(rent_model.EXPORT_COLUMNS)
 
@@ -594,6 +626,24 @@ def test_prediction_parser_rejects_mixed_sources_for_one_building_band():
 
     with pytest.raises(ValueError, match="source"):
         parse_predictions("\n".join([bx.HEADER, *rows]).encode())
+
+
+@pytest.mark.parametrize("legacy_first", [True, False])
+def test_prediction_parser_prefers_pnu_per_band_even_if_all_its_steps_are_hidden(legacy_first):
+    pnu = "1162059500100120003-off"
+    legacy = "1162059500-0012-0003-오피스텔"
+    old_rows = [f"{legacy},{band},500,60,baseline,False" for band in ("le33", "33to60", "gt60")]
+    new_rows = [f"{pnu},le33,1000,41,model,False", f"{pnu},33to60,500,0,model,True"]
+    rows = old_rows + new_rows if legacy_first else new_rows + old_rows
+    header = "building_key,area_band,deposit_man,rent_pred_man,source,extrapolated"
+
+    got = parse_predictions("\n".join([header, *rows]).encode())
+
+    assert set(got) == {(pnu, "le33"), (pnu, "gt60")}
+    assert got[pnu, "le33"].source == "model"
+    assert got[pnu, "le33"].steps == ((1000, 41),)
+    assert got[pnu, "gt60"].source == "baseline"
+    assert got[pnu, "gt60"].steps == ((500, 60),)
 
 
 def test_prediction_parser_sorts_steps_by_deposit():

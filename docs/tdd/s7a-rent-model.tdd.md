@@ -33,7 +33,7 @@
 | DB에서 월세 계약(전세 제외)과 전환율을 읽는다. 전환율이 비면 CLI가 실패한다 | 데이터 계약 | `test_db_reader_returns_wolse_contracts_and_rates`, `test_cli_fails_loudly_when_conversion_rate_is_not_loaded` |
 | API는 scikit-learn·pandas를 import하지 않는다 | 3장 Lambda 패키지 한도 | `test_api_does_not_import_the_model_stack` |
 | 합성 데이터는 rent_contract 모양이고, 2025-09-30부터 건수가 절반 수준이며, seed가 같으면 같다 | 데이터 규칙 4 | `test_synthetic_rows_look_like_rent_contract`, `test_synthetic_counts_drop_to_about_half_from_2025_09_30`, `test_synthetic_generator_is_seeded` |
-| 결정은 내보내는 모집단(건물 키가 있는 시험 행)으로 재고, 표본 30건 이상 유형에서 모델이 기준선보다 나쁘면 기준선 | 리뷰 H2 | `test_structured_world_adopts_the_model`, `test_a_housing_type_where_the_model_loses_is_reported` |
+| 결정은 유효한 건물 키가 있는 시험 계약에서 평가하고, 표본 30건 이상 유형에서 모델이 기준선보다 나쁘면 기준선 | 리뷰 H2 | `test_structured_world_adopts_the_model`, `test_a_housing_type_where_the_model_loses_is_reported` |
 | 미완성 최근 달은 내보내기 바이트를 바꾸지 못하고, 다시 학습은 시험 기간까지 쓰며, 최근 12개월에 계약이 있는 건물만 내보낸다 | 리뷰 H1 | `test_export_ignores_incomplete_recent_months_and_refits_on_all_complete_months` |
 | 기준선으로 결정되면 `source = baseline` 예측을 내보내고 보증금 단계마다 오르지 않는다 | 리뷰 H1, D5 기본 경로 | `test_baseline_decision_exports_baseline_predictions` |
 | 내보내기에 입력 지문(행 수·첫·마지막 계약일·sha256)과 sklearn·numpy·pandas 버전을 남기고, 내용이 다른 스냅샷을 `--force` 없이 덮어쓰지 않는다(같은 내용은 그대로) | 리뷰 H3 | `test_export_records_an_input_fingerprint`, `test_export_refuses_to_overwrite_a_different_snapshot` |

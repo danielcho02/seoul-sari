@@ -9,7 +9,7 @@ import psycopg
 import pytest
 
 from sari.data import rent, rent_backfill, rent_collect
-from sari.data.buildings import _lot_kinds
+from sari.data.buildings import load_lot_kinds
 from sari.data.rent import RentLoadError, iter_month_pages, stage_rent_contracts
 from sari.data.rent_clean import API_KEY, natural_key
 from sari.data.snapshot import read_manifest, write_snapshot
@@ -299,7 +299,7 @@ def test_staged_backfill_snapshot_can_be_read_by_building_loader(
         assert snapshots == [(expected_path,)]
 
         # 건물 적재기에서 동일한 경로를 다시 읽는다.
-        kinds = _lot_kinds(
+        kinds = load_lot_kinds(
             conn,
             tmp_path,
             {"2026-09", "2026-10"},
