@@ -6,6 +6,7 @@ import { useExit } from '../hooks/useMotion'
 import { AMENITY_LABELS, budgetPercent, dongName, FALLBACK_LABELS, guName, isFarFromStation } from '../lib/format'
 import type { FocusLevel } from '../lib/mapFocus'
 import { prefersReducedMotion } from '../lib/motion'
+import { hasSafetyData, SAFETY_PROXY_NOTE } from '../lib/safety'
 import { FACTOR_LABELS, FACTORS } from '../lib/weights'
 import { hasDongPhoto } from '../media/media'
 import BuildingList from './BuildingList'
@@ -44,9 +45,11 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
   const heading = useRef<HTMLHeadingElement>(null)
   const buildingHeading = useRef<HTMLHeadingElement>(null)
   const buildingHeadingId = useId()
-  const buildingCount = b.buildings.status === 'success'
-    ? b.buildings.dongs.find((dong) => dong.adm_cd10 === a.adm_cd10)?.buildings.length
+  const candidates = b.buildings.status === 'success'
+    ? b.buildings.dongs.find((dong) => dong.adm_cd10 === a.adm_cd10)?.buildings
     : undefined
+  const buildingCount = candidates?.length
+  const hasDongSafety = hasSafetyData(a.safety)
   function jumpToBuildings() {
     const target = buildingHeading.current
     if (!target) return
@@ -132,8 +135,11 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
       )}
 
       <div className="detail-quick">
-        <p className="detail-metric-label">동네 시세와 이동 시간</p>
-        <dl className="big4" aria-label="동네 실거래 중앙값 및 이동 시간">
+        <p className="detail-metric-label">
+          동네 시세와 이동 시간
+          {a.rent.fallback !== 'dong' && <> · <span className="tag tag-warn">{FALLBACK_LABELS[a.rent.fallback]}</span></>}
+        </p>
+        <dl className="big4" aria-label="실거래 중앙값과 이동 시간">
           <div>
             <dt>월세</dt>
             <dd>
@@ -183,11 +189,8 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
         ))}
       </ul>
 
-      {(a.rent.fallback !== 'dong' || isFarFromStation(a)) && (
-        <p className="tags">
-          {a.rent.fallback !== 'dong' && <span className="tag tag-warn">{FALLBACK_LABELS[a.rent.fallback]}</span>}
-          {isFarFromStation(a) && <span className="tag tag-warn">버스 이용 시 달라질 수 있음</span>}
-        </p>
+      {isFarFromStation(a) && (
+        <p className="tags"><span className="tag tag-warn">버스 이용 시 달라질 수 있음</span></p>
       )}
 
       {/* 데이터 품질은 접지 않고 늘 보인다. 대체 단위는 위 경고 꼬리표가 이미 말하니 동 단위일 때만 단위를 적는다. */}
@@ -208,7 +211,8 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
       </details>
 
       <div className="detail-safety">
-        <SafetyInfo safety={a.safety} basis="dong" />
+        <SafetyInfo safety={a.safety} basis="dong" showMissing />
+        {hasDongSafety && <p className="safety-proxy">{SAFETY_PROXY_NOTE}</p>}
       </div>
 
       {/* S10c(B): 점수·순위와 무관한 참고 링크. 키 없이 공개 첫 화면으로만 연결한다(동 위치 딥링크 불가). */}
