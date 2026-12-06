@@ -4,18 +4,22 @@ API Lambda에는 pandas·scikit-learn이 없으므로(plan 3장) 표준 라이�
 sari.model.rent_model.EXPORT_COLUMNS와 같아야 한다(테스트가 묶는다). manifest.json의 sha256을
 확인한다(sari.data.snapshot).
 
-S7a 건물 키는 `법정동-본번-부번-유형`이고 산 여부가 없다(rent_contract에 LOTNO_SE가 없음,
-docs/eval/rent-model.md 한계). 산 지번 건물은 같은 번호의 일반 지번과 키가 겹치므로 예측을 붙이지
-않는다(s7a_key가 None).
+현재 내보내기는 일반·산을 구분하는 S6a PNU 키를 쓴다. 예전 CSV 키는 일반 지번에만 연결한다.
 """
 
 import csv
 import io
 import math
+import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Literal, cast
 
+import psycopg
+
+from sari.api.schemas import RentModelStatus
+from sari.data.jibun import Jibun, building_key
 from sari.data.snapshot import read_file, read_manifest
 
 PREDICTIONS_FILE = "predictions.csv"
@@ -27,6 +31,7 @@ EXTRAPOLATED = "extrapolated"
 PredictionSource = Literal["model", "baseline"]
 SOURCES: tuple[PredictionSource, ...] = ("model", "baseline")
 BANDS = ("le33", "33to60", "gt60")
+_LEGACY_KEY = re.compile(r"([0-9]{10})-([0-9]{4})-([0-9]{4})-(아파트|오피스텔|연립다세대)")
 MAX_MAN = 1_000_000  # 보증금·월세 상식 상한(만원). 넘으면 파일이 깨진 것으로 본다
 # 읽기 전에 크기를 본다. 파싱은 파일 크기의 약 6~7배 메모리를 쓴다(37MB → 약 245MB, 보안 리뷰).
 # Lambda 512MB를 지키려고 32MB(건물 × 구간 약 9만 개)에서 끊는다.
@@ -46,11 +51,19 @@ class RentPredictions:
     by_key: dict[tuple[str, str], Prediction]  # (S7a 건물 키, 면적 구간) → 예측
 
 
-def s7a_key(beop_cd10: str, san: bool, main_no: int, sub_no: int, housing_type: str) -> str | None:
-    """S6a 건물 → S7a 키(sari.model.dataset.building_key와 같은 모양). 산 지번이면 None."""
-    if san:
-        return None
-    return f"{beop_cd10}-{main_no:04d}-{sub_no:04d}-{housing_type}"
+def s7a_key(
+    beop_cd10: str,
+    san: bool,
+    main_no: int,
+    sub_no: int,
+    housing_type: str,
+) -> str:
+    """Use the same canonical PNU key as the training dataset."""
+    return building_key(
+        beop_cd10,
+        Jibun(san, main_no, sub_no),
+        housing_type,
+    )
 
 
 def _number(text: str) -> float:
@@ -93,9 +106,19 @@ def parse_predictions(data: bytes) -> dict[tuple[str, str], Prediction]:
         extrapolated = flag_at is not None and _flag(row[flag_at])
         if not extrapolated and step[1] > 0:
             steps.append(step)
-    return {
-        k: Prediction(src, tuple(sorted(steps))) for k, (src, steps) in grouped.items() if steps
-    }
+    predictions = {}
+    for (key, band), (src, steps) in grouped.items():
+        if not steps:
+            continue
+        legacy = _LEGACY_KEY.fullmatch(key)
+        if legacy:
+            beop, main, sub, housing_type = legacy.groups()
+            key = s7a_key(beop, False, int(main), int(sub), housing_type)
+            if (key, band) in grouped:
+                # PNU 행이 전부 0·extrapolated여도 예전 예측으로 되살리지 않는다.
+                continue
+        predictions[key, band] = Prediction(src, tuple(sorted(steps)))
+    return predictions
 
 
 def load_predictions(folder: Path) -> RentPredictions:
@@ -110,3 +133,59 @@ def load_predictions(folder: Path) -> RentPredictions:
         base_date=str(manifest["base_date"]),
         by_key=parse_predictions(data),
     )
+
+
+def load_published_predictions(
+    conn: psycopg.Connection,
+    keys: list[str],
+    band: str,
+    period_end: date,
+    graph_sha256: str | None,
+) -> tuple[RentPredictions | None, RentModelStatus]:
+    """Read the active publication and requested building/band steps."""
+    rows = conn.execute(
+        """
+        SELECT r.collected, r.base_date, r.graph_sha256,
+               r.source, p.building_key,
+               p.deposit_man::float8,
+               p.rent_pred_man::float8,
+               EXISTS (
+                   SELECT 1 FROM rent_model_prediction
+               )
+        FROM rent_model_release r
+        LEFT JOIN rent_model_prediction p
+          ON p.building_key = ANY(%s)
+          AND p.area_band = %s
+          AND NOT p.extrapolated
+          AND p.rent_pred_man > 0
+        WHERE r.active
+        ORDER BY p.building_key, p.deposit_man
+        """,
+        (keys, band),
+    ).fetchall()
+
+    if not rows:
+        return None, "not_configured"
+
+    collected, base, graph, source, *_rest, has_rows = rows[0]
+
+    if base != period_end or graph != graph_sha256 or not has_rows:
+        return None, "unavailable"
+
+    grouped: dict[tuple[str, str], list[tuple[float, float]]] = {}
+
+    for _, _, _, _, key, deposit, rent, _ in rows:
+        if key is not None:
+            grouped.setdefault((key, band), []).append((deposit, rent))
+
+    return RentPredictions(
+        collected.isoformat(),
+        base.isoformat(),
+        {
+            k: Prediction(
+                cast(PredictionSource, source),
+                tuple(v),
+            )
+            for k, v in grouped.items()
+        },
+    ), "ok"

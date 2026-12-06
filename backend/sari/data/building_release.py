@@ -632,12 +632,22 @@ def load_release(
         if plan.held:
             raise ValueError(f"건물·단지 급감 가드: {plan.held}")
 
-        # 기존 건물의 자식 행은 FK CASCADE로 삭제된다.
-        conn.execute("DELETE FROM building")
-        conn.execute("DELETE FROM apt_complex")
+        # 복원 DB에는 발행 표시가 없을 수 있어 실제 여섯 테이블을 비교한다.
+        # 같은 데이터를 지우고 다시 쓰면 건물 통계를 참조하는 월세 예측도 삭제된다.
+        conn.execute("""
+            LOCK TABLE apt_complex, building, building_dong, building_stats,
+                       building_station_walk, building_score IN SHARE ROW EXCLUSIVE MODE
+        """)
+        expected_hashes = {table: manifest["files"][f"{table}.csv"] for table in TABLES}
+        hashes = {table: _digest(conn, _select(table)) for table in TABLES}
+        if hashes != expected_hashes:
+            conn.execute("DELETE FROM building")
+            conn.execute("DELETE FROM apt_complex")
 
-        for table in TABLES:
-            _copy_in(conn, table, files[f"{table}.csv"])
+            for table in TABLES:
+                _copy_in(conn, table, files[f"{table}.csv"])
+
+            hashes = {table: _digest(conn, _select(table)) for table in TABLES}
 
         for row in units:
             conn.execute(
@@ -677,11 +687,8 @@ def load_release(
         if list(period) != metadata["period"]:
             raise ValueError("건물 발행본 통계 기간 불일치")
 
-        # 적재 후 실제 DB에서 다시 읽어 원본 CSV와 대조한다.
-        hashes = {table: _digest(conn, _select(table)) for table in TABLES}
-
         for table, digest in hashes.items():
-            if digest != manifest["files"][f"{table}.csv"]:
+            if digest != expected_hashes[table]:
                 raise ValueError(f"실제 적재 체크섬 불일치: {table}")
 
         conn.execute(

@@ -17,7 +17,12 @@ from fastapi import APIRouter, Depends
 
 from sari.api.areas import CommuteData, CommuteDep, CommuteStore, build_sources, round_or_none
 from sari.api.errors import AppError, validation_error
-from sari.api.predictions import RentPredictions, load_predictions, s7a_key
+from sari.api.predictions import (
+    RentPredictions,
+    load_predictions,
+    load_published_predictions,
+    s7a_key,
+)
 from sari.api.safety_ranking import plan_ranking
 from sari.api.safety_source import UNKNOWN, SafetyDep, SafetySource, SafetyValue
 from sari.api.schemas import (
@@ -144,7 +149,7 @@ def _expected(row: BuildingRow, band: str, predictions: RentPredictions | None) 
         raise RuntimeError(f"통계 없는 건물이 후보에 들어왔다: {row.key}")
     if predictions is not None:
         key = s7a_key(row.beop_cd10, row.san, row.main_no, row.sub_no, row.housing_type)
-        found = None if key is None else predictions.by_key.get((key, band))
+        found = predictions.by_key.get((key, band))
         if found is not None:
             return found.source, found.steps
     # 보증금 p50은 여기서 소수 1자리로 반올림한다. shown_step의 상한 비교도 이 반올림값으로 한다
@@ -354,7 +359,17 @@ def _recommend(
             if types
             else {}
         )
-    predictions, model_status = prediction_store.load()
+        predictions, model_status = prediction_store.load()
+
+        if model_status == "not_configured":
+            predictions, model_status = load_published_predictions(
+                conn,
+                sorted({r.key for rs in rows.values() for r in rs}),
+                req.area_band,
+                end,
+                commute.graph_sha256,
+            )
+
     _log_stale(rows)
     no_walk = [c for c in codes if c not in commute.dongs]
     if no_walk:  # S4와 같은 경고(그래프·대표점 재빌드 필요). 그 동의 동 기준 건물은 빠진다
