@@ -54,10 +54,10 @@ describe('safety in recommendations', () => {
   it('shows one shared notice for unavailable safety data and still opens the area', async () => {
     const { user } = setup()
     const [first] = await searchP1(user)
-    expect(screen.getAllByText('방범시설 자료 없음')).toHaveLength(1)
+    expect(screen.getAllByText(/방범시설 자료 없음$/)).toHaveLength(1)
     expect(within(first).queryByText(/^방범시설 /)).toBeNull()
     await user.click(first)
-    expect(screen.getAllByText('방범시설 자료 없음')).toHaveLength(1)
+    expect(screen.getAllByText(/방범시설 자료 없음$/)).toHaveLength(1)
     expect(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).toBeInTheDocument()
   })
 
