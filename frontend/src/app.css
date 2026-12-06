@@ -2512,8 +2512,9 @@ img.media {
 
 .detail-safety .safety-proxy { font-size: 13px; color: var(--muted); }
 .detail-metric-label { margin: 0; color: var(--muted); font-size: 12px; font-weight: 650; }
-.detail-quick .big4 { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 0; gap: 6px; border: 0; }
-.detail-quick .big4 dd { font-size: clamp(15px, 3.8vw, 22px); }
+.detail-quick .big4 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) repeat(2, minmax(0, 1fr)); margin: 0; padding: 0; gap: 6px; border: 0; }
+.detail-quick .big4 dd { font-size: clamp(14px, 3.8vw, 19px); }
+.detail-quick .big4 small { font-size: 12px; }
 
 .detail-jump {
   grid-column: 1 / -1;
