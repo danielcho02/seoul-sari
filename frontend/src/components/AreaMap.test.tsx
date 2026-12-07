@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Area } from '../api/types'
+import type { KakaoCustomOverlayOptions } from '../lib/kakao'
 import { NEUTRAL_FILL, SCORE_FILLS, scoreFill, scoreSteps } from '../lib/format'
 import AreaMap from './AreaMap'
 
@@ -19,6 +20,7 @@ interface FakePolygon {
 
 function fakeSdk() {
   const polygons: FakePolygon[] = []
+  const overlays: { options: KakaoCustomOverlayOptions; setMap: ReturnType<typeof vi.fn> }[] = []
   const sdk = {
     maps: {
       LatLng: function LatLng(lat: number, lng: number) {
@@ -26,6 +28,11 @@ function fakeSdk() {
       },
       Map: function KakaoMap() {
         return {}
+      },
+      CustomOverlay: function CustomOverlay(options: KakaoCustomOverlayOptions) {
+        const overlay = { options, setMap: vi.fn() }
+        overlays.push(overlay)
+        return overlay
       },
       Polygon: function Polygon(options: Record<string, unknown>) {
         const p: FakePolygon = {
@@ -44,7 +51,7 @@ function fakeSdk() {
       },
     },
   }
-  return { sdk, polygons }
+  return { sdk, polygons, overlays }
 }
 
 const square = (x: number) => [
@@ -79,6 +86,27 @@ afterEach(() => {
 })
 
 describe('AreaMap', () => {
+  it('removes only the previous facility overlays when switching dongs, closing or unmounting', async () => {
+    const { sdk, overlays } = fakeSdk()
+    kakao.load.mockResolvedValue(sdk)
+    const data = { adm_cd10: AREA.adm_cd10, cctv: [{ lat: 37.5, lng: 127 }], bell: [] }
+    const view = render(<AreaMap {...PROPS} selectedId={data.adm_cd10} facilities={{ status: 'ready', data }} />)
+    await waitFor(() => expect(overlays).toHaveLength(1))
+    expect(overlays[0].options.content).toHaveClass('facility-cctv')
+    expect(overlays[0].options.clickable).toBe(false)
+    expect(overlays[0].options.position).toEqual({ lat: 37.5, lng: 127 })
+    const next = { adm_cd10: '1162058500', cctv: null, bell: [{ lat: 37.51, lng: 127.01 }] }
+    view.rerender(<AreaMap {...PROPS} selectedId={next.adm_cd10} facilities={{ status: 'ready', data: next }} />)
+    expect(overlays[0].setMap).toHaveBeenCalledWith(null)
+    expect(overlays[1].options.content).toHaveClass('facility-bell')
+    view.rerender(<AreaMap {...PROPS} />)
+    expect(overlays[1].setMap).toHaveBeenCalledWith(null)
+    expect(screen.queryByRole('group', { name: '선택한 동 방범시설' })).not.toBeInTheDocument()
+    view.rerender(<AreaMap {...PROPS} selectedId={data.adm_cd10} facilities={{ status: 'ready', data }} />)
+    view.unmount()
+    expect(overlays[2].setMap).toHaveBeenCalledWith(null)
+  })
+
   it('draws our own SVG map and never loads the SDK without a key', async () => {
     kakao.key = ''
     render(<AreaMap {...PROPS} />)

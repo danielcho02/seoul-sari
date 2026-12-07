@@ -1,7 +1,7 @@
 import { PRESET_DESTINATIONS } from '../lib/form'
 import { inSeoul } from '../lib/seoul'
 import { FACTORS } from '../lib/weights'
-import { fromBuildingEnvelope, fromEnvelope } from './envelope'
+import { fromBuildingEnvelope, fromEnvelope, fromSafetyFacilitiesEnvelope } from './envelope'
 import { COMMUTES, DONGS, MOCK_META, UNREACHABLE, type DongFixture } from './fixtures'
 import { BAND_FACTOR, buildingsEnvelope, commuteScore, KNOWN_DONG_CODES, mockSafetyMeta, NEUTRAL_SCORE, weighted } from './mockBuildings'
 import type {
@@ -18,6 +18,8 @@ import type {
   LatLng,
   RecommendAreas,
   RecommendBuildings,
+  SafetyFacilitiesData,
+  SafetyFacilitiesResponse,
 } from './types'
 
 // S4 계약을 흉내 내는 목업 클라이언트. 실제 클라이언트(httpClient)와 같은 AreaClient이고, 어느 쪽을 쓸지는 config.ts가 고른다.
@@ -210,9 +212,25 @@ export async function countCandidates(req: AreaRequest, signal?: AbortSignal): P
   return res.meta.candidates
 }
 
+// 예시 지점은 동 경계 안에 임의로 배치했다. 이 좌표는 실제 시설 위치와 무관하다.
+const sampleFacilities: Record<string, Pick<SafetyFacilitiesData, 'cctv' | 'bell'> | undefined> = {
+  '1162059500': { cctv: [{ lat: 37.477, lng: 126.944 }], bell: [] },
+  '1162058500': { cctv: null, bell: [{ lat: 37.467, lng: 126.960 }] },
+  '1162057500': { cctv: [], bell: [] },
+}
+
+export function safetyFacilitiesNow(admCd10: string): SafetyFacilitiesResponse {
+  if (!KNOWN_DONG_CODES.has(admCd10)) return validationError('알 수 없는 행정동 코드입니다.', ['adm_cd10'])
+  return { success: true, data: { adm_cd10: admCd10, ...(sampleFacilities[admCd10] ?? { cctv: null, bell: null }) }, error: null, meta: null }
+}
+
 // 추천과 후보 수를 한 객체로 묶어 실제 클라이언트와 함께 바꿔 끼운다. 숫자는 지어낸 값이라 isSample이다.
 export const mockClient: AreaClient = {
   isSample: true,
+  getSafetyFacilities: (admCd10, signal) => delayed(MOCK_DELAY_MS, signal, () => {
+    const res = safetyFacilitiesNow(admCd10)
+    return fromSafetyFacilitiesEnvelope(statusOf(res), res, admCd10)
+  }),
   recommend: createMockRecommend(MOCK_DELAY_MS),
   countCandidates,
   recommendBuildings: createMockRecommendBuildings(MOCK_DELAY_MS),
