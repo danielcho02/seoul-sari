@@ -78,6 +78,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/dongs/{adm_cd10}/safety-facilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dong Safety Facilities
+         * @description 동 경계 안 승인 CCTV·안전비상벨. 자료가 확인된 종류의 빈 목록은 0개, NULL은 모름.
+         */
+        get: operations["dong_safety_facilities_v1_dongs__adm_cd10__safety_facilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -902,6 +922,37 @@ export interface components {
              */
             bell_count: number | null;
         };
+        /** SafetyFacilitiesData */
+        SafetyFacilitiesData: {
+            /**
+             * Adm Cd10
+             * @description 서울 행정동 코드 10자리(2026-07-01 기준)
+             */
+            adm_cd10: string;
+            /**
+             * Cctv
+             * @description 승인 CCTV 점. 빈 목록은 0개, null은 모름
+             */
+            cctv: components["schemas"]["Point"][] | null;
+            /**
+             * Bell
+             * @description 승인 안전비상벨 점. 일체형 설비 포함, null은 모름
+             */
+            bell: components["schemas"]["Point"][] | null;
+        };
+        /** SafetyFacilitiesEnvelope */
+        SafetyFacilitiesEnvelope: {
+            /**
+             * Success
+             * @constant
+             */
+            success: true;
+            data: components["schemas"]["SafetyFacilitiesData"];
+            /** Error */
+            error: null;
+            /** Meta */
+            meta: null;
+        };
         /** Sources */
         Sources: {
             /**
@@ -1101,6 +1152,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BuildingEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dong_safety_facilities_v1_dongs__adm_cd10__safety_facilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 서울 행정동 코드 10자리(2026-07-01 기준) */
+                adm_cd10: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyFacilitiesEnvelope"];
                 };
             };
             /** @description Request Entity Too Large */

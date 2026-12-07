@@ -539,3 +539,18 @@ class BuildingEnvelope(BaseModel):
     data: BuildingData
     error: None
     meta: BuildingMeta
+
+
+class SafetyFacilitiesData(BaseModel):
+    adm_cd10: AdmCd10
+    cctv: list[Point] | None = Field(description="승인 CCTV 점. 빈 목록은 0개, null은 모름")
+    bell: list[Point] | None = Field(
+        description="승인 안전비상벨 점. 일체형 설비 포함, null은 모름"
+    )
+
+
+class SafetyFacilitiesEnvelope(BaseModel):
+    success: Literal[True]
+    data: SafetyFacilitiesData
+    error: None
+    meta: None

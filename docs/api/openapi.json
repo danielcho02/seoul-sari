@@ -180,6 +180,79 @@
           }
         }
       }
+    },
+    "/v1/dongs/{adm_cd10}/safety-facilities": {
+      "get": {
+        "summary": "Dong Safety Facilities",
+        "description": "동 경계 안 승인 CCTV·안전비상벨. 자료가 확인된 종류의 빈 목록은 0개, NULL은 모름.",
+        "operationId": "dong_safety_facilities_v1_dongs__adm_cd10__safety_facilities_get",
+        "parameters": [
+          {
+            "name": "adm_cd10",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^11[0-9]{8}$",
+              "description": "서울 행정동 코드 10자리(2026-07-01 기준)",
+              "title": "Adm Cd10"
+            },
+            "description": "서울 행정동 코드 10자리(2026-07-01 기준)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyFacilitiesEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1936,6 +2009,81 @@
         ],
         "title": "Safety",
         "description": "S10b 표시용 방범시설 현황(CCTV·안전비상벨 개소 수로 만든 대리지표. 범죄 통계가 아니다)."
+      },
+      "SafetyFacilitiesData": {
+        "properties": {
+          "adm_cd10": {
+            "type": "string",
+            "pattern": "^11[0-9]{8}$",
+            "title": "Adm Cd10",
+            "description": "서울 행정동 코드 10자리(2026-07-01 기준)"
+          },
+          "cctv": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Point"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cctv",
+            "description": "승인 CCTV 점. 빈 목록은 0개, null은 모름"
+          },
+          "bell": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Point"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bell",
+            "description": "승인 안전비상벨 점. 일체형 설비 포함, null은 모름"
+          }
+        },
+        "type": "object",
+        "required": [
+          "adm_cd10",
+          "cctv",
+          "bell"
+        ],
+        "title": "SafetyFacilitiesData"
+      },
+      "SafetyFacilitiesEnvelope": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": true,
+            "title": "Success"
+          },
+          "data": {
+            "$ref": "#/components/schemas/SafetyFacilitiesData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          },
+          "meta": {
+            "type": "null",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "data",
+          "error",
+          "meta"
+        ],
+        "title": "SafetyFacilitiesEnvelope"
       },
       "Sources": {
         "properties": {

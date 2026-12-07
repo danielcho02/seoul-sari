@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { INITIAL_FORM, PRESET_DESTINATIONS, toBuildingRequest, toRequest } from '../lib/form'
-import { mockClient, recommendBuildingsNow, recommendNow, SEOUL_BBOX, VALIDATION_ERROR_FIXTURE } from './mockClient'
+import { mockClient, recommendBuildingsNow, recommendNow, safetyFacilitiesNow, SEOUL_BBOX, VALIDATION_ERROR_FIXTURE } from './mockClient'
 import specRaw from './openapi.snapshot.json?raw'
 import { ERROR_CODES, EXPECTED_SOURCES, FUNNEL_STEPS, LINE_IDS, SHORTAGE_REASONS, type AreaRequest, type AreaResponse, type BuildingRequest, type BuildingResponse } from './types'
 
@@ -319,5 +319,18 @@ describe('mock building responses against the S6b openapi snapshot', () => {
     const bodies = [...buildingRequests.map(([, req]) => recommendBuildingsNow(req)), sparseBuildings(buildingRequests[0][1])]
     const errors = bodies.flatMap((body) => check(body, buildingSchemaFor('200'), ctx))
     expect({ errors, missing: nullableSlots(schemas, 'BuildingEnvelope').filter((slot) => !ctx.nulls.has(slot)) }).toEqual({ errors: [], missing: [] })
+  })
+})
+
+
+describe('선택 동 방범시설 목업과 OpenAPI 계약', () => {
+  const codes = ['1162059500', '1162058500', '1162057500', '1162069500', '1100000000']
+  const path = '/v1/dongs/{adm_cd10}/safety-facilities'
+  const operation = (spec as { paths: Record<string, { get: { responses: typeof responses } }> }).paths[path].get
+
+  it.each(codes)('%s의 성공·오류 봉투가 명세와 일치한다', (code) => {
+    const body = safetyFacilitiesNow(code)
+    const schema = operation.responses[body.success ? '200' : '422'].content['application/json'].schema
+    expect(check(body, schema)).toEqual([])
   })
 })
