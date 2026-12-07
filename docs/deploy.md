@@ -1,4 +1,203 @@
-# 배포 (AWS Academy Learner Lab)
+# 배포
+
+## 현재 운영 환경: 서울 리전 (2026-12-07)
+
+기존 Learner Lab의 미국 리전에서 개인 AWS 계정의 서울 리전으로
+시연 환경을 이전했다. GIS건물통합정보는 현재 운영 데이터에서 제외한다.
+
+아래 서울 리전 절차를 우선 적용한다.
+이후의 기존 Learner Lab 절차와 명령은 과거 검증 기록 및 공통 운영
+절차 참고용이며, 이전 계정과 리전에 그대로 실행하지 않는다.
+
+### 운영 구성
+
+| 항목 | 설정 |
+|---|---|
+| 리전 | ap-northeast-2 |
+| 스택 | seoul-sari-kr |
+| API | HTTP API Gateway + Lambda |
+| DB | RDS PostgreSQL / PostGIS, db.t3.micro |
+| 프런트 | S3 정적 웹사이트 |
+| CloudFront | 비활성 |
+| 자동 수집 일정 | 전월세·R-ONE 모두 비활성 |
+| NAT Gateway | 사용하지 않음 |
+| 적재 Lambda 예약 동시성 | off |
+| R-ONE 승인 원천 | rone-a_2024_00160 |
+| Lambda 런타임 | Python 3.12 |
+
+### 계정 및 권한
+
+개인 AWS 계정에서는 Learner Lab의 LabRole 대신 SAM이 생성하는
+Lambda 실행 역할을 사용한다.
+
+운영 계정에는 배포 관리용 IAM 사용자·그룹·정책과
+SeoulSariLambdaBoundary 권한 경계가 사전에 구성되어 있어야 한다.
+
+현재 운영 계정의 권한 구성:
+
+- SeoulSariDeveloperIAM
+- SeoulSariDeveloperInfra
+- SeoulSariDeveloperStorage
+- SeoulSariLambdaBoundary
+
+실제 배포 권한은 계정 관리자가 부여한다.
+AWS 인증 정보와 DB 비밀번호는 저장소에 포함하지 않는다.
+별도 계정에서 IAM 정책부터 새로 구성하는 절차는 추가 검증이 필요하다.
+
+모든 AWS 명령은 사용할 프로필, 계정 및 리전을 확인한 뒤 실행한다.
+
+### 통근 운영 파일 복구
+
+운영 데이터 버킷에서 다음 경로의 스냅샷을 복구한다.
+
+```
+derived/revisions/d1c32dc81b54e3a77a6df1a1e5eb3fa09926aab6dedc55c69bd199f92291421d/commute-v1/2026-12-07/
+```
+
+운영 파일 SHA-256:
+
+- commute_graph_v1.json: d485e9b800a7980c724e80f4dacb67055db7cb938405fd1558864572f70dc3ef
+- dong_station_walk_v1.json: d1c32dc81b54e3a77a6df1a1e5eb3fa09926aab6dedc55c69bd199f92291421d
+
+2026-12-01 최초 통근 스냅샷에는 대표점 보정 전 도보 파일이 있다.
+운영 복구에는 위의 최신 리비전을 사용한다.
+
+### Windows Docker 기반 SAM 빌드
+
+Docker Desktop을 실행한 상태에서 저장소 루트에서 수행한다.
+
+```powershell
+python infra/prepare_lambda_source.py
+if ($LASTEXITCODE -ne 0) { throw "Lambda preparation failed" }
+
+Push-Location infra
+sam build --template-file template.yaml --no-cached --use-container
+if ($LASTEXITCODE -ne 0) { throw "SAM build failed" }
+Pop-Location
+```
+
+Python 3.11만 PATH에 있는 Windows 환경에서 일반 SAM 빌드는
+PythonPipBuilder Validation 오류로 실패할 수 있다.
+Docker 기반 Python 3.12 환경에서 전체 빌드에 성공했다.
+
+### 운영 스택 갱신
+
+배포 대상 계정과 ap-northeast-2/seoul-sari-kr 스택을 확인한다.
+기존 DB 비밀번호와 API 키는 의도하지 않게 변경하지 않는다.
+
+SAM 변경 세트에서 기존 RDS, VPC, 데이터 버킷의 교체 여부를 확인한다.
+새로운 유료 상시 인프라는 별도 승인 없이 생성하지 않는다.
+
+안전 승인본 설정:
+
+```
+ApprovedSafetyReleaseSha256=cf1091064f1dad3912ca57af91e4979c30e7252feb4c9ae4c6cd042f49118073
+```
+
+기존 마이그레이션 순서와 파일 해시를 유지한다.
+
+이번 통합 배포에서는 권한 마이그레이션을
+202612071950_safety_release_read.sql로 정렬한 뒤 적용했다.
+기존 202612051930_rent_model_release.sql보다 뒤에 위치한다.
+
+이전 이름의 권한 마이그레이션을 이미 적용한 환경에서는
+마이그레이션 이력을 임의로 변경하지 말고 별도로 전환 방안을 검토한다.
+
+배포 후 MigrateFunction을 호출하고 FunctionError가 없는지 확인한다.
+권한 적용과 /health, /health/db 검증이 완료된 뒤 데이터를 발행한다.
+새 배포에서는 가능하면 아래 기존 스택 절차처럼 마이그레이션을
+API 전환보다 먼저 적용한다.
+
+### 운영 데이터 발행 및 복구 순서
+
+1. 행정동 및 법정동 매핑
+2. 전월세 계약 원본, 전환율, 생활시설 및 버스정류소
+3. 시세 통계와 동 접근성 점수
+4. GIS 제외 건물 발행본
+5. 예상 월세 모델 발행본
+6. 안전시설 원천과 승인본
+7. 추천 API 및 프런트 검증
+
+주요 운영 발행본:
+
+| 대상 | S3 경로 |
+|---|---|
+| 건물 | derived/building-v1/2026-12-07 |
+| 월세 모델 | derived/rent-model/2026-12-05 |
+| CCTV | raw/safety-cctv/2026-12-01 |
+| 안전비상벨 | raw/safety-bell/2026-12-01 |
+| 안전 승인본 | raw/safety-release/2026-12-07 |
+
+건물 발행본 SHA-256:
+fbeb9bc6087961253aeedcdea32829defdf118a48e18ab8a893a69b27300f7cb
+
+월세 모델 발행본 SHA-256:
+ecc1bf51e0f22ffa5057134739c27b1a58395bc103e8724c1d2a595259b90d4a
+
+건물·모델 발행에는 기존 LoadFunction의 IAM 직접 호출 경로를
+사용한다. 건물 적재의 동 점수 수치 오차 허용은 검증용 참조 파일과
+기존 허용 조건이 충족될 때만 사용한다.
+
+안전 승인본은 manifest와 참조 파일 전체를 보관한다.
+모든 원본 파일을 먼저 업로드하고 manifest를 마지막에 발행한다.
+
+### 2026-12-07 통합 검증 결과
+
+- 전월세 계약 858,942건, 계약월별 로컬/AWS 대조 26/26 일치.
+- 건물 11,066건, 아파트 좌표 1,859/3,130건(59.39%).
+- 예상 월세 모델 예측 61,870행.
+- CCTV 32,683개, 안전비상벨 21,065개, 동별 안전 점수 427행.
+- P1~P3 반환 건물 112/112건 학습 모델 적용.
+- 동별 안전시설 표본 10/10, 건물 기준 표본 1/1 일치.
+- 행정동 경계 내 지도 시설 개소 수 DB/API 일치.
+- 지역 추천 p95 279.64ms, 건물 추천 p95 296.82ms.
+- 성능 측정은 API별 50회, 동시 요청 1개, 안전 가중치 100,
+  워밍업 제외이며 건물 좌표 기준 집계 성능은 별도 미측정.
+- 백엔드 pytest 1,522 passed, 2 skipped.
+- Ruff, Ruff Format, CI 범위 Pyright 통과.
+- 프런트 전체 테스트 최초 실패 1건, 해당 파일 재검증 통과.
+- SAM 빌드·배포 및 프런트 빌드 성공.
+
+GIS 제외에 따른 좌표 매칭률 감소는 팀원 동의를 받았다.
+다만 기존 실제 건물 기준 50m 이내 95/100 정확도 기준은 미확정이다.
+좌표가 없는 건물은 동 기준 정보를 제공한다.
+
+안전시설은 범죄 발생 통계가 아닌 방범시설 분포 대리지표다.
+원천 간 일치 검증과 실제 시설 위치의 독립 검증은 구분한다.
+
+### 데이터 공유 및 재구축 검증
+
+최종 공유본은 팀 비공개 공유 폴더에 전달한다.
+
+- 스냅샷 21개 및 별도 예상 월세 모델 발행본
+- 개별 스냅샷 파일 4,833개 SHA-256 검증 통과
+- 별도 로컬 DB에 전체 덤프 복원 성공
+- 23개 테이블 행 수 및 주요 메타데이터 일치
+- load_unit 43개, schema_migrations 18개
+
+공유 ZIP에 보관된 초기 통근 스냅샷과 최상위 운영 JSON의
+버전 차이에 주의한다. 실제 운영 복구에는 최신 S3 리비전을 사용한다.
+
+서울 리전에서 신규 AWS 환경 구축 및 실데이터 적재를 수행했다.
+최종 통합본에 대한 두 번째 신규 AWS 스택 구축과 S3 원본만을
+이용한 전체 재적재 리허설은 별도로 수행하지 않았다.
+
+#97의 수락 범위를 기존 AWS 구축 증거와 독립 DB 복원 검증으로
+대체할지는 팀 합의가 필요하다.
+
+### 비용 관리
+
+시연에 사용하지 않는 동안 RDS를 정지한다.
+RDS 정지 중에는 DB 기반 추천 API를 사용할 수 없다.
+자동 수집 일정은 검증 및 승인 전까지 활성화하지 않는다.
+
+기존 미국 리전 Learner Lab의 정리와 현재 서울 리전 운영 계정의
+관리를 구분한다. 서로 다른 계정의 자원을 삭제하지 않도록 확인한다.
+
+---
+
+## 기존 Learner Lab 및 공통 배포 절차 (참고)
+
 
 CI는 배포하지 않는다. Learner Lab 자격 증명이 세션마다 바뀌기 때문이다. 아래 순서를 로컬에서 실행한다. 목표: 처음 하는 팀원이 30분 안에 끝낸다.
 
