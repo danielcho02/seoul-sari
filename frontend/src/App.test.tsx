@@ -131,6 +131,7 @@ describe('shell and input screen', () => {
     expect(within(guide).getByRole('link', { name: '도로명주소 건물DB (새 탭에서 열림)' })).toBeInTheDocument()
     expect(guide).not.toHaveTextContent('GIS건물통합정보')
     expect(guide).toHaveTextContent('안심 · 방범시설')
+    expect(guide).toHaveTextContent(/대리지표.*시설 5곳.*독립 자료와의 좌표 대조가 아직 끝나지 않았습니다/)
     // 이미 16:10인 원본은 자르지 않는다(R1-15).
     expect(guide).toHaveTextContent('필요하면 16:10으로 자르고 WebP로 바꿨습니다')
     // 상세 사진은 그 동의 사진이다(구 사진으로 대신하지 않는다). 목록 대신 출처 페이지 링크.
