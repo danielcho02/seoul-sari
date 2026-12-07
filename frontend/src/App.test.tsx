@@ -128,7 +128,8 @@ describe('shell and input screen', () => {
     expect(guide).toHaveTextContent('공공누리 제1유형')
     expect(guide).toHaveTextContent('서울 열린데이터광장 전월세가 정보')
     expect(guide).toHaveTextContent('아파트 좌표 출처')
-    expect(within(guide).getByRole('link', { name: 'GIS건물통합정보 (새 탭에서 열림)' })).toBeInTheDocument()
+    expect(within(guide).getByRole('link', { name: '도로명주소 건물DB (새 탭에서 열림)' })).toBeInTheDocument()
+    expect(guide).not.toHaveTextContent('GIS건물통합정보')
     expect(guide).toHaveTextContent('안심 · 방범시설')
     // 이미 16:10인 원본은 자르지 않는다(R1-15).
     expect(guide).toHaveTextContent('필요하면 16:10으로 자르고 WebP로 바꿨습니다')
