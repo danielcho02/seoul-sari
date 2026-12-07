@@ -88,11 +88,15 @@ Docker 기반 Python 3.12 환경에서 전체 빌드에 성공했다.
 SAM 변경 세트에서 기존 RDS, VPC, 데이터 버킷의 교체 여부를 확인한다.
 새로운 유료 상시 인프라는 별도 승인 없이 생성하지 않는다.
 
-안전 승인본 설정:
+12월 7일 적재 당시 사용한 manifest SHA-256은
+`cf1091064f1dad3912ca57af91e4979c30e7252feb4c9ae4c6cd042f49118073`이다.
+`ApprovedSafetyReleaseSha256`은 적재 Lambda의 발행 권한을 제어한다.
 
-```
-ApprovedSafetyReleaseSha256=cf1091064f1dad3912ca57af91e4979c30e7252feb4c9ae4c6cd042f49118073
-```
+#88 독립 좌표 검증을 보류한 시연에서는 `PublicSafetyReleaseSha256`을 빈 값으로 배포한다.
+API는 이미 적재된 자료도 공개하지 않는다. 지역·건물 추천에서 안심 중요도만 100으로 요청하면
+`fallback_unavailable`과 기본 순위를, 시설 지도에서는 CCTV와 비상벨이 모두 `null`인 응답을 확인한다.
+팀이 공개를 승인한 뒤에만 이 파라미터에 승인한 최신 manifest의 SHA-256을 지정한다.
+최신 발행본이나 두 원천 지문이 바뀌면 다시 결측으로 응답한다.
 
 기존 마이그레이션 순서와 파일 해시를 유지한다.
 

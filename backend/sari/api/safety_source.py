@@ -1,5 +1,6 @@
 """S10b 순위용 원점수와 표시용 방범시설 구간·개소 수를 함께 조회한다."""
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, cast
@@ -29,8 +30,14 @@ WITH latest_release AS (
     FROM latest_release r
     JOIN load_unit c ON c.source='safety-cctv' AND c.unit='cctv'
     JOIN load_unit b ON b.source='safety-bell' AND b.unit='bell'
+    WHERE r.manifest_sha256 = %s
 )
 """)
+
+
+def public_safety_digest() -> str | None:
+    """시연·운영 화면에 공개 승인된 manifest. 미설정 시 저장된 모든 발행본을 숨긴다."""
+    return os.environ.get("SARI_PUBLIC_SAFETY_RELEASE_SHA256") or None
 
 
 @dataclass(frozen=True)
@@ -60,7 +67,7 @@ class SafetySource:
             FROM dong_safety_score
             WHERE inputs_version=(SELECT version FROM published) AND adm_cd10 = ANY(%s::char(10)[])
             """),
-            (list(codes),),
+            (public_safety_digest(), list(codes)),
         )
         return {
             code: SafetyValue(score, cast(SafetyBand | None, safety_band(score)), cctv, bell)
@@ -79,7 +86,8 @@ class SafetySource:
             SELECT d.adm_cd10, d.sgg_cd5, s.facility_counts
             FROM adm_dong d LEFT JOIN dong_safety_score s
                 ON s.adm_cd10=d.adm_cd10 AND s.inputs_version=(SELECT version FROM published)
-            """)
+            """),
+            (public_safety_digest(),),
         ).fetchall()
         # 건물 백분위에는 같은 발행본의 전체 동 분포가 필요하다.
         if not rows or any(counts is None for _, _, counts in rows):

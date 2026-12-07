@@ -78,7 +78,8 @@ def approved_version(seeded_dsn):
 
 
 @pytest.fixture
-def stored_dong_safety(seeded_dsn, approved_version):
+def stored_dong_safety(seeded_dsn, approved_version, monkeypatch):
+    monkeypatch.setenv("SARI_PUBLIC_SAFETY_RELEASE_SHA256", "a" * 64)
     scores = [
         (bx.CHEONGRYONG, 0.0, Jsonb({"cctv": 0, "bell": None})),
         (bx.NAKSEONGDAE, None, Jsonb({"cctv": None, "bell": 0})),
@@ -202,6 +203,17 @@ def _buildings(api, weights, **kw) -> dict:
     res = api.post(BUILDINGS_URL, json=payload)
     assert res.status_code == 200
     return res.json()
+
+
+@pytest.mark.parametrize("recommend", [_areas, _buildings])
+def test_safety_only_keeps_default_ranking_while_publication_is_on_hold(
+    api, stored_dong_safety, monkeypatch, recommend
+):
+    monkeypatch.delenv("SARI_PUBLIC_SAFETY_RELEASE_SHA256")
+    default = recommend(api, DEFAULT_WEIGHTS)
+    safety_only = recommend(api, {**ZERO, "safety": 100})
+    assert safety_only["meta"]["safety_ranking"] == "fallback_unavailable"
+    assert dumps(strip_new_keys(safety_only)) == dumps(strip_new_keys(default))
 
 
 def _building_fake(null_dong=None) -> FakeSafety:
@@ -356,6 +368,7 @@ def test_buildings_omitted_or_zero_safety_weight_ignores_known_values(api):
 
 
 def test_building_radius_reads_published_facilities(api, seeded_dsn, approved_version, monkeypatch):
+    monkeypatch.setenv("SARI_PUBLIC_SAFETY_RELEASE_SHA256", "a" * 64)
     with psycopg.connect(seeded_dsn) as conn:
         conn.execute(
             """
