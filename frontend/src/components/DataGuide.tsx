@@ -1,5 +1,5 @@
 import type { AreaMeta } from '../api/types'
-import { SAFETY_PROXY_NOTE } from '../lib/safety'
+import { FACILITY_COORDINATE_NOTE, SAFETY_PROXY_NOTE } from '../lib/safety'
 import { CREDITS_PAGE } from '../media/media'
 import ApartmentCoordinateSources from './ApartmentCoordinateSources'
 
@@ -57,7 +57,7 @@ export default function DataGuide({ meta, isSample }: { meta: AreaMeta | null; i
           추천 카드와 상세의 개소 수는 기준 위치에서 600m 안의 시설을 세므로 이웃 동의 시설도 포함됩니다.
           지도에는 선택한 행정동 경계 안의 시설 위치와 개소 수를 표시합니다.
           실데이터 출처는 행정안전부 CCTV·안전비상벨 정보(이용허락범위 제한 없음)입니다.
-          {isSample && ' 예시 지도의 시설 위치는 시연용 가상 자료입니다.'}
+          {isSample ? ' 예시 지도의 시설 위치는 시연용 가상 자료입니다.' : ' ' + FACILITY_COORDINATE_NOTE}
         </dd>
       </div>
       <div>

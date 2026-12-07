@@ -1,5 +1,5 @@
 import type { FacilitiesState } from '../hooks/useSafetyFacilities'
-import { FACILITY_KINDS } from '../lib/safety'
+import { FACILITY_COORDINATE_NOTE, FACILITY_KINDS } from '../lib/safety'
 
 const LABELS = { cctv: 'CCTV', bell: '안전비상벨' }
 
@@ -22,6 +22,7 @@ export default function FacilityLegend({ state, isSample }: { state?: Facilities
         </ul>
       ) : <span>{state.status === 'loading' ? '방범시설 위치를 불러오는 중…' : '방범시설 위치를 불러오지 못했어요.'}</span>}
       <span>시설 분포 대리지표 · {isSample ? '예시 자료' : '출처 행정안전부'}</span>
+      {!isSample && <span>{FACILITY_COORDINATE_NOTE}</span>}
     </div>
   )
 }
