@@ -8,7 +8,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 from mangum import Mangum
 
-from sari.api import areas, buildings
+from sari.api import areas, buildings, safety_facilities
 from sari.api.errors import register_error_handlers
 from sari.db.env import database_url
 from sari.db.rows import fetch_one
@@ -57,6 +57,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(areas.router)
     app.include_router(buildings.router)
+    app.include_router(safety_facilities.router)
     return app
 
 

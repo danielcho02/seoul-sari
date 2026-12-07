@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
+import psycopg
 from fastapi import APIRouter, Depends
 
 from sari.api.areas import CommuteData, CommuteDep, CommuteStore, build_sources, round_or_none
@@ -286,14 +287,14 @@ def _log_stale(rows: Mapping[str, Sequence[BuildingRow]]) -> None:
 
 
 def _with_safety(
-    candidates: Sequence[Candidate], source: SafetySource
+    candidates: Sequence[Candidate],
+    by_building: Mapping[str, SafetyValue],
+    by_dong: Mapping[str, SafetyValue],
 ) -> tuple[list[Candidate], dict[tuple[str, str], SafetyValue]]:
     """후보마다 안심 값을 붙인다. 좌표가 저장된 건물은 건물 값, 나머지는 그 동의 동 값이다.
 
     같은 건물이 여러 동에 나오면 (건물 키, 동)마다 따로 붙는다(동별로 다른 동 값을 각각 센다).
     """
-    by_dong = source.dongs(sorted({c.row.adm_cd10 for c in candidates}))
-    by_building = source.buildings([c.row.key for c in candidates if c.row.point is not None])
     values = {
         (c.row.key, c.row.adm_cd10): (
             by_building.get(c.row.key, UNKNOWN)
@@ -310,13 +311,12 @@ def _rank_per_dong(
     req: BuildingRequest,
     candidates: Sequence[Candidate],
     rate_pct: float | None,
-    source: SafetySource,
+    values: Mapping[tuple[str, str], SafetyValue],
     commute: CommuteData,
     dongs: Mapping[str, DongRow],
     predictions: RentPredictions | None,
 ) -> tuple[dict[str, list[Building]], SafetyRanking | None]:
-    """안심 값을 붙여 모든 대상 동의 후보 전체로 순위·상태를 판정한 뒤, 동마다 limit개만 자른다."""
-    candidates, values = _with_safety(candidates, source)
+    """안심 값이 붙은 전체 후보로 순위·상태를 판정한 뒤, 동마다 limit개만 자른다."""
     weights, safety_weight, state = plan_ranking(req.weights, [c.safety_score for c in candidates])
     per_dong: dict[str, list[Building]] = {code: [] for code in req.adm_cd10s}
     for r in rank_buildings(candidates, weights, rate_pct, safety_weight):
@@ -343,6 +343,7 @@ def _recommend(
     mask = type_mask(types or [HOUSING_TYPES[t] for t in req.housing_types])
     codes = req.adm_cd10s
     with connect_read_only() as conn:
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         missing = unknown_dongs(conn, codes)
         if missing:
             raise validation_error([f"adm_cd10s.{i}" for i in missing])
@@ -370,28 +371,36 @@ def _recommend(
                 commute.graph_sha256,
             )
 
-    _log_stale(rows)
-    no_walk = [c for c in codes if c not in commute.dongs]
-    if no_walk:  # S4와 같은 경고(그래프·대표점 재빌드 필요). 그 동의 동 기준 건물은 빠진다
-        logger.warning("통근 데이터에 없는 행정동 %d개", len(no_walk))
-    walks: dict[str, DongWalk] = {c: commute.dongs[c] for c in codes if c in commute.dongs}
-    walks.update({r.key: r.walk for rs in rows.values() for r in rs if r.walk is not None})
-    # 결과 dongs에는 동 코드와 건물 키가 함께 들어 있다(형식이 달라 겹치지 않는다).
-    batch = commute_minutes(commute.graph, dest.lat, dest.lng, walks)
-    by_point = batch.dongs
-
-    filters = Filters(
-        req.budget.max_deposit, req.budget.max_rent, req.min_build_year, req.max_commute_min
-    )
-    funnels: dict[str, FunnelCounts] = {}
-    candidates: list[Candidate] = []
-    for code in codes:
-        passed, funnels[code] = run_funnel(
-            rows.get(code, []), by_point, by_point.get(code), dongs[code].scores, filters
+        dong_safety = safety.dongs(
+            conn, [code for code, items in rows.items() if any(row.point is None for row in items)]
         )
-        candidates += passed
+        _log_stale(rows)
+        no_walk = [c for c in codes if c not in commute.dongs]
+        if no_walk:  # S4와 같은 경고(그래프·대표점 재빌드 필요). 그 동의 동 기준 건물은 빠진다
+            logger.warning("통근 데이터에 없는 행정동 %d개", len(no_walk))
+        walks: dict[str, DongWalk] = {c: commute.dongs[c] for c in codes if c in commute.dongs}
+        walks.update({r.key: r.walk for rs in rows.values() for r in rs if r.walk is not None})
+        # 결과 dongs에는 동 코드와 건물 키가 함께 들어 있다(형식이 달라 겹치지 않는다).
+        batch = commute_minutes(commute.graph, dest.lat, dest.lng, walks)
+        by_point = batch.dongs
+
+        filters = Filters(
+            req.budget.max_deposit, req.budget.max_rent, req.min_build_year, req.max_commute_min
+        )
+        funnels: dict[str, FunnelCounts] = {}
+        candidates: list[Candidate] = []
+        for code in codes:
+            passed, funnels[code] = run_funnel(
+                rows.get(code, []), by_point, by_point.get(code), dongs[code].scores, filters
+            )
+            candidates += passed
+        building_points = {
+            c.row.key: (c.row.adm_cd10, *c.row.point) for c in candidates if c.row.point is not None
+        }
+        by_building = safety.buildings(conn, building_points)
+    candidates, safety_values = _with_safety(candidates, by_building, dong_safety)
     per_dong, safety_ranking = _rank_per_dong(
-        req, candidates, src.rate_pct, safety, commute, dongs, predictions
+        req, candidates, src.rate_pct, safety_values, commute, dongs, predictions
     )
     out = [_dong(dongs[c], funnels[c], per_dong[c], batch.dongs.get(c), bool(types)) for c in codes]
     returned = [b for d in out for b in d.buildings]

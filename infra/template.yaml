@@ -3,10 +3,6 @@ Transform: AWS::Serverless-2016-10-31
 Description: seoul-sari — API(HTTP API + Lambda), 정적 사이트(S3·CloudFront), VPC·RDS PostGIS, 수집·적재(S3 → Lambda → RDS)
 
 Parameters:
-  LabRoleName:
-    Type: String
-    Default: LabRole
-    Description: Learner Lab은 IAM 역할을 만들 수 없으므로 모든 함수에 이 역할을 지정한다.
   EnableCloudFront:
     Type: String
     AllowedValues: ["true", "false"]
@@ -70,7 +66,12 @@ Parameters:
     Type: String
     Default: ""
     AllowedPattern: "^$|^[0-9a-f]{64}$"
-    Description: 독립 좌표 검증과 팀 승인을 마친 안전시설 발행 manifest의 SHA-256. 비우면 발행하지 않는다.
+    Description: 해당 환경에 팀이 적재를 승인한 안전시설 manifest의 SHA-256. 비우면 발행하지 않는다.
+  PublicSafetyReleaseSha256:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[0-9a-f]{64}$"
+    Description: 지역·건물 추천과 시설 지도에 공개할 최신 manifest의 SHA-256. 기본값은 비공개다.
   AllowRepPointChanges:
     Type: String
     AllowedValues: ["true", "false"]
@@ -141,6 +142,7 @@ Globals:
     Architectures: [x86_64]
     MemorySize: 512
     Timeout: 15
+    PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/SeoulSariLambdaBoundary
 
 Resources:
   HttpApi:
@@ -166,6 +168,9 @@ Resources:
         "POST /v1/recommendations/buildings":
           ThrottlingBurstLimit: 4
           ThrottlingRateLimit: 2
+        "GET /v1/dongs/{adm_cd10}/safety-facilities":
+          ThrottlingBurstLimit: 4
+          ThrottlingRateLimit: 2
         "GET /health/db":
           ThrottlingBurstLimit: 2
           ThrottlingRateLimit: 1
@@ -189,7 +194,6 @@ Resources:
     Properties:
       CodeUri: .lambda-src/api
       Handler: sari.api.main.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       VpcConfig:
         SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
         SecurityGroupIds: [!Ref LambdaSecurityGroup]
@@ -200,6 +204,7 @@ Resources:
           PGDATABASE: sari
           PGUSER: sari_api
           PGPASSWORD: !Ref ApiDbPassword
+          SARI_PUBLIC_SAFETY_RELEASE_SHA256: !Ref PublicSafetyReleaseSha256
           PGSSLMODE: require
           SARI_COMMUTE_GRAPH: /var/task/data/derived/commute_graph_v1.json
           SARI_DONG_WALK: /var/task/data/derived/dong_station_walk_v1.json
@@ -221,6 +226,12 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /v1/recommendations/buildings
             Method: POST
+        SafetyFacilities:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/dongs/{adm_cd10}/safety-facilities
+            Method: GET
         Health:
           Type: HttpApi
           Properties:
@@ -241,7 +252,6 @@ Resources:
       CodeUri: .lambda-src/common
       Handler: sari.db.migrate.handler
       Timeout: 120
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       VpcConfig:
         SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
         SecurityGroupIds: [!Ref LambdaSecurityGroup]
@@ -325,7 +335,21 @@ Resources:
     Properties:
       CodeUri: .lambda-src/api
       Handler: sari.jobs.load_handler.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub
+                - "arn:aws:s3:::${Name}/*"
+                - Name: !If
+                    - CreateDataBucket
+                    - !Sub "${AWS::StackName}-data-${AWS::AccountId}"
+                    - !Ref ExistingDataBucket
+            - Effect: Allow
+              Action:
+                - sqs:SendMessage
+              Resource: !GetAtt LoadDlq.Arn
       MemorySize: !Ref LoaderMemorySize
       Timeout: 900
       EphemeralStorage:
@@ -377,7 +401,18 @@ Resources:
     Properties:
       CodeUri: .lambda-src/common
       Handler: sari.jobs.collect_handler.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub
+                - "arn:aws:s3:::${Name}/raw/*"
+                - Name: !If
+                    - CreateDataBucket
+                    - !Sub "${AWS::StackName}-data-${AWS::AccountId}"
+                    - !Ref ExistingDataBucket
       MemorySize: !Ref CollectorMemorySize
       Timeout: 900
       EphemeralStorage:
@@ -573,7 +608,6 @@ Resources:
     Condition: UseEnvCheck
     Properties:
       Handler: index.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       InlineCode: |
         import urllib.error
         import urllib.parse
