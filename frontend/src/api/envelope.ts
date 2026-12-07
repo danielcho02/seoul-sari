@@ -1,4 +1,4 @@
-import { ERROR_CODES, FUNNEL_STEPS, SHORTAGE_REASONS, type ApiError, type AreaResponse, type AreaResult, type BuildingResponse, type BuildingResult, type ErrorBody, type ErrorCode, type FailedResult } from './types'
+import { ERROR_CODES, FUNNEL_STEPS, SHORTAGE_REASONS, type ApiError, type AreaResponse, type AreaResult, type BuildingResponse, type BuildingResult, type ErrorBody, type ErrorCode, type FailedResult, type SafetyFacilitiesData, type SafetyFacilitiesResult } from './types'
 
 type AreaEnvelope = Extract<AreaResponse, { success: true }>
 type BuildingEnvelope = Extract<BuildingResponse, { success: true }>
@@ -115,4 +115,17 @@ export function fromEnvelope(status: number, body: unknown): AreaResult {
 export function fromBuildingEnvelope(status: number, body: unknown): BuildingResult {
   const res = readEnvelope<BuildingEnvelope>(status, body, isBuildingSuccess)
   return res.ok ? { ok: true, dongs: res.body.data.dongs, meta: res.body.meta } : res
+}
+
+const isFacilityList = (value: unknown) => value === null || (Array.isArray(value) && value.every((point) =>
+  isObject(point) && typeof point.lat === 'number' && Math.abs(point.lat) <= 90 &&
+  typeof point.lng === 'number' && Math.abs(point.lng) <= 180,
+))
+
+export function fromSafetyFacilitiesEnvelope(status: number, body: unknown, admCd10: string): SafetyFacilitiesResult {
+  const res = readEnvelope<{ data: SafetyFacilitiesData }>(status, body, (envelope) =>
+    envelope.error === null && envelope.meta === null && isObject(envelope.data) &&
+    envelope.data.adm_cd10 === admCd10 && isFacilityList(envelope.data.cctv) && isFacilityList(envelope.data.bell),
+  )
+  return res.ok ? { ok: true, data: res.body.data } : res
 }

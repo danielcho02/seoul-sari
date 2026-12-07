@@ -118,8 +118,8 @@ SELECT p.point_id, p.gu_code,
 FROM points p
 CROSS JOIN LATERAL (
     SELECT
-        count(*) FILTER (WHERE f.kind = 'cctv') AS cctv_count,
-        count(*) FILTER (WHERE f.kind = 'bell') AS bell_count
+        count(*) FILTER (WHERE f.source = 'safety-cctv' AND f.kind = 'cctv') AS cctv_count,
+        count(*) FILTER (WHERE f.source = 'safety-bell' AND f.kind = 'bell') AS bell_count
     FROM safety_facility f
     WHERE ST_DWithin(
         f.geom::geography,
