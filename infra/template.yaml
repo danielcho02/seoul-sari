@@ -3,10 +3,6 @@ Transform: AWS::Serverless-2016-10-31
 Description: seoul-sari — API(HTTP API + Lambda), 정적 사이트(S3·CloudFront), VPC·RDS PostGIS, 수집·적재(S3 → Lambda → RDS)
 
 Parameters:
-  LabRoleName:
-    Type: String
-    Default: LabRole
-    Description: Learner Lab은 IAM 역할을 만들 수 없으므로 모든 함수에 이 역할을 지정한다.
   EnableCloudFront:
     Type: String
     AllowedValues: ["true", "false"]
@@ -141,6 +137,7 @@ Globals:
     Architectures: [x86_64]
     MemorySize: 512
     Timeout: 15
+    PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/SeoulSariLambdaBoundary
 
 Resources:
   HttpApi:
@@ -189,7 +186,6 @@ Resources:
     Properties:
       CodeUri: .lambda-src/api
       Handler: sari.api.main.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       VpcConfig:
         SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
         SecurityGroupIds: [!Ref LambdaSecurityGroup]
@@ -241,7 +237,6 @@ Resources:
       CodeUri: .lambda-src/common
       Handler: sari.db.migrate.handler
       Timeout: 120
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       VpcConfig:
         SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
         SecurityGroupIds: [!Ref LambdaSecurityGroup]
@@ -325,7 +320,21 @@ Resources:
     Properties:
       CodeUri: .lambda-src/api
       Handler: sari.jobs.load_handler.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub
+                - "arn:aws:s3:::${Name}/*"
+                - Name: !If
+                    - CreateDataBucket
+                    - !Sub "${AWS::StackName}-data-${AWS::AccountId}"
+                    - !Ref ExistingDataBucket
+            - Effect: Allow
+              Action:
+                - sqs:SendMessage
+              Resource: !GetAtt LoadDlq.Arn
       MemorySize: !Ref LoaderMemorySize
       Timeout: 900
       EphemeralStorage:
@@ -377,7 +386,18 @@ Resources:
     Properties:
       CodeUri: .lambda-src/common
       Handler: sari.jobs.collect_handler.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub
+                - "arn:aws:s3:::${Name}/raw/*"
+                - Name: !If
+                    - CreateDataBucket
+                    - !Sub "${AWS::StackName}-data-${AWS::AccountId}"
+                    - !Ref ExistingDataBucket
       MemorySize: !Ref CollectorMemorySize
       Timeout: 900
       EphemeralStorage:
@@ -573,7 +593,6 @@ Resources:
     Condition: UseEnvCheck
     Properties:
       Handler: index.handler
-      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}
       InlineCode: |
         import urllib.error
         import urllib.parse
