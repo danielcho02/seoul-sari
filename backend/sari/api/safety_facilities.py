@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from psycopg import sql
 
 from sari.api.errors import validation_error
-from sari.api.safety_source import PUBLISHED_SAFETY
+from sari.api.safety_source import PUBLISHED_SAFETY, public_safety_digest
 from sari.api.schemas import (
     AdmCd10,
     ErrorEnvelope,
@@ -49,7 +49,7 @@ _ERRORS: dict[int | str, dict] = {s: {"model": ErrorEnvelope} for s in (413, 422
 def dong_safety_facilities(adm_cd10: AdmCd10) -> SafetyFacilitiesEnvelope:
     """동 경계 안 승인 CCTV·안전비상벨. 자료가 확인된 종류의 빈 목록은 0개, NULL은 모름."""
     with connect_read_only() as conn:
-        rows = conn.execute(_FACILITIES, (adm_cd10,)).fetchall()
+        rows = conn.execute(_FACILITIES, (public_safety_digest(), adm_cd10)).fetchall()
     if not rows:
         raise validation_error(["adm_cd10"])
     known_cctv, known_bell = rows[0][:2]

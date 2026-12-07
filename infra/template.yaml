@@ -67,6 +67,11 @@ Parameters:
     Default: ""
     AllowedPattern: "^$|^[0-9a-f]{64}$"
     Description: 독립 좌표 검증과 팀 승인을 마친 안전시설 발행 manifest의 SHA-256. 비우면 발행하지 않는다.
+  PublicSafetyReleaseSha256:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[0-9a-f]{64}$"
+    Description: 지역·건물 추천과 시설 지도에 공개 승인된 최신 manifest의 SHA-256. 시연 보류 시 비워 둔다.
   AllowRepPointChanges:
     Type: String
     AllowedValues: ["true", "false"]
@@ -199,6 +204,7 @@ Resources:
           PGDATABASE: sari
           PGUSER: sari_api
           PGPASSWORD: !Ref ApiDbPassword
+          SARI_PUBLIC_SAFETY_RELEASE_SHA256: !Ref PublicSafetyReleaseSha256
           PGSSLMODE: require
           SARI_COMMUTE_GRAPH: /var/task/data/derived/commute_graph_v1.json
           SARI_DONG_WALK: /var/task/data/derived/dong_station_walk_v1.json

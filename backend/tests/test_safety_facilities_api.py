@@ -18,6 +18,7 @@ VERSION = KEY + ";cctv=c-snapshot:c-digest;bell=b-snapshot:b-digest"
 
 @pytest.fixture
 def data(migrated_db, monkeypatch):
+    monkeypatch.setenv("SARI_PUBLIC_SAFETY_RELEASE_SHA256", "a" * 64)
     with psycopg.connect(migrated_db) as conn:
         for index, code in enumerate((FIRST, SECOND)):
             conn.execute(
@@ -75,6 +76,22 @@ def result(code):
     assert body["success"] is True and body["error"] is None and body["meta"] is None
     assert body["data"]["adm_cd10"] == code
     return body["data"]
+
+
+@pytest.mark.parametrize("public_digest", [None, "", "b" * 64])
+def test_stored_facilities_require_public_release_on_all_read_paths(
+    data, monkeypatch, public_digest
+):
+    if public_digest is None:
+        monkeypatch.delenv("SARI_PUBLIC_SAFETY_RELEASE_SHA256")
+    else:
+        monkeypatch.setenv("SARI_PUBLIC_SAFETY_RELEASE_SHA256", public_digest)
+    with psycopg.connect(data) as conn:
+        publish(conn)
+        source = SafetySource()
+        assert source.dongs(conn, [FIRST]) == {}
+        assert source.buildings(conn, {"building": (FIRST, 37.55, 127.05)}) == {}
+    assert result(FIRST) == {"adm_cd10": FIRST, "cctv": None, "bell": None}
 
 
 @pytest.mark.parametrize("state", ["unapproved", "old-version", "changed-cctv", "missing-bell"])
