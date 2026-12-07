@@ -233,7 +233,7 @@ describe('PRD 5.5 근거 수치와 표시', () => {
         }
         const amount = step.deposit.toLocaleString('ko-KR')
         expect(term).toBeVisible()
-        expect(term!.nextElementSibling).toHaveTextContent(`월 ${step.rent}만 (보증금 ${amount}만) ${label}`)
+        expect(term!.nextElementSibling).toHaveTextContent(`${step.rent}만 보증금 ${amount}만 · ${label}`)
         if (source === 'recent_median') expect(reason).not.toHaveTextContent('예상 월세')
         else expect(reason).toHaveTextContent(`보증금 ${amount}만원이면 예상 월세는 ${step.rent}만원입니다(${label})`)
       }
@@ -253,9 +253,14 @@ describe('PRD 5.5 근거 수치와 표시', () => {
     const unlocated = dong.buildings.find((b) => b.location === null)
     if (!unlocated) throw new Error('좌표 없는 건물이 없어 이 검사가 아무것도 보지 않는다')
     const row = screen.getByRole('heading', { level: 4, name: new RegExp(unlocated.name) }).closest('li')!
-    for (const term of ['역', '통근', '편의시설']) {
-      const dd = within(row).getByText(term, { selector: 'dt' }).nextElementSibling as HTMLElement
-      expect(within(dd).getByText('동 기준')).toBeVisible()
+    const card = within(row)
+    const dongBasis = (term: string) => {
+      const value = card.getByText(term, { selector: 'dt' }).nextElementSibling as HTMLElement
+      return within(value).getByText('동 기준')
     }
+    expect(dongBasis('통근')).toBeVisible()
+    expect(dongBasis('역')).not.toBeVisible()
+    await user.click(card.getByLabelText(`추천 이유: ${unlocated.rank}위 ${unlocated.name}`))
+    for (const term of ['역', '편의시설']) expect(dongBasis(term)).toBeVisible()
   })
 })
