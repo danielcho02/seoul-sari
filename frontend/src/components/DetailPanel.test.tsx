@@ -33,7 +33,7 @@ describe('DetailPanel 생활안전지도 링크', () => {
   it('opens the public Safemap front page in a new window, safely, and says so in the name', () => {
     setup()
     const link = screen.getByRole('link', { name: /생활안전지도에서 범죄주의구간 보기/ })
-    expect(link).toHaveAttribute('href', 'https://www.safemap.go.kr/')
+    expect(link).toHaveAttribute('href', 'https://www.safemap.go.kr/main/smap_renewal.do')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(link).toHaveAccessibleName(/새 창에서 열림/)
