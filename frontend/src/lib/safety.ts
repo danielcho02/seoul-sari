@@ -1,5 +1,8 @@
 import type { AreaMeta } from '../api/types'
 
+export const FACILITY_KINDS = ['cctv', 'bell'] as const
+
+export const FACILITY_COORDINATE_NOTE = '시연 자료의 시설 5곳은 독립 자료와의 좌표 대조가 아직 끝나지 않았습니다.'
 export const SAFETY_PROXY_NOTE = '방범시설(CCTV·안전비상벨) 분포로 만든 대리지표입니다. 범죄 발생 통계가 아닙니다.'
 
 export const SAFETY_RANKING_NOTES: Record<NonNullable<AreaMeta['safety_ranking']>, string> = {

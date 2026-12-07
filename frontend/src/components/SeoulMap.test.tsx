@@ -66,6 +66,31 @@ describe('SeoulMap', () => {
     expect(fetch).toHaveBeenCalledWith('/data/adm_dong_20260701.geojson')
   })
 
+  it('draws only available facility types and distinguishes missing data from zero', async () => {
+    const id = AREAS[0].adm_cd10
+    const props = { areas: AREAS, selectedId: id, hoveredId: null, onSelect: vi.fn(), onHover: vi.fn(), onClear: vi.fn() }
+    const { container, rerender } = render(<SeoulMap {...props} facilities={{ status: 'ready', data: { adm_cd10: id, cctv: null, bell: [{ lat: 37.51, lng: 127.01 }] } }} />)
+    await screen.findByRole('img', { name: '서울 행정동 지도' })
+    const legend = screen.getByRole('group', { name: '선택한 동 방범시설' })
+    expect(legend).toHaveTextContent('CCTV 모름')
+    expect(legend).toHaveTextContent('안전비상벨 1개소')
+    expect(legend).toHaveTextContent(/대리지표.*행정안전부/)
+    expect(legend).toHaveTextContent(/시설 5곳.*독립 자료와의 좌표 대조가 아직 끝나지 않았습니다/)
+    expect(container.querySelectorAll('svg .facility-bell')).toHaveLength(1)
+    expect(container.querySelectorAll('svg .facility-cctv')).toHaveLength(0)
+    rerender(<SeoulMap {...props} facilities={{ status: 'ready', data: { adm_cd10: id, cctv: [], bell: [] } }} />)
+    expect(legend).toHaveTextContent('CCTV 0개소')
+    expect(legend).toHaveTextContent('안전비상벨 0개소')
+    expect(container.querySelectorAll('svg .facility-bell')).toHaveLength(0)
+    rerender(<SeoulMap {...props} facilities={{ status: 'ready', data: { adm_cd10: id, cctv: null, bell: null } }} />)
+    expect(legend).toHaveTextContent(/CCTV 모름.*안전비상벨 모름/)
+    rerender(<SeoulMap {...props} isSample facilities={{ status: 'ready', data: { adm_cd10: id, cctv: [], bell: [] } }} />)
+    expect(legend).toHaveTextContent('예시 자료')
+    expect(legend).not.toHaveTextContent('독립 자료')
+    rerender(<SeoulMap {...props} selectedId={null} />)
+    expect(legend).not.toBeInTheDocument()
+  })
+
   it('outlines the 25 gu and names them only at whole-city zoom', async () => {
     const { container, rerender } = setup({ areas: [] })
     await screen.findByRole('img', { name: '서울 행정동 지도' })
