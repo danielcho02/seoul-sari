@@ -30,6 +30,15 @@ function setup(state: BuildingsState, admCd10 = CHEONGNYONG, selectedId: string 
 const item = (name: string) => screen.getByRole('heading', { level: 4, name: new RegExp(name) }).closest('li')!
 
 describe('BuildingList', () => {
+  it('운영 응답의 편의시설 명칭을 한국어로 표시한다', () => {
+    const state = success()
+    const building = state.dongs[0].buildings[0]
+    building.amenity.counts = { pharmacy: 2, restaurant: 0, supermarket: null }
+    setup(state)
+    const row = item(building.name)
+    for (const label of ['약국 2', '음식점 0', '슈퍼마켓 —']) expect(row).toHaveTextContent(label)
+  })
+
   it('shows the safety band, counts and basis without the ranking percentile', () => {
     const state = success()
     const building = state.dongs[0].buildings.find((b) => b.name === '관악 청솔')!

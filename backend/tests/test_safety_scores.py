@@ -93,7 +93,7 @@ def test_safety_radius(migrated_db):
                 base_date
             )
             SELECT
-                'test',
+                'safety-cctv',
                 meters::text,
                 'cctv',
                 '방범',

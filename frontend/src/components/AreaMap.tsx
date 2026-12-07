@@ -4,6 +4,8 @@ import { NEUTRAL_FILL, SCORE_FILLS, scoreFill, scoreSteps, stepLabel, type Score
 import { useBuildingOverlays, type DrawnMap } from '../hooks/useBuildingOverlays'
 import { kakaoJsKey, loadKakao, type KakaoMap, type KakaoPolygon, type KakaoSdk } from '../lib/kakao'
 import SeoulMap, { type MapProps } from './SeoulMap'
+import { FACILITY_KINDS } from '../lib/safety'
+import FacilityLegend from './FacilityLegend'
 
 type Props = MapProps
 
@@ -19,7 +21,7 @@ export default function AreaMap(props: Props) {
   return <KakaoAreaMap {...props} jsKey={key} />
 }
 
-function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, selectedBuildingId, onSelectBuilding }: Props & { jsKey: string }) {
+function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, selectedBuildingId, onSelectBuilding, facilities, isSample }: Props & { jsKey: string }) {
   const container = useRef<HTMLDivElement>(null)
   const polygons = useRef(new Map<string, KakaoPolygon[]>())
   const [drawn, setDrawn] = useState<DrawnMap | null>(null)
@@ -56,13 +58,28 @@ function KakaoAreaMap({ areas, selectedId, onSelect, jsKey, buildingPins, select
   }, [areas, selectedId, status])
 
   useBuildingOverlays(drawn, buildingPins, selectedBuildingId ?? null, (id) => current.current.onSelectBuilding?.(id))
+  const points = facilities?.status === 'ready' ? facilities.data : null
+  useEffect(() => {
+    if (!drawn || !points) return
+    const { maps } = drawn.sdk
+    const overlays = FACILITY_KINDS.flatMap((kind) => (points[kind] ?? []).map(({ lat, lng }) => {
+      const mark = document.createElement('span')
+      mark.className = `facility-mark facility-${kind}`
+      mark.setAttribute('aria-hidden', 'true')
+      return new maps.CustomOverlay({ map: drawn.map, position: new maps.LatLng(lat, lng), content: mark, clickable: false })
+    }))
+    return () => overlays.forEach((overlay) => overlay.setMap(null))
+  }, [drawn, points])
 
   return (
     <section className="map" aria-label="추천 동 지도">
       <div ref={container} className="map-canvas" />
       {status === 'loading' && <p className="map-note">지도를 불러오는 중…</p>}
       {status === 'failed' && <p className="map-note">지도를 불러오지 못했습니다. 아래 목록은 그대로 쓸 수 있습니다.</p>}
-      <ScoreLegend steps={scoreSteps(areas.map((a) => a.score))} />
+      <div className="legend">
+        <FacilityLegend state={facilities} isSample={isSample} />
+        <ScoreLegend steps={scoreSteps(areas.map((a) => a.score))} />
+      </div>
     </section>
   )
 }
@@ -118,7 +135,7 @@ function drawDongs(
 // 이 검색 결과 안의 3단계와 각 단계의 점수 범위(SVG 지도 범례와 같은 단계, 결정 D5).
 function ScoreLegend({ steps }: { steps: ScoreSteps }) {
   return (
-    <ul className="legend" aria-label="점수 색 구분">
+    <ul className="legend-route kakao-scores" aria-label="점수 색 구분">
       {steps.ranges.map(
         (r, i) =>
           r && (

@@ -1,5 +1,6 @@
 import { useState, type Ref } from 'react'
-import type { ApiError, Area, EmptyReason } from '../api/types'
+import type { ApiError, Area, AreaClient, EmptyReason } from '../api/types'
+import { useSafetyFacilities } from '../hooks/useSafetyFacilities'
 import { useBuildingPins } from '../hooks/useBuildingPins'
 import type { BuildingsState } from '../hooks/useBuildings'
 import type { RecommendationState } from '../hooks/useRecommendation'
@@ -25,6 +26,7 @@ const EMPTY_TEXT: Record<EmptyReason, string> = {
 export type ResultView = 'list' | 'map'
 
 interface Props {
+  getSafetyFacilities: AreaClient['getSafetyFacilities']
   state: RecommendationState
   areas: Area[]
   sorted: Area[]
@@ -100,6 +102,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
     p.buildings.status === 'success' && selected ? (p.buildings.dongs.find((d) => d.adm_cd10 === selected.adm_cd10)?.buildings ?? null) : null
   const hasAreaSafety = areas.some((a) => hasSafetyData(a.safety))
   const { pins: buildingPins, missing: missingPins } = useBuildingPins(dongBuildings)
+  const facilities = useSafetyFacilities(success && selected ? selected.adm_cd10 : null, p.getSafetyFacilities)
 
   return (
     <main id="main" tabIndex={-1} className={`stage is-${state.status} view-${p.view}`} aria-labelledby="results-title">
@@ -151,6 +154,8 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
       </header>
 
       <AreaMap
+        facilities={facilities}
+        isSample={p.isSample}
         areas={areas}
         selectedId={selected?.adm_cd10 ?? null}
         hoveredId={p.hoveredId}

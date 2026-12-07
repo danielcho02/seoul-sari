@@ -35,7 +35,7 @@ interface Props {
 }
 
 const PHOTO_DELAY_MS = 600
-const SAFEMAP_URL = 'https://www.safemap.go.kr/'
+const SAFEMAP_URL = 'https://www.safemap.go.kr/main/smap_renewal.do'
 const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: '동', station: '역' }
 
 // 선택한 동의 상세. 데스크톱은 지도 오른쪽에 뜨는 패널, 모바일은 아래 시트(CSS).
