@@ -13,7 +13,7 @@ import AreaMap from './AreaMap'
 import DetailPanel from './DetailPanel'
 import { Icon } from './Icon'
 import ResultRail from './ResultRail'
-import { SAFETY_RANKING_NOTES } from '../lib/safety'
+import { hasSafetyData, SAFETY_PROXY_NOTE, SAFETY_RANKING_NOTES } from '../lib/safety'
 import type { MapDestination } from './SeoulMap'
 
 // S4 meta.empty_reason → 화면 문구.
@@ -59,6 +59,7 @@ interface Props {
   onApply: (suggestion: Suggestion) => void
   // 동 상세의 건물 후보(결과 동 전체를 한 요청으로 받은 상태)
   buildings: BuildingsState
+  maxRent?: number
   onRetryBuildings: () => void
   // 지도를 포커스로 다시 맞추는 신호(위치 줄·전체 보기·새 검색)
   refocusKey: number
@@ -80,7 +81,9 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   const { state, areas, sorted, selected } = p
   const success = state.status === 'success'
   const empty = success && !areas.length
-  const safetyStatus = success && state.meta.safety_ranking ? SAFETY_RANKING_NOTES[state.meta.safety_ranking] : ''
+  const safetyRanking = success ? state.meta.safety_ranking : undefined
+  const safetyStatus = safetyRanking ? SAFETY_RANKING_NOTES[safetyRanking] : ''
+  const rankingAlreadyExplainsMissing = safetyRanking === 'unavailable' || safetyRanking === 'fallback_unavailable'
   const showRail = success && areas.length > 0
   const showSuggestions = success && !!p.suggestions?.length
   const showFooter = showRail || state.status === 'loading'
@@ -97,6 +100,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
   // 열린 동의 건물만 지도에 찍는다. 저장 좌표가 없으면 브라우저에서 지오코딩해 표시만 한다(메모리에만).
   const dongBuildings =
     p.buildings.status === 'success' && selected ? (p.buildings.dongs.find((d) => d.adm_cd10 === selected.adm_cd10)?.buildings ?? null) : null
+  const hasAreaSafety = areas.some((a) => hasSafetyData(a.safety))
   const { pins: buildingPins, missing: missingPins } = useBuildingPins(dongBuildings)
   const facilities = useSafetyFacilities(success && selected ? selected.adm_cd10 : null, p.getSafetyFacilities)
 
@@ -129,7 +133,11 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         {/* 상태(계산 중·결과 수·빈 결과 사유)는 정중히, 오류는 아래 경고 줄이 끼어들어 읽는다. */}
         <p role="status" aria-live="polite" className="stage-status">
           {statusText(state, areas.length)}
-          {safetyStatus && <span className="safety-ranking-note">{safetyStatus}</span>}
+          {safetyStatus && <span className="safety-ranking-note">전체 동 후보 기준 · {safetyStatus}</span>}
+          {hasAreaSafety && <span className="safety-proxy">{SAFETY_PROXY_NOTE}</span>}
+          {showRail && (!selected || safetyStatus) && !hasAreaSafety && !rankingAlreadyExplainsMissing && (
+            <span className="safety-availability">{safetyStatus ? '표시된 동의 방범시설 자료 없음' : '방범시설 자료 없음'}</span>
+          )}
         </p>
         {areas.length > 1 && (
           <label className="sort">
@@ -185,6 +193,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
           onLock={p.onLockLevel}
           onClose={p.onCloseDetail}
           buildings={p.buildings}
+          maxRent={p.maxRent}
           selectedBuildingId={selectedBuildingId}
           onSelectBuilding={selectBuilding}
           missingPins={missingPins}

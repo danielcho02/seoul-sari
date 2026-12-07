@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
 import { FUNNEL_STEPS, type ApiError, type Basis, type Building, type BuildingDong, type BuildingMeta } from '../api/types'
 import type { BuildingsState } from '../hooks/useBuildings'
 import { apiFieldLabel, ERROR_LABEL } from '../lib/apiErrors'
@@ -16,11 +16,15 @@ import { AMENITY_LABELS, FALLBACK_LABELS } from '../lib/format'
 import { fieldErrorsFromApi } from '../lib/form'
 import './BuildingList.css'
 import { prefersReducedMotion } from '../lib/motion'
-import { SAFETY_RANKING_NOTES } from '../lib/safety'
+import { hasSafetyData, SAFETY_PROXY_NOTE, SAFETY_RANKING_NOTES } from '../lib/safety'
 import SafetyInfo from './SafetyInfo'
 
 interface Props {
   state: BuildingsState
+  announceMissingSafety?: boolean
+  maxRent?: number
+  headingId?: string
+  headingRef?: RefObject<HTMLHeadingElement | null>
   // 이 패널의 동. 응답에는 결과 동 전체가 들어 있다(요청 하나로 묶었다).
   admCd10: string
   selectedId: string | null
@@ -33,9 +37,11 @@ interface Props {
 }
 
 // 동 상세의 건물 후보(S6b). 목록은 순위 순서의 진짜 목록이고, 행의 버튼으로 고르면 지도 핀이 같이 강조된다.
-export default function BuildingList({ state, admCd10, selectedId, onSelect, missingPins, onRetry, onEditConditions }: Props) {
-  const headingId = useId()
-  const heading = useRef<HTMLHeadingElement>(null)
+export default function BuildingList({ state, announceMissingSafety = true, maxRent, headingId, headingRef, admCd10, selectedId, onSelect, missingPins, onRetry, onEditConditions }: Props) {
+  const fallbackId = useId()
+  const localHeading = useRef<HTMLHeadingElement>(null)
+  const id = headingId ?? fallbackId
+  const heading = headingRef ?? localHeading
   const dong = state.status === 'success' ? state.dongs.find((d) => d.adm_cd10 === admCd10) : undefined
   const safetyRanking = state.status === 'success' ? state.meta.safety_ranking : undefined
   const safetyStatus = dong && dong.candidates > 0 && safetyRanking ? SAFETY_RANKING_NOTES[safetyRanking] : ''
@@ -45,13 +51,13 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
     onRetry()
   }
   return (
-    <section className="buildings" aria-labelledby={headingId}>
-      <h3 id={headingId} ref={heading} tabIndex={-1}>
+    <section className="buildings" aria-labelledby={id}>
+      <h3 id={id} ref={heading} tabIndex={-1}>
         건물 후보
       </h3>
       <p role="status" aria-live="polite" className="buildings-status">
-        {state.status === 'loading' ? '건물 후보를 찾는 중…' : dong ? `조건을 모두 맞는 건물 ${dong.candidates}곳` : ''}
-        {safetyStatus && <span className="safety-ranking-note">전체 건물 후보 기준 · {safetyStatus}</span>}
+        {state.status === 'loading' ? '건물 후보를 찾는 중…' : dong ? `예산은 최근 실거래 중앙값으로 판정 · 후보 ${dong.candidates}곳` : ''}
+        {safetyStatus && <span className="safety-ranking-note">검색한 모든 동의 건물 후보 기준 · {safetyStatus}</span>}
       </p>
       {state.status === 'error' && <BuildingsError error={state.error} onRetry={retry} onEditConditions={onEditConditions} />}
       {state.status === 'success' && !dong && (
@@ -62,7 +68,7 @@ export default function BuildingList({ state, admCd10, selectedId, onSelect, mis
           </button>
         </div>
       )}
-      {state.status === 'success' && dong && <Candidates dong={dong} meta={state.meta} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
+      {state.status === 'success' && dong && <Candidates dong={dong} announceMissingSafety={announceMissingSafety} maxRent={maxRent} meta={state.meta} selectedId={selectedId} missingPins={missingPins} onSelect={onSelect} />}
     </section>
   )
 }
@@ -91,6 +97,8 @@ function BuildingsError({ error, onRetry, onEditConditions }: { error: ApiError;
 }
 
 interface CandidatesProps {
+  announceMissingSafety: boolean
+  maxRent?: number
   dong: BuildingDong
   meta: BuildingMeta
   selectedId: string | null
@@ -98,7 +106,8 @@ interface CandidatesProps {
   onSelect: (buildingId: string) => void
 }
 
-function Candidates({ dong, meta, selectedId, missingPins, onSelect }: CandidatesProps) {
+function Candidates({ dong, announceMissingSafety, maxRent, meta, selectedId, missingPins, onSelect }: CandidatesProps) {
+  const hasKnownSafety = dong.buildings.some((building) => hasSafetyData(building.safety))
   const note = RENT_MODEL_NOTES[meta.sources.rent_model_status]
   const list = useRef<HTMLUListElement>(null)
   // 지도 핀으로 고르면 그 행이 보이게 스크롤한다(움직임 줄이기면 바로).
@@ -109,6 +118,10 @@ function Candidates({ dong, meta, selectedId, missingPins, onSelect }: Candidate
   return (
     <>
       {note && <p className="buildings-note">{note}</p>}
+      {hasKnownSafety && <p className="buildings-note safety-proxy">{SAFETY_PROXY_NOTE}</p>}
+      {announceMissingSafety && dong.buildings.length > 0 && !hasKnownSafety && (
+        <p className="buildings-note">표시된 건물의 방범시설 자료 없음</p>
+      )}
       {dong.shortage_reason && <Shortage dong={dong} minCandidates={meta.min_candidates} />}
       {dong.buildings.length === 0 ? (
         <p className="buildings-empty">조건에 맞는 건물 후보가 없어요.</p>
@@ -118,6 +131,8 @@ function Candidates({ dong, meta, selectedId, missingPins, onSelect }: Candidate
             <BuildingItem
               key={b.building_id}
               building={b}
+              maxRent={maxRent}
+              showMissingSafety={hasKnownSafety}
               dong={dong}
               selected={b.building_id === selectedId}
               noPin={!!missingPins?.has(b.building_id)}
@@ -151,6 +166,8 @@ function Shortage({ dong, minCandidates }: { dong: BuildingDong; minCandidates: 
 }
 
 interface ItemProps {
+  showMissingSafety: boolean
+  maxRent?: number
   building: Building
   dong: BuildingDong
   selected: boolean
@@ -158,7 +175,11 @@ interface ItemProps {
   onSelect: (buildingId: string) => void
 }
 
-function BuildingItem({ building: b, dong, selected, noPin, onSelect }: ItemProps) {
+function BuildingItem({ building: b, dong, selected, noPin, onSelect, maxRent, showMissingSafety }: ItemProps) {
+  const estimate = b.expected.shown
+  // 비교는 카드에 표시하는 소수 첫째 자리와 같은 정밀도를 사용한다.
+  const overTenths = estimate != null && maxRent != null ? Math.round(estimate.rent * 10) - maxRent * 10 : 0
+  const overText = overTenths < 10 ? `${overTenths}천 원` : `${(overTenths / 10).toLocaleString('ko-KR')}만 원`
   return (
     <li className={selected ? 'building is-selected' : 'building'} data-building={b.building_id}>
       <h4 className="building-name">
@@ -170,10 +191,20 @@ function BuildingItem({ building: b, dong, selected, noPin, onSelect }: ItemProp
         {BUILDING_TYPE_LABELS[b.type]} · {b.address}
         {noPin && <span className="tag">지도 핀 없음</span>}
       </p>
-      <Facts building={b} dong={dong} />
-      <SafetyInfo safety={b.safety} basis={b.safety?.basis} />
+      <dl className="building-at-a-glance">
+        {estimate && <div className="building-estimate">
+          <dt>예상 월세</dt>
+          <dd><strong>{won(estimate.rent)}</strong> <small>보증금 {won(estimate.deposit, 1)} · {EXPECTED_SOURCE_LABELS[b.expected.source]}</small></dd>
+        </div>}
+        <div><dt>실거래 월세</dt><dd>{won(b.recent.median_rent)}</dd></div>
+        <div><dt>통근</dt><dd>{b.commute.minutes}분{b.commute.transfers > 0 && ` · 환승 ${b.commute.transfers}회`} <BasisTag basis={b.commute.basis} /></dd></div>
+        <div><dt>전용면적</dt><dd>{b.area_m2 == null ? '모름' : `${b.area_m2}㎡`}</dd></div>
+      </dl>
+      {overTenths > 0 && <p className="budget-over">예상 월세 {overText} 초과</p>}
+      <SafetyInfo safety={b.safety} basis={b.safety?.basis} showMissing={showMissingSafety} />
       <details className="basis building-basis">
         <summary aria-label={`추천 이유: ${b.rank}위 ${b.name}`}>추천 이유</summary>
+        <Facts building={b} dong={dong} />
         <p>{b.reason.text}</p>
       </details>
     </li>
@@ -193,10 +224,9 @@ function Facts({ building, dong }: FactsProps) {
   )
 }
 
-// 값: 최근 실거래, (작은 표본이면) 동 시세, 예상 월세(서버가 고른 expected.shown, 이유 문장과 같은 단계)와 그 출처.
+// 최근 실거래와 표본이 작은 건물의 동 시세를 자세히 표시한다.
 function RentFacts({ building: b, dong }: FactsProps) {
   const { recent } = b
-  const step = b.expected.shown
   return (
     <>
       <div>
@@ -219,14 +249,6 @@ function RentFacts({ building: b, dong }: FactsProps) {
           </dd>
         </div>
       )}
-      {step && (
-        <div>
-          <dt>예상 월세</dt>
-          <dd>
-            월 {won(step.rent)} (보증금 {won(step.deposit, 1)}) <span className="tag">{EXPECTED_SOURCE_LABELS[b.expected.source]}</span>
-          </dd>
-        </div>
-      )}
     </>
   )
 }
@@ -240,17 +262,13 @@ const Fact = ({ term, children }: { term: string; children: ReactNode }) => (
 
 // 건물: 면적·연도, 위치에서 나온 값(역·통근·편의시설, 동 기준이면 글로 밝힌다), 적합도.
 function PlaceFacts({ building: b }: { building: Building }) {
-  const { station, commute, amenity } = b
+  const { station, amenity } = b
   const amenities = Object.entries(amenity.counts).map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v ?? '—'}`)
   return (
     <>
-      <Fact term="전용면적">{b.area_m2 === null ? '모름' : `${b.area_m2}㎡`}</Fact>
       <Fact term="건축">{b.build_year === null ? '모름' : `${b.build_year}년`}</Fact>
       <Fact term="역">
         {station.name} 도보 {station.walk_min}분 · {station.distance_m.toLocaleString('ko-KR')}m <BasisTag basis={station.basis} />
-      </Fact>
-      <Fact term="통근">
-        {commute.minutes}분{commute.transfers > 0 && ` · 환승 ${commute.transfers}회`} <BasisTag basis={commute.basis} />
       </Fact>
       <Fact term="편의시설">
         {amenities.join(' · ')} <BasisTag basis={amenity.basis} />

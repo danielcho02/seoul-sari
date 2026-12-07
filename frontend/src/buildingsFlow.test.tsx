@@ -88,10 +88,13 @@ describe('safety in recommendations', () => {
     expect(await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })).toBeInTheDocument()
   })
 
-  it('opens the same area when the safety summary on its card is pressed', async () => {
+  it('shows one shared notice for unavailable safety data and still opens the area', async () => {
     const { user } = setup()
     const [first] = await searchP1(user)
-    await user.click(within(first).getByText(/^방범시설 /))
+    expect(screen.getAllByText(/방범시설 자료 없음$/)).toHaveLength(1)
+    expect(within(first).queryByText(/^방범시설 /)).toBeNull()
+    await user.click(first)
+    expect(screen.getAllByText(/방범시설 자료 없음$/)).toHaveLength(1)
     expect(screen.getByRole('region', { name: '관악구 낙성대동 상세' })).toBeInTheDocument()
   })
 
@@ -137,12 +140,15 @@ describe('safety in recommendations', () => {
 
     const rail = await searchP1(user)
     const areaStatus = areaRankingStatus()
+    if (safety_ranking === 'partial' || safety_ranking === 'fallback_partial') {
+      expect(areaStatus).toHaveTextContent('표시된 동의 방범시설 자료 없음')
+    }
     await user.click(rail[0])
     await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
     const buildingStatus = within(buildingRegion()).getByRole('status')
     for (const status of [areaStatus, buildingStatus]) {
       if (note) expect(status).toHaveTextContent(note)
-      else expect(status).not.toHaveTextContent(/방범시설 자료|안심 중요도/)
+      else expect(status).not.toHaveTextContent(/추천 점수|안심 중요도/)
     }
   })
 
@@ -168,16 +174,36 @@ describe('safety in recommendations', () => {
       return result
     })
     const [card, unknown] = await searchP1(user)
-    expect(card).toHaveAccessibleDescription(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름.*대리지표/)
-    expect(unknown).toHaveAccessibleDescription(/방범시설 모름.*대리지표/)
+    expect(card).toHaveAccessibleDescription(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름/)
+    expect(unknown).toHaveAccessibleDescription('방범시설 자료 없음')
+    expect(areaRankingStatus()).toHaveTextContent(/대리지표.*범죄 발생 통계/)
     await user.click(card)
     const detail = screen.getByRole('region', { name: /상세$/ })
-    expect(detail).toHaveTextContent(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름.*대리지표/)
+    expect(detail).toHaveTextContent(/방범시설 많음.*동 기준.*CCTV 0개소.*안전비상벨 모름/)
     expect(detail).not.toHaveTextContent('96.7')
+    expect(detail).toHaveTextContent(/대리지표.*범죄 발생 통계/)
+    await user.click(within(detail).getByRole('button', { name: '닫기' }))
+    await user.click(unknown)
+    expect(screen.getByRole('region', { name: /상세$/ })).toHaveTextContent('방범시설 자료 없음')
   })
 })
 
 describe('building candidates in the dong detail', () => {
+  it('moves keyboard focus to the candidate heading and restores focus on close', async () => {
+    const { user } = setup()
+    const [card] = await searchP1(user)
+    await user.click(card)
+    await within(buildingRegion()).findByRole('list', { name: '건물 후보 목록' })
+    const jump = screen.getByRole('button', { name: /^건물 \d+곳 보기/ })
+    const heading = within(buildingRegion()).getByRole('heading', { name: '건물 후보' })
+    expect(jump).toHaveAttribute('aria-controls', heading.id)
+    jump.focus()
+    await user.keyboard('{Enter}')
+    expect(heading).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(card).toHaveFocus())
+  })
+
   it('sends one request for every result dong when a detail opens, and none when switching dongs', async () => {
     const { user, buildings } = setup()
     const rail = await searchP1(user)
