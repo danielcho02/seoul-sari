@@ -88,15 +88,23 @@ Docker 기반 Python 3.12 환경에서 전체 빌드에 성공했다.
 SAM 변경 세트에서 기존 RDS, VPC, 데이터 버킷의 교체 여부를 확인한다.
 새로운 유료 상시 인프라는 별도 승인 없이 생성하지 않는다.
 
-12월 7일 적재 당시 사용한 manifest SHA-256은
-`cf1091064f1dad3912ca57af91e4979c30e7252feb4c9ae4c6cd042f49118073`이다.
-`ApprovedSafetyReleaseSha256`은 적재 Lambda의 발행 권한을 제어한다.
+서울 시연에는 12월 7일 서울 RDS·API·지도로 대조한 방범시설 발행본을 포함한다.
+시연 배포의 기존 SAM 파라미터에 다음 공개 승인을 명시한다. `ApprovedSafetyReleaseSha256`은 적재용이며,
+이미 적재한 발행본을 공개하기 위해 데이터를 다시 적재할 필요는 없다. [팀의 시연 결정](https://github.com/danielcho02/seoul-sari/pull/135#issuecomment-7483250621)
 
-#88 독립 좌표 검증을 보류한 시연에서는 `PublicSafetyReleaseSha256`을 빈 값으로 배포한다.
-API는 이미 적재된 자료도 공개하지 않는다. 지역·건물 추천에서 안심 중요도만 100으로 요청하면
-`fallback_unavailable`과 기본 순위를, 시설 지도에서는 CCTV와 비상벨이 모두 `null`인 응답을 확인한다.
-팀이 공개를 승인한 뒤에만 이 파라미터에 승인한 최신 manifest의 SHA-256을 지정한다.
-최신 발행본이나 두 원천 지문이 바뀌면 다시 결측으로 응답한다.
+```text
+PublicSafetyReleaseSha256=cf1091064f1dad3912ca57af91e4979c30e7252feb4c9ae4c6cd042f49118073
+```
+
+화면과 시연 설명에 CCTV·비상벨 분포를 반영한 대리지표이며, 같은 시설 5곳의 실제 위치를
+독립 자료로 대조하는 검증은 아직 완료되지 않았다고 밝힌다. [#88 후속 검증](https://github.com/danielcho02/seoul-sari/issues/88)
+공개 설정에서 지도 핀·동별 집계·좌표가 있는 건물의 반경 600m 집계·안심 순위의 대표 사례를 같은 발행본과 대조한다.
+지역·건물 API별로 워밍업을 제외한 50회, 동시 요청 5개 이하로 측정하고 각각 p95 800ms·1,000ms 이하인지
+후보 Git SHA, 발행 해시와 함께 #135에 기록한다.
+
+공개 해시의 기본값은 빈 문자열이다. 미설정이거나 최신 발행본과 다르면 API는 안심 정보를 결측으로
+반환한다. 안심 중요도만 100인 추천은 `fallback_unavailable`과 기본 순위를 제공하며 시설 지도는
+`cctv`와 `bell`을 모두 `null`로 반환한다.
 
 기존 마이그레이션 순서와 파일 해시를 유지한다.
 
@@ -1011,8 +1019,9 @@ CI 전용 합성 통근 데이터는 운영 스냅샷으로 저장하지 않는�
 ### 안심 점수 발행 승인
 
 `ApprovedSafetyReleaseSha256`의 기본값은 빈 문자열이다. 이 설정에서는 원천과 승인
-manifest 이벤트를 받아도 점수를 발행하지 않는다. 팀이 독립 좌표 근거와 대리지표 사용을
-승인하면, 배포 담당이 승인한 최종 `manifest.json` 파일 자체의 소문자 SHA-256을 설정한다.
+manifest 이벤트를 받아도 점수를 발행하지 않는다. 배포 담당은 팀이 해당 환경에 승인한
+최종 `manifest.json` 파일 자체의 소문자 SHA-256을 설정한다. 서울 시연의 공개 대상과
+독립 좌표 검증의 남은 범위는 위의 ‘운영 스택 갱신’을 따른다.
 manifest는 `approval.json`과 참조 파일의 해시를 포함한다. 적재기는 설정과 같은 해시의
 manifest만 처리한다. 출처 파일을 올린 뒤 일치하는 manifest 이벤트를 마지막에 보낸다.
 이전에 대기 상태로 반환된 manifest는 설정 적용 후 해당 이벤트를 다시 처리한다.
@@ -1026,6 +1035,7 @@ API Lambda 환경변수:
 |---|---|
 | SARI_COMMUTE_GRAPH | /var/task/data/derived/commute_graph_v1.json |
 | SARI_DONG_WALK | /var/task/data/derived/dong_station_walk_v1.json |
+| SARI_PUBLIC_SAFETY_RELEASE_SHA256 | SAM의 `PublicSafetyReleaseSha256` 값 |
 
 통근 가공 파일은 API·적재 Lambda 패키지에 포함한다. 마이그레이션과 수집 Lambda에는 공통 패키지를 사용한다.
 
