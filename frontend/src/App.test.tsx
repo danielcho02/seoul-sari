@@ -96,7 +96,7 @@ describe('shell and input screen', () => {
     expect(screen.getByRole('list', { name: '진행 단계' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '동네 찾기' })).toBeInTheDocument()
     expect(screen.queryByRole('img', { name: '서울 행정동 지도' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /건물 추천/ })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /건물 추천/ })).toBeNull()
   })
 
   it('keeps legal copy in one footer line, one link to the photo credits page and opens the data guide', async () => {
@@ -189,14 +189,14 @@ describe('shell and input screen', () => {
 })
 
 describe('results (personas on the mock API)', () => {
-  it('renders P1 with a condition summary, ranked list and nine pins', async () => {
+  it('renders P1 with a formatted condition summary, ranked list and nine pins', async () => {
     const { user } = setup()
-    await search(user, P1)
+    await search(user, { ...P1, deposit: '1,000' })
 
     const items = await railItems()
     expect(items).toHaveLength(9)
     expect(items[0]).toHaveAccessibleName('1위 관악구 낙성대동 월세 48만원, 통근 11분, 역 도보 7분')
-    expect(screen.getByRole('button', { name: '조건 바꾸기: 서울대입구역 · 1000/60 · 40분 · 가격 우선' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '조건 바꾸기: 서울대입구역 · 보증금 1,000만 · 월세 60만 · 40분' })).toBeInTheDocument()
     expect(status()).toHaveTextContent('후보 9곳 중 9곳')
     expect(screen.getByRole('heading', { name: /추천 동네 9곳/ })).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: '지도 핀' })).getAllByRole('button')).toHaveLength(9)
@@ -393,6 +393,7 @@ describe('results interaction', () => {
     const sheet = screen.getByRole('dialog', { name: '조건' })
     const rent = within(sheet).getByRole('textbox', { name: '최대 월세 (만원)' })
     await user.clear(rent)
+    expect(screen.getByRole('button', { name: /보증금 1,000만 · 월세 60만/, hidden: true })).toBeInTheDocument()
     await user.type(rent, '45')
     await waitFor(() => expect(recommend).toHaveBeenCalledTimes(2))
     expect(recommend.mock.calls[1][0].budget.max_rent).toBe(45)
@@ -400,7 +401,7 @@ describe('results interaction', () => {
 
     await user.click(within(sheet).getByRole('button', { name: '결과 보기' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^조건 바꾸기: 서울대입구역 · 1000\/45/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^조건 바꾸기: 서울대입구역 · 보증금 1,000만 · 월세 45만/ })).toBeInTheDocument()
   })
 
   it('asks the API again when the importance changes, so the cut to the top N follows the new weights', async () => {

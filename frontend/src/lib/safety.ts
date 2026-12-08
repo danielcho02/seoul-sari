@@ -1,4 +1,7 @@
-import type { AreaMeta } from '../api/types'
+import type { Area, AreaMeta } from '../api/types'
+
+export const hasSafetyData = (safety: Area['safety'] | undefined) =>
+  safety?.band != null || safety?.cctv_count != null || safety?.bell_count != null
 
 export const FACILITY_KINDS = ['cctv', 'bell'] as const
 
