@@ -8,13 +8,13 @@ anyio==4.16.0
     # via
     #   fastapi
     #   starlette
-fastapi==0.165.0
+fastapi==0.165.1
     # via seoul-sari
-idna==3.20
+idna==3.21
     # via anyio
 mangum==0.22.0
     # via seoul-sari
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.1
     # via fastapi
 psycopg==3.3.9
     # via seoul-sari
