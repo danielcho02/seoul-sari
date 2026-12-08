@@ -64,7 +64,7 @@ const buildYearOf = (v: FormValues) => {
 }
 
 export default function App({ client = mockClient }: Props) {
-  const { state, submit, retry } = useRecommendation(client.recommend)
+  const { state, explanations, submit, retry } = useRecommendation(client.recommend, client.isSample ? undefined : client.explainAreas)
   const count = client.countCandidates
   const [values, setValues] = useState<FormValues>(INITIAL_FORM)
   const [screen, setScreen] = useState<'input' | 'results'>('input')
@@ -309,6 +309,7 @@ export default function App({ client = mockClient }: Props) {
           sorted={sorted}
           sort={sort}
           selected={selected}
+          explanation={selected && explanations?.get(selected.adm_cd10)}
           hoveredId={railHover ?? mapHover}
           focus={focus}
           level={preview ?? level}

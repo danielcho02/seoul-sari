@@ -106,7 +106,7 @@ BUILD_SCRIPT = Path(__file__).resolve().parents[2] / "infra" / "build_lambda.py"
 
 @pytest.mark.parametrize(
     "function",
-    [None, "MigrateFunction", "LoadFunction", "CollectFunction"],
+    [None, "ExplanationFunction", "MigrateFunction", "LoadFunction", "CollectFunction"],
 )
 def test_build_prepares_source_before_sam(monkeypatch, function):
     calls = []
@@ -130,7 +130,9 @@ def test_build_prepares_source_before_sam(monkeypatch, function):
     assert calls[1][:2] == ["fake-sam", "build"]
     assert "--no-cached" in calls[1]
 
-    assert ("--common-only" in calls[0]) == (function in {"MigrateFunction", "CollectFunction"})
+    assert ("--common-only" in calls[0]) == (
+        function in {"ExplanationFunction", "MigrateFunction", "CollectFunction"}
+    )
     if function:
         assert function in calls[1]
         assert "--build-dir" in calls[1]

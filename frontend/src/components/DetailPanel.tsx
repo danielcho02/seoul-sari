@@ -17,6 +17,7 @@ import Silhouette from './Silhouette'
 
 interface Props {
   area: Area
+  explanation?: string
   meta: AreaMeta
   isSample: boolean
   level: FocusLevel
@@ -38,7 +39,7 @@ const LEVEL_TAGS: Record<FocusLevel, string> = { seoul: '시', gu: '구', dong: 
 
 // 선택한 동의 상세. 데스크톱은 지도 오른쪽에 뜨는 패널, 모바일은 아래 시트(CSS).
 // 위치 줄(서울·구·동·역)에 올리거나 초점을 주면 지도가 그 범위로 움직이고, 누르면 그 범위에 고정한다.
-export default function DetailPanel({ area: a, meta, isSample, level, onPreview, onLock, onClose, ...b }: Props) {
+export default function DetailPanel({ area: a, explanation, meta, isSample, level, onPreview, onLock, onClose, ...b }: Props) {
   const root = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -182,7 +183,8 @@ export default function DetailPanel({ area: a, meta, isSample, level, onPreview,
 
       <details className="basis">
         <summary>근거</summary>
-        <p>{a.reason.text}</p>
+        <p>{explanation ?? a.reason.text}</p>
+        {explanation && <p className="muted">제공된 추천 수치를 바탕으로 Claude가 작성한 설명입니다.</p>}
         <p className="muted">
           {Object.entries(a.amenity)
             .map(([k, v]) => `${AMENITY_LABELS[k] ?? k} ${v ?? '—'}`)

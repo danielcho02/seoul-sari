@@ -28,6 +28,13 @@ describe('API configuration from VITE_API_ variables', () => {
     expect(clientMode({ VITE_API_MODE: 'prod' })).toBe('mock')
   })
 
+  it('enables explanations only for an explicitly enabled live client', () => {
+    expect(pickClient({ VITE_API_MODE: 'live' }).explainAreas).toBeUndefined()
+    expect(pickClient({ VITE_API_MODE: 'live', VITE_API_EXPLANATIONS_ENABLED: 'false' }).explainAreas).toBeUndefined()
+    expect(pickClient({ VITE_API_MODE: 'mock', VITE_API_EXPLANATIONS_ENABLED: 'true' }).explainAreas).toBeUndefined()
+    expect(pickClient({ VITE_API_MODE: 'live', VITE_API_EXPLANATIONS_ENABLED: 'true' }).explainAreas).toBeTypeOf('function')
+  })
+
   it('trims trailing slashes from the base URL and keeps empty for the dev proxy', () => {
     expect(apiBaseUrl({})).toBe('')
     expect(apiBaseUrl({ VITE_API_BASE_URL: 'https://abc.execute-api.us-east-1.amazonaws.com//' })).toBe(

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -572,6 +572,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "mangum" },
     { name = "psycopg", extra = ["binary"] },
 ]
@@ -579,7 +580,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "boto3" },
-    { name = "httpx" },
     { name = "openpyxl" },
     { name = "pyright" },
     { name = "pytest" },
@@ -597,6 +597,7 @@ model = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.147.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "mangum", specifier = ">=0.22.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.6" },
 ]
@@ -604,7 +605,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "boto3", specifier = ">=1.43.114" },
-    { name = "httpx", specifier = ">=0.28.1" },
     { name = "openpyxl", specifier = "==3.1.5" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "pytest", specifier = ">=9.1.1" },

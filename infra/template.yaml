@@ -8,6 +8,16 @@ Parameters:
     AllowedValues: ["true", "false"]
     Default: "false"
     Description: 기본은 S3 정적 웹사이트(HTTP)다(D7). env-check ①이 통과하면 true로 CloudFront(HTTPS)를 켠다.
+  EnableExplanations:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: 서울 시연에서 Anthropic 유료 호출을 사용할 때만 설명 Lambda를 배포한다.
+  AnthropicSecretArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws:secretsmanager:ap-northeast-2:[0-9]{12}:secret:seoul-sari/anthropic-[A-Za-z0-9]{6}$"
+    Description: 서울 Secrets Manager에 등록한 seoul-sari/anthropic 비밀의 전체 ARN.
   DevOrigin:
     Type: String
     Default: ""
@@ -111,6 +121,7 @@ Parameters:
     Description: docs/env-check.md ②③⑤용 점검 Lambda. 점검할 때만 true로 배포하고, 기록 후 false로 다시 배포한다.
 
 Conditions:
+  ExplanationsOn: !Equals [!Ref EnableExplanations, "true"]
   UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
   UseWebsite: !Not [!Condition UseCloudFront]
   HasDevOrigin: !Not [!Equals [!Ref DevOrigin, ""]]
@@ -122,6 +133,13 @@ Conditions:
   CreateDataBucket: !Equals [!Ref ExistingDataBucket, ""]
 
 Rules:
+  ExplanationsRequireSeoulSecret:
+    RuleCondition: !Equals [!Ref EnableExplanations, "true"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref AnthropicSecretArn, ""]]
+        AssertDescription: Set AnthropicSecretArn when enabling explanations.
+      - Assert: !Equals [!Ref "AWS::Region", ap-northeast-2]
+        AssertDescription: Enable explanations in the Seoul region only.
   # 키 없이 스케줄만 켜면 수집 Lambda가 매달 아무것도 받지 않고 "건너뜀"으로 끝난다. 배포에서 막는다.
   SchedulesNeedApiKey:
     RuleCondition: !Equals [!Ref EnableSchedules, "true"]
@@ -161,6 +179,11 @@ Resources:
       # 추천 POST는 요청마다 월세 계약을 훑는 무거운 경로라 따로 낮게 잡는다(계정 Lambda 동시 10개).
       # /health/db는 인증 없이 요청마다 DB에 새로 연결한다. t3.micro 연결 수를 지키려고 낮게 건다.
       RouteSettings:
+        "POST /v1/explanations": !If
+          - ExplanationsOn
+          - ThrottlingBurstLimit: 2
+            ThrottlingRateLimit: 1
+          - !Ref "AWS::NoValue"
         "POST /v1/recommendations/areas":
           ThrottlingBurstLimit: 4
           ThrottlingRateLimit: 2
@@ -244,6 +267,29 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /health/db
             Method: GET
+
+  ExplanationFunction:
+    Type: AWS::Serverless::Function
+    Condition: ExplanationsOn
+    Properties:
+      CodeUri: .lambda-src/common
+      Handler: sari.api.explanations.handler
+      Environment:
+        Variables:
+          SARI_ENABLE_EXPLANATIONS: !Ref EnableExplanations
+          ANTHROPIC_SECRET_ARN: !Ref AnthropicSecretArn
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref AnthropicSecretArn
+      Events:
+        Explanations:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /v1/explanations
+            Method: POST
 
   # 이벤트 없이 수동으로만 부른다: aws lambda invoke --function-name <MigrateFunctionName> out.json
   MigrateFunction:
@@ -747,6 +793,9 @@ Outputs:
     Value: !Ref Distribution
   MigrateFunctionName:
     Value: !Ref MigrateFunction
+  ExplanationFunctionName:
+    Condition: ExplanationsOn
+    Value: !Ref ExplanationFunction
   DbEndpoint:
     Value: !GetAtt Database.Endpoint.Address
   VpcId:

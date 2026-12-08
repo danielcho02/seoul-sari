@@ -25,6 +25,49 @@
 | R-ONE 승인 원천 | rone-a_2024_00160 |
 | Lambda 런타임 | Python 3.12 |
 
+### 설명 API를 켜는 방법 (#20)
+
+기본 배포는 추천 템플릿을 표시한다. `EnableExplanations=false`이면 설명 함수와
+호출 권한을 생성하지 않는다. 기본 프런트 빌드도 설명 API를 호출하지 않는다.
+이 상태로 시연할 때는 Anthropic 키 등록과 Secrets Manager 비밀 생성도 생략한다.
+
+1. 유료 통합 검증을 시작할 때 Anthropic Console의 검증용 워크스페이스에서 전용 API 키를 생성한다.
+   AWS **서울(ap-northeast-2) → Secrets Manager → 새 보안 암호 저장 → 기타 유형의 보안 암호**에서
+   키/값에 `ANTHROPIC_API_KEY`와 발급받은 값을 입력한다. 비밀 이름은 `seoul-sari/anthropic`,
+   암호화 키는 `aws/secretsmanager`로 저장한다. 상세 화면에서 전체 ARN(끝의 임의 여섯 문자 포함)을 복사한다.
+   이 비밀은 스택 밖에서 관리하며 활성 기간에 Secrets Manager 요금이 발생할 수 있다.
+   [서울 Secrets Manager](https://ap-northeast-2.console.aws.amazon.com/secretsmanager/listsecrets?region=ap-northeast-2) · [보안 암호 생성](https://docs.aws.amazon.com/secretsmanager/latest/userguide/create_secret.html)
+2. 기존 서울 스택 배포의 파라미터와 비밀번호를 유지하면서 `EnableExplanations=true`와
+   `AnthropicSecretArn=<전체 ARN>`을 추가한다. 실행 역할과 `SeoulSariLambdaBoundary`가 **해당 ARN의**
+   `secretsmanager:GetSecretValue`를 허용하는지 확인한다. 변경 세트에서 설명 함수·호출 권한·HTTP API
+   경로를 확인한 뒤 적용한다. `ExplanationFunction`은 VPC 밖에서 HTTPS로 Claude Messages API를
+   호출하며 DB 비밀번호와 통근 좌표 파일을 받지 않는다. `POST /v1/explanations`에는 초당 1요청,
+   순간 최대 2요청의 라우트 스로틀을 적용한다.
+3. 같은 API를 사용하는 프런트를 `VITE_API_MODE=live`, `VITE_API_EXPLANATIONS_ENABLED=true`로 다시 빌드·배포한다.
+   API 키는 서버의 비밀 값으로만 입력한다. 브라우저에서 템플릿이 먼저 보이고, 요청 성공 후 설명이
+   바뀌며, HTTP 429나 제공자 오류에서는 템플릿이 유지되는지 확인한다.
+
+**일일 1달러 확인과 수동 중단.** 검증 담당자는 서울 스택 출력 `ExplanationFunctionName`으로
+CloudWatch Logs의 `/aws/lambda/<함수 이름>`을 찾는다. 검증 중에는 한국 시간 당일 00:00부터
+현재까지를 절대 시간 범위로 선택해 아래 Logs Insights 쿼리로 수신한 사용량을 합산한다.
+
+```text
+fields @message
+| parse @message /explanation_tokens input_tokens=(?<inputTokens>\d+) output_tokens=(?<outputTokens>\d+)/
+| filter ispresent(inputTokens)
+| stats sum(inputTokens) as inputTotal, sum(outputTokens) as outputTotal
+```
+
+일반 Messages API의 Haiku 4.5 입력·출력 단가가 100만 토큰당 각각 1달러·5달러일 때
+추정액은 `(inputTotal + 5 × outputTotal) / 1,000,000`달러다. 가격이 바뀌면 검증일 단가로 계산한다.
+응답이 끊기면 과금된 사용량이 Lambda 로그에 빠질 수 있으므로 전용 워크스페이스의 Anthropic
+Console 사용량·비용과 함께 확인한다. [Anthropic 공식 가격](https://platform.claude.com/docs/en/about-claude/pricing)
+
+당일 사용액이 **1달러에 도달하면** 검증을 중단하고 Anthropic Console에서 전용 키를 비활성화한다.
+이어서 서울 스택을 `EnableExplanations=false`로 갱신하고 live 프런트를 설명 플래그 기본값으로
+다시 빌드·배포한다. 브라우저에서 지역·건물 추천과 템플릿이 표시되고 설명 POST가 발생하지
+않는지 확인한다. 일일 중단은 담당자가 수행하며 라우트 스로틀은 개별 요청 빈도를 제한한다.
+
 ### 계정 및 권한
 
 개인 AWS 계정에서는 Learner Lab의 LabRole 대신 SAM이 생성하는

@@ -17,12 +17,12 @@
 - 데이터 파이프라인: Python 3.12(httpx, lxml, pandas, geopandas, pyproj). EventBridge 규칙(SAM `Schedule`, IAM 역할 불필요 — `docs/plan.md` D7) → 수집 Lambda → S3 원본 스냅샷(`raw/<출처>/<수집일>/`) → 정제 → DB. 서울시 API는 2026-12-02 AWS 환경 점검에서 타임아웃되어 국내 PC 수집 후 S3 업로드 경로를 유지한다. data.go.kr 병원정보서비스와 R-ONE의 AWS 호출은 정상 응답을 확인했지만 기존 수집 경로 및 자동화 설계는 임의로 변경하지 않는다(`docs/env-check.md`, `docs/plan.md` 3장).
 - 통근시간: 지하철 그래프 + 표준 라이브러리 `heapq` 다익스트라(MVP). 버스는 2단계(KTDB GTFS + r5py)
 - DB: Amazon RDS for PostgreSQL + PostGIS
-- AI: scikit-learn(예상 월세 추정). 추천 이유는 템플릿 문장을 기본으로 사용한다. Amazon Bedrock의 Claude 경량 모델은 2026-12-02 환경 점검에서 호출 권한 부족이 확인됐으므로 실제 호출 성공 전에는 활성화하지 않는다(D5·D7).
+- AI: scikit-learn(예상 월세 추정). 추천 이유는 템플릿 문장을 기본으로 사용한다. S7b를 활성화하면 별도 설명 Lambda가 서버 측 키로 Anthropic Messages API를 호출한다. 실패하면 템플릿 문장을 유지한다(#20).
 - 프런트: TypeScript + React + Vite, 카카오맵 JS SDK → S3 정적 배포. 2026-12-02 환경 점검에서 CloudFront OAC 생성 권한 부족을 확인했으므로 S3 웹사이트(HTTP)를 유지한다(`docs/plan.md` D7).
 - IaC·CI: AWS SAM, GitHub Actions(PR마다 ruff·pytest·vitest)
 - 도구: uv, ruff, pytest / npm, ESLint, Vitest
 - 구조: `backend/`(API와 배치 잡이 공통 코드를 공유하는 Python 프로젝트 하나), `frontend/`, `infra/`, `docs/`
-- 비용: NAT 게이트웨이를 만들지 않는다. 외부 API를 부르는 수집 Lambda와 Bedrock 호출 Lambda는 VPC 밖에 두고, RDS를 쓰는 Lambda만 VPC 안에 둔다(S3는 게이트웨이 엔드포인트). 사용자 목적지 주소 검색은 브라우저에서 카카오 JS SDK로 한다.
+- 비용: NAT 게이트웨이를 만들지 않는다. 외부 API를 부르는 수집 Lambda와 Claude API 호출 Lambda는 VPC 밖에 두고, RDS를 쓰는 Lambda만 VPC 안에 둔다(S3는 게이트웨이 엔드포인트). 사용자 목적지 주소 검색은 브라우저에서 카카오 JS SDK로 한다.
 - AWS 환경: AWS Academy Learner Lab
 
 ## 데이터 규칙 (반드시 지킨다)
@@ -37,7 +37,7 @@
    - 단독·다가구는 지번이 없어 법정동 단위까지만 쓴다.
 5. 편의시설: 소상공인 상가(상권)정보(15083033·15012005, WGS84), 행정안전부 인허가 API(EPSG:5174 — 변환할 때 towgs84 파라미터를 확인하고, 영업상태로 거른다), 심평원 병원·약국(15001698·15001673), 공원·도서관 표준데이터.
 6. 치안은 행정동 단위 공공 통계가 없다. 쓴다면 CCTV·비상벨 같은 대리지표이고, 화면에 그렇게 밝힌다.
-7. API 키는 `.env`에만 둔다. 사용자 요청을 처리하는 중에는 data.go.kr을 호출하지 않는다. data.go.kr 인증키 이중 인코딩 오류(`SERVICE_KEY_IS_NOT_REGISTERED_ERROR`)에 주의한다.
+7. 로컬 API 키는 `.env`에 둔다. 운영 Claude API 키는 서울 Secrets Manager에 둔다. 사용자 요청을 처리하는 중에는 data.go.kr을 호출하지 않는다. data.go.kr 인증키 이중 인코딩 오류(`SERVICE_KEY_IS_NOT_REGISTERED_ERROR`)에 주의한다.
 
 ## 명령어
 

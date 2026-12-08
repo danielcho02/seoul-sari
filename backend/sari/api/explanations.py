@@ -1,0 +1,291 @@
+"""서울 시연의 독립 설명 Lambda. 모델에 숫자와 고정 문구만 전달한다."""
+
+import asyncio
+import json
+import logging
+import os
+import re
+from contextlib import suppress
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+import httpx
+from fastapi import APIRouter, Depends, FastAPI, Request
+from mangum import Mangum
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from sari.api.errors import register_error_handlers
+from sari.api.schemas import ErrorEnvelope
+
+# 행정동 이름은 adm_dong_20260701.geojson, 역 이름은 서울 통근 그래프에서 투영했다.
+# 그래프 SHA-256: d485e9b800a7980c724e80f4dacb67055db7cb938405fd1558864572f70dc3ef
+CODES: dict[str, dict[str, str]] = json.loads(
+    Path(__file__).with_name("explanation_codes.json").read_text(encoding="utf-8")
+)
+MODEL = "claude-haiku-4-5-20251001"
+MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+CARD_TIMEOUT = 3.0
+BATCH_TIMEOUT = 4.8  # Lambda 응답 직렬화 시간을 포함해 전체 5초 이내를 목표로 한다.
+logger = logging.getLogger(__name__)
+
+
+class ExplanationFacts(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    adm_cd10: str = Field(pattern=r"^[0-9]{10}$")
+    station_id: str = Field(min_length=1, max_length=32)
+    median_rent: float = Field(ge=0, le=100_000, multiple_of=0.1, description="월세 중앙값(만원)")
+    commute_min: int = Field(ge=0, le=120)
+    walk_min: int = Field(ge=0, le=240)
+    budget_fit_share: float = Field(ge=0, le=1, multiple_of=0.0001)
+
+    @field_validator("adm_cd10")
+    @classmethod
+    def known_dong(cls, code: str) -> str:
+        if code not in CODES["dongs"]:
+            raise ValueError("unknown dong")
+        return code
+
+    @field_validator("station_id")
+    @classmethod
+    def known_station(cls, code: str) -> str:
+        if code not in CODES["stations"]:
+            raise ValueError("unknown station")
+        return code
+
+
+class ExplanationItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(pattern=r"^(?:[0-9]|[0-9]{10})$", description="요청 내 순번 또는 행정동 코드")
+    facts: ExplanationFacts
+
+
+class ExplanationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    items: Annotated[list[ExplanationItem], Field(min_length=1, max_length=10)]
+
+    @model_validator(mode="after")
+    def unique_ids(self) -> Self:
+        if len({item.id for item in self.items}) != len(self.items):
+            raise ValueError("duplicate id")
+        return self
+
+
+class ExplanationResult(BaseModel):
+    id: str
+    text: str
+    source: Literal["llm", "template"]
+
+
+class ExplanationData(BaseModel):
+    items: list[ExplanationResult]
+
+
+class ExplanationEnvelope(BaseModel):
+    success: Literal[True] = True
+    data: ExplanationData
+    error: None = None
+    meta: None = None
+
+
+def _number(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+_TEMPLATE = (
+    "[동]의 월세 중앙값은 [월세]이고 예산에 맞는 거래 비율은 [예산비율]입니다. "
+    "[역]까지 도보로 [역도보], 목적지까지는 [통근] 걸립니다."
+)
+_NUMBER_SLOTS = ("월세", "예산비율", "통근", "역도보")
+_SLOT = re.compile(r"\[(동|역|월세|예산비율|통근|역도보)\]")
+_MEANING = re.compile(
+    r"(?P<월세>월세|임대료)|(?P<예산비율>예산)|(?P<통근>통근|출근|목적지)"
+    r"|(?P<역도보>\[역\]|도보|걸어|걷)"
+)
+# 숫자 없는 한국어 초안에도 한글로 쓴 수량이나 별도 판단을 덧붙일 수 있다.
+_UNSUPPORTED = re.compile(
+    r"안전|위험|치안|범죄|보장|확실|무조건|반드시|최고|최저|가장|최적|투자|수익|저렴|비싸"
+    r"|병원|편의점|학군|학교|방범|대출|환승|평균|초과|미만|이상|이하|넘는|넘은"
+    r"|벗어|맞지|들지|넘지|않|불가능|밖의|밖에|부족|절반|대부분|대다수"
+    r"|[영공일이삼사오육칠팔구십백천만억한두세네열반]+\s*(?:만?원|퍼센트|프로|분|시간|배|km)"
+)
+_UNIT_SUFFIX = re.compile(r"\]\s*(?:만?원|퍼센트|프로|분|시간|배)")
+_NUM_SLOT = re.compile(r"\[(월세|예산비율|통근|역도보)\]")
+
+
+def fact_values(facts: ExplanationFacts) -> dict[str, str]:
+    station = CODES["stations"][facts.station_id]
+    rent = Decimal(str(facts.median_rent)).quantize(Decimal("0.1"))
+    share = (Decimal(str(facts.budget_fit_share)) * 100).quantize(Decimal("0.01"))
+    return {
+        "동": CODES["dongs"][facts.adm_cd10],
+        "역": station if station.endswith("역") else station + "역",
+        "월세": _number(rent) + "만원",
+        "예산비율": _number(share) + "%",
+        "통근": f"{facts.commute_min}분",
+        "역도보": f"{facts.walk_min}분",
+    }
+
+
+def fill_slots(text: str, values: dict[str, str]) -> str:
+    return _SLOT.sub(lambda m: values[m[1]], text)
+
+
+def verified_text(text: str, values: dict[str, str]) -> str | None:
+    """역할이 맞는 슬롯만 실제 이름·수치로 치환한다. 자유 문장의 의미 평가는 별도로 수행한다."""
+    text = " ".join(text.split())
+    if len(text) > 300 or not text.endswith((".", "다", "요")):
+        return None
+    slots = _SLOT.findall(text)
+    if sorted(slots) != sorted(values):
+        return None
+    if any(not _NUM_SLOT.search(sentence) for sentence in text.split(".") if sentence.strip()):
+        return None
+    plain = _SLOT.sub("", text)
+    if (
+        not re.fullmatch(r"[가-힣 ,.·]+", plain)
+        or _UNSUPPORTED.search(plain)
+        or _UNIT_SUFFIX.search(text)
+    ):
+        return None
+
+    previous = 0
+    for match in _NUM_SLOT.finditer(text):
+        prefix = text[previous : match.start()].rsplit(".", 1)[-1]
+        roles = list(_MEANING.finditer(prefix))
+        if not roles or roles[-1].lastgroup != match[1]:
+            return None
+        if match[1] == "월세" and not re.search(r"중앙값|중간값", prefix):
+            return None
+        if match[1] == "역도보" and "[역]" not in prefix:
+            return None
+        previous = match.end()
+    return fill_slots(text, values)
+
+
+def _api_key(arn: str) -> str:
+    import boto3
+    from botocore.config import Config
+
+    config = Config(connect_timeout=1, read_timeout=1, retries={"total_max_attempts": 1})
+    secrets = boto3.client("secretsmanager", config=config)
+    try:
+        key = json.loads(secrets.get_secret_value(SecretId=arn)["SecretString"])[
+            "ANTHROPIC_API_KEY"
+        ]
+    finally:
+        secrets.close()
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("empty server secret")
+    return key
+
+
+_SYSTEM = (
+    "서울 지역 추천 카드에 쓸 자연스러운 한국어 설명을 두 문장으로 작성하세요. "
+    "[동]과 [역]은 이름, [월세]는 월세 중앙값, [예산비율]은 예산에 맞는 거래 비율, "
+    "[통근]은 목적지까지 걸리는 시간, [역도보]는 해당 역까지 도보 시간입니다. "
+    "여섯 슬롯을 각각 한 번 그대로 쓰세요. 각 수치 슬롯 앞에 해당 의미를 밝혀 주세요. "
+    "역까지 걷는 시간에는 앞에 [역]을 쓰세요. 숫자와 단위는 서버가 채웁니다. "
+    "숫자·단위·새 사실·평가·보장·비교·지명은 추가하지 마세요. 설명 문장만 출력하세요."
+)
+
+
+async def _generate(
+    client: httpx.AsyncClient, values: dict[str, str], key: str
+) -> tuple[str | None, int, int]:
+    payload = {slot: values[slot] for slot in _NUMBER_SLOTS}
+    async with asyncio.timeout(CARD_TIMEOUT):
+        response = await client.post(
+            MESSAGES_URL,
+            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+            json={
+                "model": MODEL,
+                "max_tokens": 96,
+                "system": _SYSTEM,
+                "messages": [{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+            },
+        )
+        response.raise_for_status()
+        body = response.json()
+        usage = body["usage"]
+        tokens_in, tokens_out = usage["input_tokens"], usage["output_tokens"]
+        if (
+            type(tokens_in) is not int
+            or type(tokens_out) is not int
+            or min(tokens_in, tokens_out) < 0
+        ):
+            raise ValueError("invalid usage")
+        blocks = body["content"]
+        if (
+            body.get("stop_reason") == "end_turn"
+            and isinstance(blocks, list)
+            and len(blocks) == 1
+            and isinstance(blocks[0], dict)
+            and blocks[0].get("type") == "text"
+            and isinstance(blocks[0].get("text"), str)
+        ):
+            return verified_text(blocks[0]["text"], values), tokens_in, tokens_out
+        return None, tokens_in, tokens_out
+
+
+router = APIRouter()
+
+
+def generation_enabled(request: Request) -> bool:
+    """로컬 웹 서버·SAM에는 실제 키와 외부 모델 호출을 허용하지 않는다."""
+    return (
+        os.environ.get("SARI_ENABLE_EXPLANATIONS") == "true"
+        and "aws.event" in request.scope
+        and os.environ.get("AWS_SAM_LOCAL", "").lower() != "true"
+    )
+
+
+@router.post(
+    "/v1/explanations",
+    response_model=ExplanationEnvelope,
+    responses={413: {"model": ErrorEnvelope}, 422: {"model": ErrorEnvelope}},
+)
+async def explain(
+    request: ExplanationRequest, enabled: Annotated[bool, Depends(generation_enabled)]
+) -> ExplanationEnvelope:
+    items = request.items
+    values = [fact_values(item.facts) for item in items]
+    results = [
+        ExplanationResult(
+            id=item.id,
+            source="template",
+            text=fill_slots(_TEMPLATE, facts),
+        )
+        for item, facts in zip(items, values, strict=True)
+    ]
+    tokens_in = tokens_out = 0
+
+    async def generate_one(client: httpx.AsyncClient, index: int, key: str) -> None:
+        nonlocal tokens_in, tokens_out
+        try:
+            text, used_in, used_out = await _generate(client, values[index], key)
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
+            return
+        if text is not None:
+            item = items[index]
+            results[index] = ExplanationResult(id=item.id, text=text, source="llm")
+        tokens_in += used_in
+        tokens_out += used_out
+
+    arn = os.environ.get("ANTHROPIC_SECRET_ARN")
+    if enabled and arn:
+        # 비밀 조회·인증·통신 오류 원문에는 요청 값이 포함될 수 있다. 이미 만든 템플릿을 쓴다.
+        with suppress(Exception):
+            async with asyncio.timeout(BATCH_TIMEOUT):
+                key = await asyncio.to_thread(_api_key, arn)
+                async with httpx.AsyncClient(timeout=CARD_TIMEOUT, trust_env=False) as client:
+                    await asyncio.gather(*(generate_one(client, i, key) for i in range(len(items))))
+    logger.info("explanation_tokens input_tokens=%d output_tokens=%d", tokens_in, tokens_out)
+    return ExplanationEnvelope(data=ExplanationData(items=results))
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+register_error_handlers(app)
+app.include_router(router)
+logger.setLevel(logging.INFO)
+handler = Mangum(app, lifespan="off")

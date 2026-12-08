@@ -1,5 +1,5 @@
 // 빌드 결과물(dist)에 REST 키·비밀값이 들어가지 않았는지 확인한다. `npm run build` 뒤에 `npm run check:bundle`.
-// 1) 변수 이름 흔적(KAKAO_REST, REST_API_KEY)  2) .env 파일과 현재 환경의 비공개 변수 값.
+// 1) 변수 이름 흔적(KAKAO_REST, REST_API_KEY, ANTHROPIC_API_KEY)  2) .env 파일과 현재 환경의 비공개 변수 값.
 // 공개해도 되는 접두사(vite.config.ts의 envPrefix)인 VITE_API_·KAKAO_JS_는 검사하지 않는다.
 // 값은 출력하지 않고 변수 이름과 파일만 알린다.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
@@ -10,7 +10,7 @@ const frontend = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(frontend, 'dist')
 const PUBLIC_PREFIXES = ['VITE_API_', 'KAKAO_JS_']
 const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD/i
-const NAME_PATTERNS = [/KAKAO_REST/, /REST_API_KEY/]
+const NAME_PATTERNS = [/KAKAO_REST/, /REST_API_KEY/, /ANTHROPIC_API_KEY/]
 const MIN_SECRET_LENGTH = 8
 
 function files(dir) {
@@ -66,4 +66,4 @@ if (problems.length) {
 const checked = new Set(secrets.map(([n]) => n)).size
 console.log(`check:bundle 통과 — 파일 ${files(dist).length}개, 비공개 변수 ${checked}개 검사`)
 // CI처럼 .env가 없으면 값 비교 없이 변수 이름 흔적만 본다.
-if (checked === 0) console.warn('주의: 비교할 비공개 값이 없어 KAKAO_REST·REST_API_KEY 문자열만 검사했습니다.')
+if (checked === 0) console.warn('주의: 비교할 비공개 값이 없어 KAKAO_REST·REST_API_KEY·ANTHROPIC_API_KEY 문자열만 검사했습니다.')

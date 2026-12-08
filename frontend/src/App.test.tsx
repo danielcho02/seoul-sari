@@ -218,6 +218,28 @@ describe('results (personas on the mock API)', () => {
     expect(status()).toHaveTextContent('후보 12곳 중 10곳')
   })
 
+  it('shows the recommendation template while explanations load and replaces only the generated area', async () => {
+    let finish!: (texts: Map<string, string>) => void
+    const explainAreas = vi.fn<NonNullable<AreaClient['explainAreas']>>(
+      () => new Promise((resolve) => { finish = resolve }),
+    )
+    const { user } = setup(undefined, { isSample: false, explainAreas })
+    await search(user, P1)
+    const cards = await railItems()
+    await user.click(cards[0])
+    const [areas] = explainAreas.mock.calls[0]
+    await user.click(screen.getByText('근거', { selector: 'summary' }))
+    expect(screen.getByText(areas[0].reason.text)).toBeVisible()
+    await act(async () => finish(new Map([[areas[0].adm_cd10, '새 추천 이유 문장입니다.']])))
+    expect(screen.getByText('새 추천 이유 문장입니다.')).toBeVisible()
+    expect(screen.getByText(/Claude가 작성한 설명/)).toBeVisible()
+    expect(screen.queryByText(areas[0].reason.text)).not.toBeInTheDocument()
+    await user.click(cards[1])
+    expect(screen.getByText(areas[1].reason.text)).toBeInTheDocument()
+    expect(screen.queryByText(/Claude가 작성한 설명/)).not.toBeInTheDocument()
+    expect(explainAreas).toHaveBeenCalledTimes(1)
+  })
+
   it('opens the detail: own dong photo, four numbers, factors, data quality, collapsed 근거 and building slot', async () => {
     const { user } = setup()
     await search(user, P1)

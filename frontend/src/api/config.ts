@@ -8,6 +8,7 @@ import type { AreaClient } from './types'
 //   → 아무것도 없으면 목업이라 README 목업 실행법이 그대로 돌고, docs/deploy.md처럼 API 주소만 주고 빌드해도 목업이 배포되지 않는다.
 // VITE_API_BASE_URL: 배포본의 API 주소. 비어 있으면 같은 출처(로컬 Vite 프록시 → uvicorn 8000).
 export interface ApiEnv {
+  VITE_API_EXPLANATIONS_ENABLED?: string
   VITE_API_MODE?: string
   VITE_API_BASE_URL?: string
 }
@@ -24,5 +25,9 @@ export function clientMode(env: ApiEnv = import.meta.env): ClientMode {
 export const apiBaseUrl = (env: ApiEnv = import.meta.env): string => (env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
 
 export function pickClient(env: ApiEnv = import.meta.env): AreaClient {
-  return clientMode(env) === 'live' ? createHttpClient({ baseUrl: apiBaseUrl(env) }) : mockClient
+  if (clientMode(env) !== 'live') return mockClient
+  return createHttpClient({
+    baseUrl: apiBaseUrl(env),
+    explanationsEnabled: env.VITE_API_EXPLANATIONS_ENABLED === 'true',
+  })
 }

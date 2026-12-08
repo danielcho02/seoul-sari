@@ -94,6 +94,13 @@ jobs:
       # Lambda 패키징 및 빌드
       - run: python infra/build_lambda.py
 
+      - name: 설명 Lambda 핸들러와 코드표 패키징 확인
+        run: |
+          cd infra/.aws-sam/build/ExplanationFunction
+          test -s sari/api/explanations.py
+          test -s sari/api/explanation_codes.json
+          test ! -e data/derived
+
       - name: API 패키지 크기 (압축 해제 한도 250MB, 여유를 두고 240MB 미만)
         run: |
           size=$(du -sm infra/.aws-sam/build/ApiFunction | cut -f1)

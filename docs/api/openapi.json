@@ -253,6 +253,54 @@
           }
         }
       }
+    },
+    "/v1/explanations": {
+      "post": {
+        "summary": "Explain",
+        "operationId": "explain_v1_explanations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplanationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplanationEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1657,6 +1705,167 @@
           "rent"
         ],
         "title": "ExpectedStep"
+      },
+      "ExplanationData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExplanationResult"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ExplanationData"
+      },
+      "ExplanationEnvelope": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": true,
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/ExplanationData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          },
+          "meta": {
+            "type": "null",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "ExplanationEnvelope"
+      },
+      "ExplanationFacts": {
+        "properties": {
+          "adm_cd10": {
+            "type": "string",
+            "pattern": "^[0-9]{10}$",
+            "title": "Adm Cd10"
+          },
+          "station_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Station Id"
+          },
+          "median_rent": {
+            "type": "number",
+            "multipleOf": 0.1,
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Median Rent",
+            "description": "월세 중앙값(만원)"
+          },
+          "commute_min": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 0.0,
+            "title": "Commute Min"
+          },
+          "walk_min": {
+            "type": "integer",
+            "maximum": 240.0,
+            "minimum": 0.0,
+            "title": "Walk Min"
+          },
+          "budget_fit_share": {
+            "type": "number",
+            "multipleOf": 0.0001,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Budget Fit Share"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adm_cd10",
+          "station_id",
+          "median_rent",
+          "commute_min",
+          "walk_min",
+          "budget_fit_share"
+        ],
+        "title": "ExplanationFacts"
+      },
+      "ExplanationItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^(?:[0-9]|[0-9]{10})$",
+            "title": "Id",
+            "description": "요청 내 순번 또는 행정동 코드"
+          },
+          "facts": {
+            "$ref": "#/components/schemas/ExplanationFacts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "facts"
+        ],
+        "title": "ExplanationItem"
+      },
+      "ExplanationRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExplanationItem"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ExplanationRequest"
+      },
+      "ExplanationResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "llm",
+              "template"
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "source"
+        ],
+        "title": "ExplanationResult"
       },
       "Funnel": {
         "properties": {

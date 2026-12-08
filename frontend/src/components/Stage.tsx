@@ -32,6 +32,7 @@ interface Props {
   sorted: Area[]
   sort: SortKey
   selected: Area | undefined
+  explanation?: string
   hoveredId: string | null
   focus: MapFocus
   level: FocusLevel
@@ -178,6 +179,7 @@ export default function Stage({ headingRef, errorRef, ...p }: Props) {
         <DetailPanel
           key={selected.adm_cd10}
           area={selected}
+          explanation={p.explanation}
           meta={state.meta}
           isSample={p.isSample}
           level={p.level}

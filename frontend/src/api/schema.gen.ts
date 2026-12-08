@@ -98,6 +98,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/explanations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explain */
+        post: operations["explain_v1_explanations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -745,6 +762,69 @@ export interface components {
              */
             rent: number;
         };
+        /** ExplanationData */
+        ExplanationData: {
+            /** Items */
+            items: components["schemas"]["ExplanationResult"][];
+        };
+        /** ExplanationEnvelope */
+        ExplanationEnvelope: {
+            /**
+             * Success
+             * @default true
+             * @constant
+             */
+            success: true;
+            data: components["schemas"]["ExplanationData"];
+            /** Error */
+            error?: null;
+            /** Meta */
+            meta?: null;
+        };
+        /** ExplanationFacts */
+        ExplanationFacts: {
+            /** Adm Cd10 */
+            adm_cd10: string;
+            /** Station Id */
+            station_id: string;
+            /**
+             * Median Rent
+             * @description 월세 중앙값(만원)
+             */
+            median_rent: number;
+            /** Commute Min */
+            commute_min: number;
+            /** Walk Min */
+            walk_min: number;
+            /** Budget Fit Share */
+            budget_fit_share: number;
+        };
+        /** ExplanationItem */
+        ExplanationItem: {
+            /**
+             * Id
+             * @description 요청 내 순번 또는 행정동 코드
+             */
+            id: string;
+            facts: components["schemas"]["ExplanationFacts"];
+        };
+        /** ExplanationRequest */
+        ExplanationRequest: {
+            /** Items */
+            items: components["schemas"]["ExplanationItem"][];
+        };
+        /** ExplanationResult */
+        ExplanationResult: {
+            /** Id */
+            id: string;
+            /** Text */
+            text: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "llm" | "template";
+        };
         /**
          * Funnel
          * @description 하드 필터 단계별로 남은 건물 수(앞 단계를 통과한 것 중).
@@ -1242,6 +1322,48 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    explain_v1_explanations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExplanationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplanationEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
