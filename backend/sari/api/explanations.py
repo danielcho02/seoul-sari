@@ -56,8 +56,17 @@ class ExplanationFacts(BaseModel):
 
 class ExplanationItem(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    id: str = Field(pattern=r"^(?:[0-9]|[0-9]{10})$", description="요청 내 순번 또는 행정동 코드")
+    id: str = Field(
+        pattern=r"^(?:[0-9]|[0-9]{10})$",
+        description="한 자리 순번 또는 facts.adm_cd10과 같은 행정동 코드",
+    )
     facts: ExplanationFacts
+
+    @model_validator(mode="after")
+    def match_dong_code(self) -> Self:
+        if len(self.id) == 10 and self.id != self.facts.adm_cd10:
+            raise ValueError("id must match facts.adm_cd10")
+        return self
 
 
 class ExplanationRequest(BaseModel):

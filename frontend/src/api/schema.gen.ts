@@ -803,7 +803,7 @@ export interface components {
         ExplanationItem: {
             /**
              * Id
-             * @description 요청 내 순번 또는 행정동 코드
+             * @description 한 자리 순번 또는 facts.adm_cd10과 같은 행정동 코드
              */
             id: string;
             facts: components["schemas"]["ExplanationFacts"];

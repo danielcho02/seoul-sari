@@ -249,6 +249,8 @@ def test_accepts_explicit_budget_fit_and_station_walk_clauses(budget, walk):
         payload(*map(str, range(11))),
         payload("0", "0"),
         payload("address"),
+        payload("1111053000"),  # 등록된 다른 행정동
+        payload("0000000000"),  # 미등록 코드
         {"items": [{"id": "0", "facts": {**FACTS, "lat": 37.5}}]},
         {"items": [{"id": "0", "facts": {**FACTS, "adm_cd10": "0000000000"}}]},
         {"items": [{"id": "0", "facts": {**FACTS, "station_id": "arbitrary station"}}]},
