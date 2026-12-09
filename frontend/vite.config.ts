@@ -25,7 +25,7 @@ function photoIndex(): Plugin {
 const config: UserConfig = {
   plugins: [react(), photoIndex()],
   // REST 키(KAKAO_REST_API_KEY 등)가 번들에 들어가지 않도록 노출 접두사를 좁힌다.
-  envPrefix: ['VITE_API_', 'KAKAO_JS_'],
+  envPrefix: ['VITE_API_', 'VITE_MAP_PROVIDER', 'KAKAO_JS_'],
   // 앱(index.html)과 사진 출처 페이지(credits.html). 출처 페이지만 credits.json 전체를 읽는다.
   build: {
     rolldownOptions: {
@@ -42,8 +42,13 @@ const config: UserConfig = {
   test: {
     environment: 'jsdom',
     // 개발자의 .env.local 값이 테스트 결과를 바꾸지 않게 고정한다.
-    // 카카오 키가 없을 때의 대체 화면이 기본이다. 키가 있는 경로는 테스트에서 vi.stubEnv로 켠다.
-    env: { VITE_API_BASE_URL: '', VITE_API_MODE: '', KAKAO_JS_KEY: '' },
+    // 기본 지도는 SVG다. 카카오 지도 경로는 테스트에서 명시적으로 켠다.
+    env: {
+      VITE_API_BASE_URL: '',
+      VITE_API_MODE: '',
+      VITE_MAP_PROVIDER: '',
+      KAKAO_JS_KEY: '',
+    },
     setupFiles: ['./src/test-setup.ts'],
     // 화면 전체를 도는 jsdom 테스트는 바쁜 PC·CI에서 5초 기본값을 넘기곤 한다(실패가 아니라 시간 초과).
     testTimeout: 15_000,

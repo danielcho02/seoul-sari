@@ -82,6 +82,7 @@ function expectNothingLeaked(sinks: ReturnType<typeof spyOnSinks>) {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   kakao.key = ''
 })
 
@@ -105,30 +106,35 @@ describe('destination privacy', () => {
     expectNothingLeaked(sinks)
   })
 
-  it('keeps a searched address out of storage, the URL and the console (Kakao path)', async () => {
-    kakao.key = 'js-key'
-    kakao.load.mockResolvedValue(fakeSdk)
-    const fetchMock = vi.fn(async (url: string) => Response.json(url.endsWith('.geojson') ? { features: [] } : { status: 'ok' }))
-    vi.stubGlobal('fetch', fetchMock)
-    const recommend = vi.fn(createMockRecommend(0))
-    const sinks = spyOnSinks()
-    const user = userEvent.setup()
+  it.each(['svg', 'kakao'])(
+    'keeps a searched address out of storage, the URL and the console (%s map)',
+    async (provider) => {
+      vi.stubEnv('VITE_MAP_PROVIDER', provider)
+      kakao.key = 'js-key'
+      kakao.load.mockResolvedValue(fakeSdk)
+      const fetchMock = vi.fn(async (url: string) => Response.json(url.endsWith('.geojson') ? { features: [] } : { status: 'ok' }))
+      vi.stubGlobal('fetch', fetchMock)
+      const recommend = vi.fn(createMockRecommend(0))
+      const sinks = spyOnSinks()
+      const user = userEvent.setup()
 
-    render(<App client={{ ...mockClient, recommend }} />)
-    await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '우리 회사{Enter}')
-    await user.click(await screen.findByRole('button', { name: /우리 회사 선택/ }))
-    await user.click(screen.getByRole('button', { name: '동네 찾기' }))
-    await screen.findByRole('list', { name: '추천 동 순위' })
+      render(<App client={{ ...mockClient, recommend }} />)
+      await user.type(await screen.findByRole('searchbox', { name: '목적지 검색' }), '우리 회사{Enter}')
+      await user.click(await screen.findByRole('button', { name: /우리 회사 선택/ }))
+      await user.click(screen.getByRole('button', { name: '동네 찾기' }))
+      await screen.findByRole('list', { name: '추천 동 순위' })
 
-    // 좌표는 요청 본문으로만 나가고, 주소·장소 이름은 요청에도 없다. 화면 요약 줄에만 보인다.
-    expect(recommend.mock.calls[0][0].destination).toEqual({ lat: 37.5665, lng: 126.978 })
-    expect(JSON.stringify(recommend.mock.calls[0][0])).not.toMatch(/우리 회사|세종대로/)
-    expect(fetchMock.mock.calls.map(([u]) => u).join(' ')).not.toMatch(/37\.56|126\.97|%EC%9A%B0/)
-    expect(screen.getByRole('button', { name: /^조건 바꾸기: 우리 회사/ })).toBeInTheDocument()
-    expectNothingLeaked(sinks)
-  })
+      // 좌표는 요청 본문으로만 나가고, 주소·장소 이름은 요청에도 없다. 화면 요약 줄에만 보인다.
+      expect(recommend.mock.calls[0][0].destination).toEqual({ lat: 37.5665, lng: 126.978 })
+      expect(JSON.stringify(recommend.mock.calls[0][0])).not.toMatch(/우리 회사|세종대로/)
+      expect(fetchMock.mock.calls.map(([u]) => u).join(' ')).not.toMatch(/37\.56|126\.97|%EC%9A%B0/)
+      expect(screen.getByRole('button', { name: /^조건 바꾸기: 우리 회사/ })).toBeInTheDocument()
+      expectNothingLeaked(sinks)
+    },
+  )
 
   it('keeps geocoder results in memory for pins only: never in storage, the URL, logs or any request (data rule 1)', async () => {
+    vi.stubEnv('VITE_MAP_PROVIDER', 'kakao')
     // 지오코더가 돌려주는 좌표·주소는 화면에서 볼 수 없는 고유한 값으로 둔다. 어디에 새어도 이 값으로 잡힌다.
     const GEO = { x: '126.9876543', y: '37.4321987', address_name: '지오코더 전용 주소 99-9' }
     const GEO_TRACE = /126\.9876543|37\.4321987|지오코더 전용/

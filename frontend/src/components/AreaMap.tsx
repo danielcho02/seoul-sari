@@ -14,10 +14,15 @@ const GEOJSON_URL = `${import.meta.env.BASE_URL}data/adm_dong_20260701.geojson`
 
 type Ring = [number, number][]
 
-// 기본은 우리 SVG 지도. KAKAO_JS_KEY가 있을 때만 카카오 지도를 쓴다(같은 props, hover·단계 확대는 SVG 지도만).
+// 결과 지도는 기본으로 우리 SVG 지도를 사용한다.
+// 카카오 키는 장소 검색·건물 지오코딩에 독립적으로 사용한다.
+// VITE_MAP_PROVIDER=kakao를 명시하고 카카오 키가 있을 때만 카카오 결과 지도를 사용한다.
 export default function AreaMap(props: Props) {
   const key = kakaoJsKey()
-  if (!key) return <SeoulMap {...props} />
+  const provider = import.meta.env.VITE_MAP_PROVIDER
+
+  if (provider !== 'kakao' || !key) return <SeoulMap {...props} />
+
   return <KakaoAreaMap {...props} jsKey={key} />
 }
 
