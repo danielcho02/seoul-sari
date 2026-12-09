@@ -183,6 +183,14 @@ def test_reads_expected_json_key_from_configured_secret_without_retry(monkeypatc
         DRAFT.replace("중앙값", "평균"),
         DRAFT.replace("들어오는 거래", "들어오지 않는 거래"),
         DRAFT.replace("들어오는 거래", "벗어나는 거래"),
+        DRAFT.replace("예산에 들어오는 거래", "예산 밖 거래"),
+        DRAFT.replace("예산에 들어오는 거래", "예산보다 비싼 거래"),
+        DRAFT.replace("예산에 들어오는 거래", "예산을 웃도는 거래"),
+        DRAFT.replace("[예산비율]입니다.", "[예산비율]이 아닙니다."),
+        DRAFT.replace("[역]까지 걷는 데에는", "[역]까지 자동차로"),
+        DRAFT.replace("[역]까지 걷는 데에는", "[역]까지 도보 대신 버스로"),
+        DRAFT.replace("[역도보]이 듭니다.", "[역도보]이 아닙니다."),
+        DRAFT.replace("[동]에서 거래된", "앞서 말한 도보 시간은 그 반대이며 [동]에서 거래된"),
         DRAFT + " 주변에 공원이 있습니다.",
         DRAFT + "<p>공원</p>",
         " ",
@@ -190,6 +198,27 @@ def test_reads_expected_json_key_from_configured_secret_without_retry(monkeypatc
 )
 def test_rejects_missing_swapped_or_additional_claims(draft):
     assert ex.verified_text(draft, ex.fact_values(ex.ExplanationFacts(**FACTS))) is None
+
+
+@pytest.mark.parametrize(
+    ("budget", "walk"),
+    [
+        ("예산에 맞는 거래 비율은", "[역]까지의 도보 시간은 [역도보]이고"),
+        ("예산에 맞는 거래의 비율은", "[역]까지 걷는 시간은 [역도보]이고"),
+        ("예산에 들어오는 거래의 비율은", "[역]까지는 걸어서 [역도보]이 걸리고,"),
+        (
+            "예산에 맞는 거래, 즉 예산 안에 드는 거래의 비율은",
+            "[역]까지 도보로는 [역도보]이 걸리고",
+        ),
+    ],
+)
+def test_accepts_explicit_budget_fit_and_station_walk_clauses(budget, walk):
+    draft = (
+        f"[동]의 월세 중앙값은 [월세]이며 {budget} [예산비율]입니다. "
+        f"{walk} 목적지까지는 [통근]입니다."
+    )
+    values = ex.fact_values(ex.ExplanationFacts(**FACTS))
+    assert ex.verified_text(draft, values) == ex.fill_slots(draft, values)
 
 
 @pytest.mark.parametrize(

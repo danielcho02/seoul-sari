@@ -100,13 +100,26 @@ _NUMBER_SLOTS = ("월세", "예산비율", "통근", "역도보")
 _SLOT = re.compile(r"\[(동|역|월세|예산비율|통근|역도보)\]")
 _MEANING = re.compile(
     r"(?P<월세>월세|임대료)|(?P<예산비율>예산)|(?P<통근>통근|출근|목적지)"
-    r"|(?P<역도보>\[역\]|도보|걸어|걷)"
+    r"|(?P<역도보>도보|걸어|걷)"
+)
+# 두 수치는 수식어 하나로 뜻이 뒤집힌다. 앞뒤 절 경계까지 확인된 표현만 채택한다.
+_BUDGET_CLAUSE = re.compile(
+    r"(?:^|\. |\[월세\](?:이며|이고),? )"
+    r"예산(?:에 맞는 거래(?:, 즉 예산 안에 드는 거래)?|에 들어오는 거래| 안에 드는 거래| 내 거래)"
+    r"(?:의)? 비율은 \[예산비율\]입니다(?:\.|$)"
+)
+_WALK_CLAUSE = re.compile(
+    r"(?:^|\. |\[통근\](?: 정도)?[이가]? 걸리고,? )"
+    r"\[역\]까지(?:는|의)? "
+    r"(?:도보 시간은|도보로(?:는| 가는 데(?:에는)?)?|걷는 (?:시간은|데(?:에는)?)"
+    r"|걸어서(?: 가는 데(?:에는)?)?|걸어가는 데(?:에는)?) \[역도보\]"
+    r"(?:이 듭니다\.|입니다\.|이 걸립니다\.|(?:(?:이고|이 걸리고),?|,) (?=목적지))"
 )
 # 숫자 없는 한국어 초안에도 한글로 쓴 수량이나 별도 판단을 덧붙일 수 있다.
 _UNSUPPORTED = re.compile(
     r"안전|위험|치안|범죄|보장|확실|무조건|반드시|최고|최저|가장|최적|투자|수익|저렴|비싸"
     r"|병원|편의점|학군|학교|방범|대출|환승|평균|초과|미만|이상|이하|넘는|넘은"
-    r"|벗어|맞지|들지|넘지|않|불가능|밖의|밖에|부족|절반|대부분|대다수"
+    r"|벗어|맞지|들지|넘지|않|아니|아닌|아닙|반대|거꾸로|불가능|밖의|밖에|부족|절반|대부분|대다수"
     r"|[영공일이삼사오육칠팔구십백천만억한두세네열반]+\s*(?:만?원|퍼센트|프로|분|시간|배|km)"
 )
 _UNIT_SUFFIX = re.compile(r"\]\s*(?:만?원|퍼센트|프로|분|시간|배)")
@@ -146,6 +159,8 @@ def verified_text(text: str, values: dict[str, str]) -> str | None:
         not re.fullmatch(r"[가-힣 ,.·]+", plain)
         or _UNSUPPORTED.search(plain)
         or _UNIT_SUFFIX.search(text)
+        or not _BUDGET_CLAUSE.search(text)
+        or not _WALK_CLAUSE.search(text)
     ):
         return None
 
@@ -156,8 +171,6 @@ def verified_text(text: str, values: dict[str, str]) -> str | None:
         if not roles or roles[-1].lastgroup != match[1]:
             return None
         if match[1] == "월세" and not re.search(r"중앙값|중간값", prefix):
-            return None
-        if match[1] == "역도보" and "[역]" not in prefix:
             return None
         previous = match.end()
     return fill_slots(text, values)
@@ -209,8 +222,10 @@ _SYSTEM = (
     "\n"
     "\n"
     "Describe [월세] using 중앙값 or 중간값.\n"
-    "Describe [예산비율] as the proportion of transactions within the budget.\n"
-    "Place [역] and a walking-related expression before [역도보].\n"
+    "End the rent sentence with '예산에 맞는 거래 비율은 [예산비율]입니다.' "
+    "after '[월세]이며'.\n"
+    "Use '[역]까지의 도보 시간은 [역도보]이고' before the destination, or "
+    "'[역]까지 걷는 데에는 [역도보]이 듭니다.' after the commute.\n"
     "Place a destination-related or commuting-related expression before [통근]."
     "\n"
     "\n"
@@ -232,8 +247,7 @@ _SYSTEM = (
     "\n"
     "Correct output example B:\n"
     "목적지까지 통근에는 [통근]이 걸리고 [역]까지 걷는 데에는 [역도보]이"
-    " 듭니다. [동]의 월세 중간값은 [월세]이며 예산에 들어"
-    "오는 거래의 비율은 [예산비율]입니다.\n"
+    " 듭니다. [동]의 월세 중간값은 [월세]이며 예산에 맞는 거래 비율은 [예산비율]입니다.\n"
     "\n"
     "The examples demonstrate valid output format and meaning. Preserve the s"
     "ame facts and placeholders while using natural phrasing. Do not output e"
