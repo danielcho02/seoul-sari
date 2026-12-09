@@ -76,7 +76,9 @@ export function createHttpClient({ baseUrl = '', explanationsEnabled = false, ti
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
   })
   const explainAreas: ExplainAreas = async (areas, signal) => {
-    const items = areas.slice(0, 10).map((area) => ({
+    // 생성 문장은 동 단위 시세를 설명한다. 구·서울 표본은 범위를 명시한 원래 근거를 표시한다.
+    const dongSamples = areas.slice(0, 10).filter((area) => area.rent.fallback === 'dong')
+    const items = dongSamples.map((area) => ({
       id: area.adm_cd10,
       facts: {
         adm_cd10: area.adm_cd10,

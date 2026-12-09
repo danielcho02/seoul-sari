@@ -64,8 +64,12 @@ describe('createHttpClient — request', () => {
 describe('area explanations', () => {
   const rec = recommendNow(P1)
   if (!rec.success) throw new Error('페르소나 추천 실패')
-  const areas = rec.data.areas
+  const areas = rec.data.areas.filter((area) => area.rent.fallback === 'dong')
   const [first, second] = areas
+  const broaderSamples = [
+    { ...second, rent: { ...second.rent, fallback: 'gu' as const } },
+    { ...areas[2], rent: { ...areas[2].rent, fallback: 'seoul' as const } },
+  ]
   const signal = new AbortController().signal
 
   it('sends only the six calculated facts and keeps only requested, unique generated sentences', async () => {
@@ -94,6 +98,26 @@ describe('area explanations', () => {
     const fetch = vi.fn()
     const api = createHttpClient({ explanationsEnabled: true, fetch })
     expect(await api.explainAreas!([], signal)).toEqual(new Map())
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('requests only dong statistics and keeps the original reasons for gu and Seoul samples', async () => {
+    const mixed = [broaderSamples[0], first, broaderSamples[1]]
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(envelope(200, {
+      success: true, error: null, meta: null, data: {
+        items: mixed.map((area) => ({ id: area.adm_cd10, text: '생성된 문장', source: 'llm' })),
+      },
+    }))
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!(mixed, signal)).toEqual(new Map([[first.adm_cd10, '생성된 문장']]))
+    const [, init] = fetch.mock.calls[0]
+    expect(JSON.parse(init.body as string).items).toEqual([expect.objectContaining({ id: first.adm_cd10 })])
+  })
+
+  it('skips the explanations request when all rent samples cover a gu or Seoul', async () => {
+    const fetch = vi.fn()
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!(broaderSamples, signal)).toEqual(new Map())
     expect(fetch).not.toHaveBeenCalled()
   })
 
