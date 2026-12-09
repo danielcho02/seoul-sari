@@ -117,6 +117,26 @@ export function fromBuildingEnvelope(status: number, body: unknown): BuildingRes
   return res.ok ? { ok: true, dongs: res.body.data.dongs, meta: res.body.meta } : res
 }
 
+// 실패한 카드의 템플릿은 추천 API가 이미 제공했다. 이번 요청에 대응하는 생성 문장만 교체한다.
+export function fromExplanationEnvelope(status: number, body: unknown, ids: Set<string>) {
+  const result = readEnvelope<{ data: { items: unknown[] } }>(status, body, (value) =>
+    value.error === null && value.meta === null && isObject(value.data) && Array.isArray(value.data.items),
+  )
+  if (!result.ok) return result
+  const texts = new Map<string, string>()
+  const seen = new Set<string>()
+  for (const item of result.body.data.items) {
+    if (!isObject(item) || typeof item.id !== 'string' || !ids.has(item.id)) continue
+    if (seen.has(item.id)) {
+      texts.delete(item.id)
+      continue
+    }
+    seen.add(item.id)
+    if (item.source === 'llm' && typeof item.text === 'string' && item.text.trim()) texts.set(item.id, item.text.trim())
+  }
+  return { ok: true as const, texts }
+}
+
 const isFacilityList = (value: unknown) => value === null || (Array.isArray(value) && value.every((point) =>
   isObject(point) && typeof point.lat === 'number' && Math.abs(point.lat) <= 90 &&
   typeof point.lng === 'number' && Math.abs(point.lng) <= 180,

@@ -47,6 +47,24 @@ describe('useRecommendation', () => {
     expect(result.current.state.status).toBe('loading')
   })
 
+  it('ignores stale explanations even if the server returns after the next search', async () => {
+    let finish!: (texts: Map<string, string>) => void
+    const explain = vi.fn()
+      .mockImplementationOnce(() => new Promise<Map<string, string>>((resolve) => { finish = resolve }))
+      .mockRejectedValueOnce(new Error('connection lost'))
+    const recommend = createMockRecommend(0)
+    const { result } = renderHook(() => useRecommendation(recommend, explain))
+    act(() => result.current.submit(REQ))
+    await waitFor(() => expect(explain).toHaveBeenCalledTimes(1))
+    const firstSignal = explain.mock.calls[0][1] as AbortSignal
+    act(() => result.current.submit(REQ))
+    await waitFor(() => expect(explain).toHaveBeenCalledTimes(2))
+    expect(firstSignal.aborted).toBe(true)
+    await act(async () => finish(new Map([['old', '이전 추천 문장']])))
+    expect(result.current.state.status).toBe('success')
+    expect(result.current.explanations).toBeUndefined()
+  })
+
   it('passes a failed result through as an error state', async () => {
     const error: ApiError = { kind: 'server', code: 'INTERNAL_ERROR', status: 500, message: '잠시 후 다시 시도해 주세요.', fields: [] }
     const { result } = renderHook(() => useRecommendation(async () => ({ ok: false, error })))

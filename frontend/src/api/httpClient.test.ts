@@ -61,6 +61,93 @@ describe('createHttpClient — request', () => {
   })
 })
 
+describe('area explanations', () => {
+  const rec = recommendNow(P1)
+  if (!rec.success) throw new Error('페르소나 추천 실패')
+  const areas = rec.data.areas.filter((area) => area.rent.fallback === 'dong')
+  const [first, second] = areas
+  const broaderSamples = [
+    { ...second, rent: { ...second.rent, fallback: 'gu' as const } },
+    { ...areas[2], rent: { ...areas[2].rent, fallback: 'seoul' as const } },
+  ]
+  const signal = new AbortController().signal
+
+  it('sends only the six calculated facts and keeps only requested, unique generated sentences', async () => {
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(envelope(200, {
+      success: true, error: null, meta: null, data: { items: [
+        { id: second.adm_cd10, text: '다른 템플릿', source: 'template' },
+        { id: first.adm_cd10, text: '검증된 문장', source: 'llm' },
+        { id: 'unknown', text: '다른 동', source: 'llm' },
+        { id: areas[2].adm_cd10, text: '문장 A', source: 'llm' },
+        { id: areas[2].adm_cd10, text: '문장 B', source: 'llm' },
+      ] },
+    }))
+    const api = createHttpClient({ explanationsEnabled: true, baseUrl: 'https://api.test', fetch })
+    expect(await api.explainAreas!(areas, signal)).toEqual(new Map([[first.adm_cd10, '검증된 문장']]))
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe('https://api.test/v1/explanations')
+    expect(init).toMatchObject({ method: 'POST', credentials: 'omit' })
+    expect(JSON.parse(init.body as string)).toEqual({ items: areas.map((a) => ({
+      id: a.adm_cd10,
+      facts: { adm_cd10: a.adm_cd10, station_id: a.nearest_station.id, median_rent: a.rent.median_rent,
+        commute_min: a.commute.minutes, walk_min: a.nearest_station.walk_min, budget_fit_share: a.rent.budget_fit_share },
+    })) })
+  })
+
+  it('does not request explanations for an empty recommendation', async () => {
+    const fetch = vi.fn()
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!([], signal)).toEqual(new Map())
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('requests only dong statistics and keeps the original reasons for gu and Seoul samples', async () => {
+    const mixed = [broaderSamples[0], first, broaderSamples[1]]
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(envelope(200, {
+      success: true, error: null, meta: null, data: {
+        items: mixed.map((area) => ({ id: area.adm_cd10, text: '생성된 문장', source: 'llm' })),
+      },
+    }))
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!(mixed, signal)).toEqual(new Map([[first.adm_cd10, '생성된 문장']]))
+    const [, init] = fetch.mock.calls[0]
+    expect(JSON.parse(init.body as string).items).toEqual([expect.objectContaining({ id: first.adm_cd10 })])
+  })
+
+  it('skips the explanations request when all rent samples cover a gu or Seoul', async () => {
+    const fetch = vi.fn()
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!(broaderSamples, signal)).toEqual(new Map())
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps distance and unknown-score notes while allowing measured zero scores', async () => {
+    const known = { ...first, breakdown: { ...first.breakdown, station: 0, amenity: 0 } }
+    const withNotes = [
+      { ...second, breakdown: { ...second.breakdown, station: null } },
+      { ...areas[2], breakdown: { ...areas[2].breakdown, amenity: null } },
+      { ...areas[3], nearest_station: { ...areas[3].nearest_station, far_from_station: true } },
+    ]
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(envelope(200, {
+      success: true, error: null, meta: null, data: {
+        items: [known, ...withNotes].map((area) => ({ id: area.adm_cd10, text: '생성된 문장', source: 'llm' })),
+      },
+    }))
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!(withNotes, signal)).toEqual(new Map())
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await api.explainAreas!([...withNotes, known], signal)).toEqual(new Map([[known.adm_cd10, '생성된 문장']]))
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string).items).toEqual([expect.objectContaining({ id: known.adm_cd10 })])
+  })
+
+  it.each([429, 503])('keeps all templates without retrying HTTP %s', async (status) => {
+    const fetch = vi.fn(envelope(status, { message: 'unavailable' }))
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!(areas, signal)).toEqual(new Map())
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('createHttpClient — results', () => {
   it('returns the areas and meta of a 200 envelope', async () => {
     const body = recommendNow(P1)

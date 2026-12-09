@@ -7,6 +7,7 @@ from pathlib import Path
 INFRA = Path(__file__).resolve().parent
 
 COMMON_FUNCTIONS = (
+    "ExplanationFunction",
     "MigrateFunction",
     "LoadFunction",
     "CollectFunction",
@@ -27,7 +28,7 @@ def main() -> None:
     ]
 
     # LoadFunction's refresh_dong_scores reads the same data as the API.
-    if args.common_function in ("MigrateFunction", "CollectFunction"):
+    if args.common_function and args.common_function != "LoadFunction":
         prepare.append("--common-only")
 
     # 현재 Python과 저장소 내부의 고정된 스크립트만 실행한다.

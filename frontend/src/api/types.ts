@@ -100,6 +100,8 @@ export type AreaResult = { ok: true; areas: Area[]; meta: AreaMeta } | FailedRes
 export type BuildingResult = { ok: true; dongs: BuildingDong[]; meta: BuildingMeta } | FailedResult
 
 // 호출한 쪽이 signal로 취소하면 AbortError로 reject한다(결과를 쓸 곳이 없다). 그 밖의 실패는 AreaResult로 돌려준다.
+export type ExplanationRequest = Schemas['ExplanationRequest']
+export type ExplainAreas = (areas: Area[], signal: AbortSignal) => Promise<ReadonlyMap<string, string>>
 export type RecommendAreas = (request: AreaRequest, signal?: AbortSignal) => Promise<AreaResult>
 export type RecommendBuildings = (request: BuildingRequest, signal?: AbortSignal) => Promise<BuildingResult>
 
@@ -108,6 +110,7 @@ export interface AreaClient {
   // 지어낸 예시 데이터면 true. 화면이 배너를 띄우고 실거래 문구·출처를 숨긴다.
   isSample: boolean
   getSafetyFacilities: (admCd10: string, signal?: AbortSignal) => Promise<SafetyFacilitiesResult>
+  explainAreas?: ExplainAreas
   recommend: RecommendAreas
   // 조건을 넓혔을 때의 후보 수. 실패하면 reject한다(0으로 바꾸지 않는다). 화면은 그 칩을 숨긴다.
   countCandidates: (request: AreaRequest, signal?: AbortSignal) => Promise<number>

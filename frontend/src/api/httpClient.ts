@@ -1,5 +1,5 @@
-import { badResponse, clientError, fromBuildingEnvelope, fromEnvelope, fromSafetyFacilitiesEnvelope } from './envelope'
-import type { AreaClient, AreaRequest, AreaResult, BuildingRequest, BuildingResult, FailedResult } from './types'
+import { badResponse, clientError, fromBuildingEnvelope, fromEnvelope, fromExplanationEnvelope, fromSafetyFacilitiesEnvelope } from './envelope'
+import type { AreaClient, AreaRequest, AreaResult, BuildingRequest, BuildingResult, ExplainAreas, ExplanationRequest, FailedResult } from './types'
 
 // S4 지역 추천(POST /v1/recommendations/areas)·S6b 건물 추천(POST /v1/recommendations/buildings)을 부르는 실제 클라이언트.
 // 목업(mockClient)과 같은 AreaClient다. 목적지 좌표는 요청 본문에만 싣는다. URL·저장소·로그에는 남기지 않는다(데이터 규칙 1).
@@ -14,6 +14,7 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>
 interface Options {
   // 비어 있으면 같은 출처(로컬 Vite 프록시). 끝의 /는 떼고 받는다(config.ts apiBaseUrl).
   baseUrl?: string
+  explanationsEnabled?: boolean
   timeoutMs?: number
   // 테스트가 바꿔 끼운다. 기본은 부를 때의 전역 fetch.
   fetch?: Fetch
@@ -21,7 +22,7 @@ interface Options {
 
 const abortError = () => new DOMException('요청이 취소되었습니다.', 'AbortError')
 
-export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS, fetch: doFetch }: Options = {}): AreaClient {
+export function createHttpClient({ baseUrl = '', explanationsEnabled = false, timeoutMs = REQUEST_TIMEOUT_MS, fetch: doFetch }: Options = {}): AreaClient {
   const base = baseUrl.replace(/\/+$/, '')
 
   async function send<R>(path: string, init: RequestInit, read: (status: number, body: unknown) => R, signal?: AbortSignal): Promise<R | FailedResult> {
@@ -71,9 +72,32 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     }
   }
 
-  const jsonPost = (payload: AreaRequest | BuildingRequest): RequestInit => ({
+  const jsonPost = (payload: AreaRequest | BuildingRequest | ExplanationRequest): RequestInit => ({
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
   })
+  const explainAreas: ExplainAreas = async (areas, signal) => {
+    // 추천 API가 원래 근거에 붙인 표본 범위, 역까지 거리, 점수 대체 안내를 유지한다.
+    const eligible = areas.slice(0, 10).filter((area) =>
+      area.rent.fallback === 'dong' && !area.nearest_station.far_from_station
+      && area.breakdown.station !== null && area.breakdown.amenity !== null,
+    )
+    const items = eligible.map((area) => ({
+      id: area.adm_cd10,
+      facts: {
+        adm_cd10: area.adm_cd10,
+        station_id: area.nearest_station.id,
+        median_rent: area.rent.median_rent,
+        commute_min: area.commute.minutes,
+        walk_min: area.nearest_station.walk_min,
+        budget_fit_share: area.rent.budget_fit_share,
+      },
+    }))
+    if (!items.length) return new Map()
+    const ids = new Set(items.map(({ id }) => id))
+    const result = await send('/v1/explanations', jsonPost({ items }), (status, body) => fromExplanationEnvelope(status, body, ids), signal)
+    return result.ok ? result.texts : new Map()
+  }
+
   const getSafetyFacilities: AreaClient['getSafetyFacilities'] = (admCd10, signal) =>
     send(`/v1/dongs/${encodeURIComponent(admCd10)}/safety-facilities`, { method: 'GET' },
       (status, body) => fromSafetyFacilitiesEnvelope(status, body, admCd10), signal)
@@ -89,5 +113,5 @@ export function createHttpClient({ baseUrl = '', timeoutMs = REQUEST_TIMEOUT_MS,
     return res.meta.candidates
   }
 
-  return { isSample: false, getSafetyFacilities, recommend, countCandidates, recommendBuildings }
+  return { isSample: false, explainAreas: explanationsEnabled ? explainAreas : undefined, getSafetyFacilities, recommend, countCandidates, recommendBuildings }
 }
