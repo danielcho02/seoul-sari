@@ -98,32 +98,23 @@ _TEMPLATE = (
 )
 _NUMBER_SLOTS = ("월세", "예산비율", "통근", "역도보")
 _SLOT = re.compile(r"\[(동|역|월세|예산비율|통근|역도보)\]")
-_MEANING = re.compile(
-    r"(?P<월세>월세|임대료)|(?P<예산비율>예산)|(?P<통근>통근|출근|목적지)"
-    r"|(?P<역도보>도보|걸어|걷)"
-)
-# 두 수치는 수식어 하나로 뜻이 뒤집힌다. 앞뒤 절 경계까지 확인된 표현만 채택한다.
-_BUDGET_CLAUSE = re.compile(
-    r"(?:^|\. |\[월세\](?:이며|이고),? )"
+# 모델은 두 문장의 순서와 표현을 고른다. 네 수치의 주어·범위·서술어는 끝까지 검사한다.
+_RENT_SENTENCE = (
+    r"\[동\](?:의|에서 거래된) 월세(?:의)? (?:중앙값|중간값)은 \[월세\](?:이며|이고),? "
     r"예산(?:에 맞는 거래(?:, 즉 예산 안에 드는 거래)?|에 들어오는 거래| 안에 드는 거래| 내 거래)"
-    r"(?:의)? 비율은 \[예산비율\]입니다(?:\.|$)"
+    r"(?:의)? 비율은 \[예산비율\]입니다\."
 )
-_WALK_CLAUSE = re.compile(
-    r"(?:^|\. |\[통근\](?: 정도)?[이가]? 걸리고,? )"
+_WALK = (
     r"\[역\]까지(?:는|의)? "
     r"(?:도보 시간은|도보로(?:는| 가는 데(?:에는)?)?|걷는 (?:시간은|데(?:에는)?)"
     r"|걸어서(?: 가는 데(?:에는)?)?|걸어가는 데(?:에는)?) \[역도보\]"
-    r"(?:이 듭니다\.|입니다\.|이 걸립니다\.|(?:(?:이고|이 걸리고),?|,) (?=목적지))"
 )
-# 숫자 없는 한국어 초안에도 한글로 쓴 수량이나 별도 판단을 덧붙일 수 있다.
-_UNSUPPORTED = re.compile(
-    r"안전|위험|치안|범죄|보장|확실|무조건|반드시|최고|최저|가장|최적|투자|수익|저렴|비싸"
-    r"|병원|편의점|학군|학교|방범|대출|환승|평균|초과|미만|이상|이하|넘는|넘은"
-    r"|벗어|맞지|들지|넘지|않|아니|아닌|아닙|반대|거꾸로|불가능|밖의|밖에|부족|절반|대부분|대다수"
-    r"|[영공일이삼사오육칠팔구십백천만억한두세네열반]+\s*(?:만?원|퍼센트|프로|분|시간|배|km)"
+_COMMUTE = r"목적지까지(?:의 통근 시간은| 통근 시간은| 통근에는| 통근하는 데에는|는) \[통근\]"
+_TRAVEL_SENTENCE = (
+    rf"(?:{_WALK}(?:이고,?|이 걸리고,?|,) {_COMMUTE}(?:입니다|이 걸립니다| 걸립니다)"
+    rf"|{_COMMUTE}(?: 정도)?[이가]? 걸리고,? {_WALK}(?:이 듭니다|입니다|이 걸립니다))\."
 )
-_UNIT_SUFFIX = re.compile(r"\]\s*(?:만?원|퍼센트|프로|분|시간|배)")
-_NUM_SLOT = re.compile(r"\[(월세|예산비율|통근|역도보)\]")
+_DRAFT = re.compile(rf"(?:{_RENT_SENTENCE} {_TRAVEL_SENTENCE}|{_TRAVEL_SENTENCE} {_RENT_SENTENCE})")
 
 
 def fact_values(facts: ExplanationFacts) -> dict[str, str]:
@@ -145,34 +136,10 @@ def fill_slots(text: str, values: dict[str, str]) -> str:
 
 
 def verified_text(text: str, values: dict[str, str]) -> str | None:
-    """역할이 맞는 슬롯만 실제 이름·수치로 치환한다. 자유 문장의 의미 평가는 별도로 수행한다."""
+    """허용된 두 문장에 실제 동·역 이름과 단위가 있는 수치를 채운다."""
     text = " ".join(text.split())
-    if len(text) > 300 or not text.endswith((".", "다", "요")):
+    if not _DRAFT.fullmatch(text):
         return None
-    slots = _SLOT.findall(text)
-    if sorted(slots) != sorted(values):
-        return None
-    if any(not _NUM_SLOT.search(sentence) for sentence in text.split(".") if sentence.strip()):
-        return None
-    plain = _SLOT.sub("", text)
-    if (
-        not re.fullmatch(r"[가-힣 ,.·]+", plain)
-        or _UNSUPPORTED.search(plain)
-        or _UNIT_SUFFIX.search(text)
-        or not _BUDGET_CLAUSE.search(text)
-        or not _WALK_CLAUSE.search(text)
-    ):
-        return None
-
-    previous = 0
-    for match in _NUM_SLOT.finditer(text):
-        prefix = text[previous : match.start()].rsplit(".", 1)[-1]
-        roles = list(_MEANING.finditer(prefix))
-        if not roles or roles[-1].lastgroup != match[1]:
-            return None
-        if match[1] == "월세" and not re.search(r"중앙값|중간값", prefix):
-            return None
-        previous = match.end()
     return fill_slots(text, values)
 
 
@@ -221,12 +188,14 @@ _SYSTEM = (
     "Clearly state the meaning of each numerical placeholder before using it."
     "\n"
     "\n"
-    "Describe [월세] using 중앙값 or 중간값.\n"
+    "Start the rent sentence with '[동]에서 거래된 월세의 중앙값은 [월세]' or "
+    "'[동]의 월세 중간값은 [월세]'.\n"
     "End the rent sentence with '예산에 맞는 거래 비율은 [예산비율]입니다.' "
     "after '[월세]이며'.\n"
     "Use '[역]까지의 도보 시간은 [역도보]이고' before the destination, or "
     "'[역]까지 걷는 데에는 [역도보]이 듭니다.' after the commute.\n"
-    "Place a destination-related or commuting-related expression before [통근]."
+    "Use '목적지까지의 통근 시간은 [통근]입니다.' after the walk, or "
+    "'목적지까지 통근에는 [통근]이 걸리고' before the walk."
     "\n"
     "\n"
     "Do not add new facts, evaluations, comparisons, guarantees, or place nam"

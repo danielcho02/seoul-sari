@@ -139,6 +139,27 @@ def test_invalid_or_truncated_provider_response_returns_template(mocked_lambda, 
     assert res.json()["data"]["items"][0]["source"] == "template"
 
 
+@pytest.mark.parametrize(
+    "draft",
+    [
+        DRAFT.replace("월세의 중앙값은", "월세 중앙값과 보증금의 합은"),
+        DRAFT.replace("월세의 중앙값은", "월세 중앙값과의 차이는"),
+        DRAFT.replace("[동]에서 거래된", "[동]이 속한 구 전체에서 거래된"),
+        DRAFT.replace("목적지까지 통근에는", "목적지까지 왕복 통근에는"),
+        ex._TEMPLATE.replace(
+            "목적지까지는 [통근] 걸립니다", "목적지까지의 통근 시간이 [통근] 줄었습니다"
+        ),
+        DRAFT.replace("[동]에서 거래된", "참고로 이곳은 조용하고 [동]에서 거래된"),
+    ],
+)
+def test_unverified_fact_or_scope_returns_exact_template(mocked_lambda, draft):
+    api, _ = mocked_lambda
+    response = api(lambda _: reply(draft)).post(PATH, json=payload("0"))
+    assert response.status_code == 200
+    expected = ex.fill_slots(ex._TEMPLATE, ex.fact_values(ex.ExplanationFacts(**FACTS)))
+    assert response.json()["data"]["items"] == [{"id": "0", "source": "template", "text": expected}]
+
+
 def test_only_enabled_nonlocal_gateway_event_allows_generation(monkeypatch):
     event = Request({"type": "http", "aws.event": {"version": "2.0"}})
     monkeypatch.delenv("SARI_ENABLE_EXPLANATIONS", raising=False)
