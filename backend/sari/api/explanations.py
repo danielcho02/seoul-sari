@@ -23,7 +23,7 @@ from sari.api.schemas import ErrorEnvelope
 CODES: dict[str, dict[str, str]] = json.loads(
     Path(__file__).with_name("explanation_codes.json").read_text(encoding="utf-8")
 )
-MODEL = "claude-haiku-4-5-20251001"
+MODEL = "claude-haiku-5-5"
 MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 CARD_TIMEOUT = 3.0
 BATCH_TIMEOUT = 4.8  # Lambda 응답 직렬화 시간을 포함해 전체 5초 이내를 목표로 한다.
@@ -181,12 +181,63 @@ def _api_key(arn: str) -> str:
 
 
 _SYSTEM = (
-    "서울 지역 추천 카드에 쓸 자연스러운 한국어 설명을 두 문장으로 작성하세요. "
-    "[동]과 [역]은 이름, [월세]는 월세 중앙값, [예산비율]은 예산에 맞는 거래 비율, "
-    "[통근]은 목적지까지 걸리는 시간, [역도보]는 해당 역까지 도보 시간입니다. "
-    "여섯 슬롯을 각각 한 번 그대로 쓰세요. 각 수치 슬롯 앞에 해당 의미를 밝혀 주세요. "
-    "역까지 걷는 시간에는 앞에 [역]을 쓰세요. 숫자와 단위는 서버가 채웁니다. "
-    "숫자·단위·새 사실·평가·보장·비교·지명은 추가하지 마세요. 설명 문장만 출력하세요."
+    "Write exactly two natural Korean sentences for a Seoul residential area "
+    "recommendation card.\n"
+    "\n"
+    "This task is to generate a Korean sentence draft with literal placeholde"
+    "rs, not to fill in actual values.\n"
+    "\n"
+    "The district and station names are intentionally withheld. No informatio"
+    "n is missing, and no clarification is needed.\n"
+    "\n"
+    "Use each of the following six placeholders exactly once, preserving the "
+    "square brackets:\n"
+    "[동]: district name\n"
+    "[역]: station name\n"
+    "[월세]: median monthly rent\n"
+    "[예산비율]: proportion of transactions within the user's budget\n"
+    "[통근]: travel time to the destination\n"
+    "[역도보]: walking time to the station\n"
+    "\n"
+    "The server will replace all placeholders with the actual names and value"
+    "s.\n"
+    "\n"
+    "The numerical values in the user message are for reference only. Never c"
+    "opy actual numbers or units into the output.\n"
+    "\n"
+    "Clearly state the meaning of each numerical placeholder before using it."
+    "\n"
+    "\n"
+    "Describe [월세] using 중앙값 or 중간값.\n"
+    "Describe [예산비율] as the proportion of transactions within the budget.\n"
+    "Place [역] and a walking-related expression before [역도보].\n"
+    "Place a destination-related or commuting-related expression before [통근]."
+    "\n"
+    "\n"
+    "Do not add new facts, evaluations, comparisons, guarantees, or place nam"
+    "es.\n"
+    "\n"
+    "Do not include apologies, greetings, headings, introductory remarks, cla"
+    "rification requests, or explanations of your work.\n"
+    "\n"
+    "Preserve all facts and placeholders while using natural Korean phrasing."
+    "\n"
+    "\n"
+    "Output only the two Korean sentences.\n"
+    "\n"
+    "Correct output example A:\n"
+    "[동]에서 거래된 월세의 중앙값은 [월세]이며 예산에 맞는 거래 비율은 "
+    "[예산비율]입니다. [역]까지의 도보 시간은 [역도보]이고"
+    " 목적지까지의 통근 시간은 [통근]입니다.\n"
+    "\n"
+    "Correct output example B:\n"
+    "목적지까지 통근에는 [통근]이 걸리고 [역]까지 걷는 데에는 [역도보]이"
+    " 듭니다. [동]의 월세 중간값은 [월세]이며 예산에 들어"
+    "오는 거래의 비율은 [예산비율]입니다.\n"
+    "\n"
+    "The examples demonstrate valid output format and meaning. Preserve the s"
+    "ame facts and placeholders while using natural phrasing. Do not output e"
+    "xample labels or additional remarks."
 )
 
 
@@ -200,7 +251,8 @@ async def _generate(
             headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
             json={
                 "model": MODEL,
-                "max_tokens": 96,
+                "max_tokens": 256,
+                "thinking": {"type": "disabled"},
                 "system": _SYSTEM,
                 "messages": [{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
             },

@@ -58,8 +58,10 @@ fields @message
 | stats sum(inputTokens) as inputTotal, sum(outputTokens) as outputTotal
 ```
 
-일반 Messages API의 Haiku 4.5 입력·출력 단가가 100만 토큰당 각각 1달러·5달러일 때
-추정액은 `(inputTotal + 5 × outputTotal) / 1,000,000`달러다. 가격이 바뀌면 검증일 단가로 계산한다.
+설명 모델은 `claude-haiku-5-5`이며 Thinking을 비활성화하고 출력 상한을 256토큰으로 설정한다.
+영어 시스템 프롬프트와 한국어 출력 예시 두 개를 사용한다.
+일반 Messages API의 Haiku 5.5 입력·출력 단가가 100만 토큰당 각각 0.10달러·0.50달러일 때
+추정액은 `(0.10 × inputTotal + 0.50 × outputTotal) / 1,000,000`달러다. 가격이 바뀌면 검증일 단가로 계산한다.
 응답이 끊기면 과금된 사용량이 Lambda 로그에 빠질 수 있으므로 전용 워크스페이스의 Anthropic
 Console 사용량·비용과 함께 확인한다. [Anthropic 공식 가격](https://platform.claude.com/docs/en/about-claude/pricing)
 

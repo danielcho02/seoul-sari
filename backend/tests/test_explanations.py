@@ -69,20 +69,27 @@ def test_generates_new_korean_prose_and_sends_only_four_numeric_facts(mocked_lam
 
     def messages(req):
         calls.append(req)
+        return reply()
+
+    with caplog.at_level(logging.INFO, logger=ex.__name__):
+        response = api(messages).post(PATH, json=payload("0", "1111051500"))
+    assert response.status_code == 200 and len(calls) == 2
+    for req in calls:
         assert str(req.url) == ex.MESSAGES_URL and req.headers["x-api-key"] == key.return_value
         body = json.loads(req.content)
-        assert body["model"] == "claude-haiku-4-5-20251001"
+        assert body["model"] == "claude-haiku-5-5"
+        assert body["max_tokens"] == 256
+        assert body["thinking"] == {"type": "disabled"}
+        assert body["system"] == ex._SYSTEM
+        assert body["system"].startswith("Write exactly two natural Korean sentences")
+        assert "Correct output example A:" in body["system"]
+        assert "Correct output example B:" in body["system"]
         assert json.loads(body["messages"][0]["content"]) == {
             "월세": "55.5만원",
             "예산비율": "42%",
             "통근": "34분",
             "역도보": "6분",
         }
-        return reply()
-
-    with caplog.at_level(logging.INFO, logger=ex.__name__):
-        response = api(messages).post(PATH, json=payload("0", "1111051500"))
-    assert response.status_code == 200 and len(calls) == 2
     assert key.call_count == 1
     body = response.json()
     assert body["success"] and body["meta"] is None and body["error"] is None
