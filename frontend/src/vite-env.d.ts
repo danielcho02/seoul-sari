@@ -5,7 +5,9 @@ interface ImportMetaEnv {
   readonly VITE_API_BASE_URL?: string
   // live면 실제 API, 그 밖은 목업(src/api/config.ts).
   readonly VITE_API_MODE?: string
-  // 카카오 JS 키(공개, 도메인 등록). 비어 있으면 지도 없이 목록과 주요 역 선택으로 동작한다.
+  // 결과 지도 종류. 기본은 svg이며 kakao를 명시하면 카카오 지도를 사용한다.
+  readonly VITE_MAP_PROVIDER?: string
+  // 카카오 JS 키(공개, 도메인 등록). 장소 검색과 건물 지오코딩에 사용한다.
   readonly KAKAO_JS_KEY?: string
 }
 
