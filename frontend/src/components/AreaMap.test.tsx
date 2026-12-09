@@ -76,6 +76,7 @@ const AREA = { adm_cd10: '1162059500', name: '관악구 청룡동', score: 82.4,
 const PROPS = { areas: [AREA], selectedId: null, hoveredId: null, onSelect: vi.fn(), onHover: vi.fn(), onClear: vi.fn() }
 
 beforeEach(() => {
+  vi.stubEnv('VITE_MAP_PROVIDER', 'kakao')
   kakao.key = 'js-key'
   kakao.load.mockReset()
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(GEOJSON)))
@@ -83,6 +84,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
 describe('AreaMap', () => {
@@ -114,6 +116,19 @@ describe('AreaMap', () => {
     expect(await screen.findByRole('img', { name: '서울 행정동 지도' })).toBeInTheDocument()
     expect(kakao.load).not.toHaveBeenCalled()
   })
+
+  it.each(['', 'svg', 'invalid'])(
+    'keeps the SVG result map with a Kakao key when provider is "%s"',
+    async (provider) => {
+      vi.stubEnv('VITE_MAP_PROVIDER', provider)
+      kakao.key = 'js-key'
+
+      render(<AreaMap {...PROPS} />)
+
+      expect(await screen.findByRole('img', { name: '서울 행정동 지도' })).toBeInTheDocument()
+      expect(kakao.load).not.toHaveBeenCalled()
+    },
+  )
 
   it('colors result dongs by score and leaves the others neutral', async () => {
     const { sdk, polygons } = fakeSdk()

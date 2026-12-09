@@ -52,13 +52,14 @@ npm run dev
 
 ### (선택) 카카오 지도로 보기
 
-기본 지도는 우리가 그린 SVG 지도다. 카카오 지도와 장소 검색을 보려면:
+기본 결과 지도는 SVG다. 카카오 JavaScript 키를 등록하면 SVG 지도를 쓰면서 장소 검색과 건물 주소 지오코딩을 사용할 수 있다. 결과 지도까지 카카오 지도로 바꾸려면 다음과 같이 설정한다.
 
 1. [Kakao Developers](https://developers.kakao.com/)에서 앱을 만들고 **JavaScript 키**를 복사한다.
 2. 앱 설정 → 플랫폼 → Web에 `http://localhost:5173`을 등록한다(안 하면 지도가 뜨지 않는다).
-3. `frontend/.env.local` 파일을 만들고 한 줄을 넣는다. 이 파일은 커밋하지 않는다.
+3. `frontend/.env.local`에 아래 두 줄을 넣는다. 이 파일은 커밋하지 않는다.
    ```
    KAKAO_JS_KEY=복사한_키
+   VITE_MAP_PROVIDER=kakao
    ```
 4. `npm run dev`를 다시 띄운다.
 

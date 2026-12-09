@@ -29,6 +29,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   kakao.key = ''
   kakao.load.mockReset()
 })
@@ -461,6 +462,7 @@ describe('building pins (Kakao map + browser geocoder)', () => {
   })
 
   it('geocodes address-only buildings, pins them as named buttons and drops the ones that fail', async () => {
+    vi.stubEnv('VITE_MAP_PROVIDER', 'kakao')
     kakao.key = 'js-key'
     let n = 0
     const { sdk, overlays, addressSearch, setBounds } = fakeKakao(() => (++n === 1 ? null : { x: '126.951', y: '37.481' }))
@@ -497,5 +499,61 @@ describe('building pins (Kakao map + browser geocoder)', () => {
     const name = target.getAttribute('aria-label')!.replace(/^\d+위 /, '')
     await waitFor(() => expect(rowButton(new RegExp(name))).toHaveAttribute('aria-pressed', 'true'))
     expect(target.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('uses Kakao place search and geocoding with the SVG result map', async () => {
+    vi.stubEnv('VITE_MAP_PROVIDER', 'svg')
+    kakao.key = 'js-key'
+
+    let calls = 0
+    const { sdk, overlays, addressSearch } = fakeKakao(() =>
+      ++calls === 1 ? { x: '126.951', y: '37.481' } : null,
+    )
+    kakao.load.mockResolvedValue(sdk)
+
+    const { user, buildings } = setup()
+    const rail = await searchByPlace(user)
+
+    expect(
+      await screen.findByRole('img', { name: '서울 행정동 지도' }),
+    ).toBeInTheDocument()
+
+    await user.click(rail[0])
+    await within(buildingRegion()).findByRole('list', {
+      name: '건물 후보 목록',
+    })
+
+    const result = (await buildings.mock.results[0].value) as BuildingResult
+    if (!result.ok) throw new Error('목업이 실패했다')
+
+    const shown = result.dongs.find(
+      (d) =>
+        d.buildings.length &&
+        screen.queryByRole('heading', {
+          level: 4,
+          name: new RegExp(d.buildings[0].name),
+        }),
+    )!
+
+    const unlocated = shown.buildings.filter((b) => !b.location)
+    expect(unlocated.length).toBeGreaterThan(1)
+
+    await waitFor(() =>
+      expect(addressSearch).toHaveBeenCalledTimes(unlocated.length),
+    )
+
+    const pins = await screen.findByRole('list', { name: '건물 핀' })
+    const pin = await within(pins).findByRole('button', {
+      name: `${unlocated[0].rank}위 ${unlocated[0].name}`,
+    })
+
+    expect(pin).toBeInTheDocument()
+    expect(overlays).toHaveLength(0)
+
+    await user.click(pin)
+    expect(rowButton(new RegExp(unlocated[0].name))).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
   })
 })
