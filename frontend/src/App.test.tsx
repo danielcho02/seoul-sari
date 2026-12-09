@@ -510,19 +510,32 @@ describe('results interaction', () => {
   })
 
   it('shows unknown scores and amenity counts as a dash', async () => {
+    const scoreNote = '교통 점수 자료가 없어 총점에서 중간값(50)으로 계산했습니다.'
     const unknown: RecommendAreas = async (req) => {
       const res = recommendNow(req)
       if (!res.success) return fromEnvelope(422, res)
       const [first, ...rest] = res.data.areas
-      const area = { ...first, breakdown: { ...first.breakdown, station: null }, amenity: { ...first.amenity, cafe: null } }
+      const area = {
+        ...first, breakdown: { ...first.breakdown, station: null }, amenity: { ...first.amenity, cafe: null },
+        reason: { ...first.reason, text: `${first.reason.text} ${scoreNote}` },
+      }
       return fromEnvelope(200, { ...res, data: { areas: [area, ...rest] } })
     }
-    const { user } = setup(unknown)
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const request: { items: { id: string }[] } = JSON.parse(init.body as string)
+      const items = request.items.map(({ id }) => ({ id, source: 'llm', text: '생성된 근거입니다.' }))
+      return Response.json({ success: true, data: { items }, error: null, meta: null })
+    })
+    const { explainAreas } = createHttpClient({ explanationsEnabled: true, fetch })
+    const { user } = setup(unknown, { isSample: false, explainAreas })
     await search(user, P1)
     await user.click((await railItems())[0])
     const detail = screen.getByRole('region', { name: /상세$/ })
     expect(within(within(detail).getByRole('list', { name: '항목별 점수' })).getAllByRole('listitem')[2]).toHaveTextContent('역 접근성—')
     expect(detail).toHaveTextContent('카페 —')
+    await user.click(within(detail).getByText('근거', { selector: 'summary' }))
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(within(detail).getByText(/교통 점수 자료가 없어/)).toBeVisible()
   })
 
   it('zooms level by level from the location line; Escape returns to the whole city', async () => {

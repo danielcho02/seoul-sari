@@ -121,6 +121,25 @@ describe('area explanations', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('keeps distance and unknown-score notes while allowing measured zero scores', async () => {
+    const known = { ...first, breakdown: { ...first.breakdown, station: 0, amenity: 0 } }
+    const withNotes = [
+      { ...second, breakdown: { ...second.breakdown, station: null } },
+      { ...areas[2], breakdown: { ...areas[2].breakdown, amenity: null } },
+      { ...areas[3], nearest_station: { ...areas[3].nearest_station, far_from_station: true } },
+    ]
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(envelope(200, {
+      success: true, error: null, meta: null, data: {
+        items: [known, ...withNotes].map((area) => ({ id: area.adm_cd10, text: '생성된 문장', source: 'llm' })),
+      },
+    }))
+    const api = createHttpClient({ explanationsEnabled: true, fetch })
+    expect(await api.explainAreas!(withNotes, signal)).toEqual(new Map())
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await api.explainAreas!([...withNotes, known], signal)).toEqual(new Map([[known.adm_cd10, '생성된 문장']]))
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string).items).toEqual([expect.objectContaining({ id: known.adm_cd10 })])
+  })
+
   it.each([429, 503])('keeps all templates without retrying HTTP %s', async (status) => {
     const fetch = vi.fn(envelope(status, { message: 'unavailable' }))
     const api = createHttpClient({ explanationsEnabled: true, fetch })
