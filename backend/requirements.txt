@@ -9,11 +9,11 @@ anyio==4.16.0
     #   fastapi
     #   httpx
     #   starlette
-certifi==2026.10.18
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
-fastapi==0.165.1
+fastapi==0.167.0
     # via seoul-sari
 h11==0.16.0
     # via httpcore
@@ -21,7 +21,7 @@ httpcore==1.0.9
     # via httpx
 httpx==0.29.0
     # via seoul-sari
-idna==3.21
+idna==3.22
     # via
     #   anyio
     #   httpx
@@ -29,9 +29,9 @@ mangum==0.22.0
     # via seoul-sari
 opentelemetry-api==1.46.1
     # via fastapi
-psycopg==3.3.9
+psycopg==3.3.10
     # via seoul-sari
-psycopg-binary==3.3.9 ; implementation_name != 'pypy'
+psycopg-binary==3.3.10 ; implementation_name != 'pypy'
     # via psycopg
 pydantic==2.14.4
     # via fastapi
