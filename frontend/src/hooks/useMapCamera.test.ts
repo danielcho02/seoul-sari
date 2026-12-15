@@ -43,7 +43,7 @@ describe('useMapCamera', () => {
     expect(result.current.vb).toEqual(TARGET)
     expect(result.current.moved).toBe(false)
     rerender({ target: [25, 12.5, 50, 25], refocusKey: 0 })
-    // jsdom에는 matchMedia가 없어 움직임 줄이기로 보고 바로 옮긴다.
+    // 기본 테스트 환경은 동작 줄이기라 바로 옮긴다.
     expect(result.current.vb).toEqual([25, 12.5, 50, 25])
   })
 
